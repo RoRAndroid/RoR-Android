@@ -12,7 +12,7 @@
 # NDK, пробуйте старый NDK (r21-r23) или OGRE 1.12.x (OGRE_TAG=v1.12.13).
 
 set -euo pipefail
-
+export CMAKE_POLICY_VERSION_MINIMUM=3.5
 : "${ANDROID_NDK:?Задайте ANDROID_NDK, путь к папке NDK}"
 
 ABI="${ABI:-arm64-v8a}"
