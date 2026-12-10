@@ -1,0 +1,72 @@
+name: Build OGRE for Android
+
+# Запускается вручную: вкладка Actions -> Build OGRE for Android -> Run workflow.
+on:
+  workflow_dispatch:
+    inputs:
+      ogre_tag:
+        description: "Тег OGRE (v1.11.6 или v1.12.13)"
+        default: "v1.11.6"
+      ndk_version:
+        description: "Версия NDK для установки (пусто = взять предустановленную на раннере)"
+        default: ""
+      api_level:
+        description: "Android API level (minSdk)"
+        default: "24"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+
+      - name: Pick NDK
+        run: |
+          if [ -n "${{ inputs.ndk_version }}" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;${{ inputs.ndk_version }}"
+            echo "ANDROID_NDK=$ANDROID_HOME/ndk/${{ inputs.ndk_version }}" >> "$GITHUB_ENV"
+          else
+            echo "ANDROID_NDK=${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}" >> "$GITHUB_ENV"
+          fi
+
+      - name: Show toolchain versions
+        run: |
+          echo "NDK: $ANDROID_NDK"
+          cat "$ANDROID_NDK/source.properties" || true
+          cmake --version
+
+      - name: Build OGRE
+        env:
+          OGRE_TAG: ${{ inputs.ogre_tag }}
+          API: ${{ inputs.api_level }}
+        run: |
+          sed -i 's/\r$//' build_ogre_android.sh
+          chmod +x build_ogre_android.sh
+          ./build_ogre_android.sh
+
+      - name: Pack result
+        run: tar -czf ogre-android-arm64.tar.gz -C install-ogre-arm64-v8a .
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ogre-android-arm64
+          path: ogre-android-arm64.tar.gz
+          if-no-files-found: error
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ogre-build-dir-cmake-logs
+          path: |
+            build-ogre-arm64-v8a/CMakeFiles/CMakeError.log
+            build-ogre-arm64-v8a/CMakeFiles/CMakeOutput.log
+          if-no-files-found: ignore
