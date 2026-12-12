@@ -41,6 +41,13 @@ fi
 # выключается (сборка падает на OgreAPKZipArchive.cpp).
 sed -i 's|-DBASH=sh|-DBASH=/bin/sh|' "$OGRE_SRC/CMake/Dependencies.cmake"
 
+# Смещение курсора относительно касания: OGRE берёт координаты касания
+# "сырыми" (относительно всего экрана), а рисует в окне приложения. Если окно
+# сдвинуто (вырез камеры, системная панель), курсор уезжает. Берём координаты
+# относительно окна.
+sed -i 's/AMotionEvent_getRawX(event, 0)/AMotionEvent_getX(event, 0)/; s/AMotionEvent_getRawY(event, 0)/AMotionEvent_getY(event, 0)/' \
+  "$OGRE_SRC/Components/Bites/src/OgreApplicationContext.cpp"
+
 # --- 2. Сборка OGRE + Sample Browser ---------------------------------------
 cmake -S "$OGRE_SRC" -B "$BUILD_DIR" -G Ninja \
   -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK/build/cmake/android.toolchain.cmake" \
