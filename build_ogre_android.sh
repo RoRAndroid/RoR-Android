@@ -27,6 +27,7 @@ if [ ! -d "$OGRE_SRC" ]; then
     https://github.com/OGRECave/ogre.git "$OGRE_SRC"
 fi
 
+sed -i 's|-DBASH=sh|-DBASH=/bin/sh|' "$OGRE_SRC/CMake/Dependencies.cmake"
 cmake -S "$OGRE_SRC" -B "$BUILD_DIR" -G Ninja \
   -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK/build/cmake/android.toolchain.cmake" \
   -DANDROID_ABI="$ABI" \
