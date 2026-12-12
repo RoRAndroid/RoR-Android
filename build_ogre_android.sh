@@ -47,6 +47,7 @@ cmake -S "$OGRE_SRC" -B "$BUILD_DIR" -G Ninja \
   -DOGRE_BUILD_TOOLS=OFF \
   -DOGRE_BUILD_TESTS=OFF
 
+cmake "$BUILD_DIR"
 cmake --build "$BUILD_DIR" --parallel
 cmake --install "$BUILD_DIR"
 
