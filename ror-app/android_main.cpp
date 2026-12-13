@@ -223,7 +223,7 @@ void android_main(android_app* app)
     while (true)
     {
         int events; android_poll_source* src;
-        while (ALooper_pollAll((g.hasWindow && g.resumed) ? 0 : -1, nullptr, &events, (void**)&src) >= 0)
+        while (ALooper_pollOnce((g.hasWindow && g.resumed) ? 0 : -1, nullptr, &events, (void**)&src) >= 0)
         {
             if (src) src->process(app, src);
             if (app->destroyRequested)

@@ -9,7 +9,7 @@ ROOT="$(dirname "$HERE")"
 : "${ANDROID_NDK:?Задайте ANDROID_NDK}"
 : "${ANDROID_HOME:?Задайте ANDROID_HOME}"
 ABI=arm64-v8a
-API="${API:-24}"
+API="${API:-26}"
 TARGET_SDK="${TARGET_SDK:-33}"
 WORK="${WORK:-$ROOT/apk-work}"
 OUT_APK="${OUT_APK:-$ROOT/ror-android.apk}"
