@@ -2,7 +2,7 @@
 # Сборка APK приложения RoR Android без Gradle и без OGRE:
 # NDK собирает libror_drive.so, aapt2/zipalign/apksigner упаковывают APK.
 # Нужны: ANDROID_NDK, ANDROID_HOME, ninja, zip, Java (keytool), заголовки libogre-1.12-dev,
-# libfmt-dev, libois-dev из apt (используются только как заголовки).
+# libfmt-dev, libois-dev, libangelscript-dev из apt (используются только как заголовки).
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(dirname "$HERE")"
@@ -29,6 +29,9 @@ for d in OGRE OIS fmt; do
   [ -d "/usr/include/$d" ] || die "нет /usr/include/$d (установите libogre-1.12-dev libois-dev libfmt-dev)"
   cp -r "/usr/include/$d" "$WORK/inc/"
 done
+
+[ -f /usr/include/angelscript.h ] || die "нет angelscript.h (libangelscript-dev)"
+cp /usr/include/angelscript.h "$WORK/inc/"
 
 # 3. KeywordToString живёт в Application.cpp, который тянет весь игровой код — вынимаем только функцию
 {
