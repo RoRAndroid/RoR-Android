@@ -173,6 +173,8 @@ mini::RigModel SpawnMini(Document& doc, int* out_warnings)
         int a1 = resolveNode(c, w.nodes[0]);
         int a2 = resolveNode(c, w.nodes[1]);
         if (a1 < 0 || a2 < 0 || w.num_rays == 0) { c.warnings++; continue; }
+        // как в RoR: второй осевой узел должен иметь большую координату z (иначе момент у левого и правого колеса разный по знаку)
+        if (R.nodes[a1].z > R.nodes[a2].z) std::swap(a1, a2);
         const mini::SimNode n1 = R.nodes[a1], n2 = R.nodes[a2];
 
         V axis = normalize(V{n2.x - n1.x, n2.y - n1.y, n2.z - n1.z});

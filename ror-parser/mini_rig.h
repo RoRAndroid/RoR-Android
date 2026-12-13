@@ -124,6 +124,7 @@ public:
 
     EngineParams engine;
     Controls controls;
+    struct Dbg { double torque_sum=0; int driven=0; int tyre_contacts=0, body_contacts=0; double tyre_normal=0, tyre_fx=0, tyre_need=0, body_normal=0; } dbg;
 
     void init(const RigModel& m)
     {
@@ -149,6 +150,7 @@ public:
     void step()
     {
         const float dt = kPhysicsDt;
+        dbg = Dbg();
 
         // состояние руля (сглаживание как в RoR: ar_hydro_dir_state)
         {
@@ -172,6 +174,8 @@ public:
                 float scale = need > maxf && need > 0.0f ? maxf / need : 1.0f;
                 n.force.x += need_x * scale;
                 n.force.z += need_z * scale;
+                if (n.tyre) { dbg.tyre_contacts++; dbg.tyre_normal += normal; dbg.tyre_fx += need_x * scale; dbg.tyre_need += need_x; }
+                else { dbg.body_contacts++; dbg.body_normal += normal; }
             }
             n.vel += n.force * (1.0f / n.mass) * dt;
             n.pos += n.vel * dt;
@@ -282,6 +286,7 @@ private:
                 else torque += std::fmin(force, maxb) > 0 ? std::fmin(force, maxb) : 0.0f;
             }
 
+            dbg.torque_sum += torque; if (torque != 0) dbg.driven++;
             float axis_precalc = torque / (float)num;
             float spd = 0.0f;
             for (int j = 0; j < num; j++)
