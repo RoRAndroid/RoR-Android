@@ -24,10 +24,11 @@ RD="$MAIN/resources/rig_def_fileformat"
 
 INC="-I$HERE/shim"
 for d in $(find "$MAIN" -type d -not -path '*/gui/imgui*'); do INC="$INC -I$d"; done
-INC="$INC -I$ROR_SRC/external/header_only -I/usr/include/OGRE -I/usr/include/OIS"
+INC="$INC -I$ROR_SRC/external/header_only -I/usr/include/OGRE -I/usr/include/OIS -I$HERE -DFMT_HEADER_ONLY=1"
 
 PARSER_SRC="$RD/RigDef_Parser.cpp $RD/RigDef_File.cpp $RD/RigDef_Node.cpp $RD/RigDef_SequentialImporter.cpp $RD/RigDef_Validator.cpp"
-LIBS="-lOgreMain -lfmt -langelscript"
+LIBS=""   # OgreMain не нужен: нужное из него лежит в ogre_min.cpp
+PARSER_SRC="$PARSER_SRC $HERE/ogre_min.cpp"
 
 # 1) только парсер: считает узлы и балки
 g++ -std=c++17 -O1 $INC "$HERE/driver.cpp" "$HERE/stubs.cpp" "$OUT/keyword_str.cpp" \

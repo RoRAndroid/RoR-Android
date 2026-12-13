@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# Сборка APK приложения RoR Android без Gradle и без OGRE:
+# NDK собирает libror_drive.so, aapt2/zipalign/apksigner упаковывают APK.
+# Нужны: ANDROID_NDK, ANDROID_HOME, ninja, zip, Java (keytool), заголовки libogre-1.12-dev,
+# libfmt-dev, libois-dev из apt (используются только как заголовки).
+set -euo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(dirname "$HERE")"
+: "${ANDROID_NDK:?Задайте ANDROID_NDK}"
+: "${ANDROID_HOME:?Задайте ANDROID_HOME}"
+ABI=arm64-v8a
+API="${API:-24}"
+TARGET_SDK="${TARGET_SDK:-33}"
+WORK="${WORK:-$ROOT/apk-work}"
+OUT_APK="${OUT_APK:-$ROOT/ror-android.apk}"
+ROR_SRC="${ROR_SRC:-$ROOT/ror-parser/rigs-of-rods}"
+die() { echo "ОШИБКА: $*" >&2; exit 1; }
+
+rm -rf "$WORK"; mkdir -p "$WORK/inc" "$WORK/stage/lib/$ABI"
+
+# 1. Исходники парсера RoR (нужна только папка source/main и external/header_only)
+if [ ! -d "$ROR_SRC" ]; then
+  git clone --depth 1 https://github.com/RigsOfRods/rigs-of-rods.git "$ROR_SRC"
+fi
+MAIN="$ROR_SRC/source/main"
+
+# 2. Заголовки из apt: копируем в отдельную папку, чтобы не подмешивать системные /usr/include в сборку под Android
+for d in OGRE OIS fmt; do
+  [ -d "/usr/include/$d" ] || die "нет /usr/include/$d (установите libogre-1.12-dev libois-dev libfmt-dev)"
+  cp -r "/usr/include/$d" "$WORK/inc/"
+done
+
+# 3. KeywordToString живёт в Application.cpp, который тянет весь игровой код — вынимаем только функцию
+{
+  echo '#include "Application.h"'
+  echo 'namespace RigDef {'
+  awk '/^const char \* KeywordToString/{p=1} p{print} p&&/^}/{exit}' "$MAIN/Application.cpp" | tr -d '\r'
+  echo '}'
+} > "$WORK/keyword_str.cpp"
+
+# 4. Нативная библиотека
+cmake -S "$HERE" -B "$WORK/build" -G Ninja \
+  -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK/build/cmake/android.toolchain.cmake" \
+  -DANDROID_ABI="$ABI" -DANDROID_PLATFORM="android-$API" -DANDROID_STL=c++_static \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DROR_SRC="$ROR_SRC" -DSTAGE_INC="$WORK/inc" -DKEYWORD_CPP="$WORK/keyword_str.cpp"
+cmake --build "$WORK/build" --parallel
+SO="$WORK/build/libror_drive.so"
+[ -f "$SO" ] || die "libror_drive.so не собралась"
+cp "$SO" "$WORK/stage/lib/$ABI/"
+
+# 5. Упаковка
+BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
+JAR="$(ls "$ANDROID_HOME"/platforms/android-*/android.jar | sort -V | tail -n 1)"
+cat > "$WORK/AndroidManifest.xml" <<'XML'
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.rorandroid.drive">
+    <uses-feature android:glEsVersion="0x00020000" android:required="true" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+    <application android:label="RoR Android" android:hasCode="false"
+        android:extractNativeLibs="true" android:requestLegacyExternalStorage="true">
+        <activity android:name="android.app.NativeActivity" android:label="RoR Android"
+            android:exported="true" android:screenOrientation="sensorLandscape"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize"
+            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen">
+            <meta-data android:name="android.app.lib_name" android:value="ror_drive" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
+XML
+"$BT/aapt2" link -o "$WORK/base.apk" -I "$JAR" --manifest "$WORK/AndroidManifest.xml" \
+  --min-sdk-version "$API" --target-sdk-version "$TARGET_SDK" --version-code 1 --version-name 0.1
+( cd "$WORK/stage" && zip -q -r "$WORK/base.apk" lib )
+"$BT/zipalign" -f -p 4 "$WORK/base.apk" "$WORK/aligned.apk"
+keytool -genkeypair -keystore "$WORK/debug.keystore" -storepass android -keypass android \
+  -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
+  -dname "CN=Android Debug,O=Android,C=US" >/dev/null 2>&1
+"$BT/apksigner" sign --ks "$WORK/debug.keystore" --ks-pass pass:android --key-pass pass:android \
+  --out "$OUT_APK" "$WORK/aligned.apk"
+"$BT/apksigner" verify "$OUT_APK"
+echo "Готово: $OUT_APK ($(du -h "$OUT_APK" | cut -f1))"

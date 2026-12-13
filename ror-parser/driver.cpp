@@ -3,7 +3,7 @@
 #include "Console.h"
 #include "RigDef_Parser.h"
 #include "RigDef_File.h"
-#include <OgreDataStream.h>
+#include "ogre_min.h"
 #include <cstdio>
 #include <fstream>
 #include <sstream>
@@ -17,7 +17,7 @@ int main(int argc, char** argv)
         std::ifstream f(argv[a], std::ios::binary);
         std::stringstream ss; ss << f.rdbuf();
         std::string data = ss.str();
-        Ogre::MemoryDataStream stream(argv[a], data.data(), data.size());
+        MemStream stream(argv[a], data.data(), data.size());
 
         RigDef::Parser parser;
         parser.Prepare();
