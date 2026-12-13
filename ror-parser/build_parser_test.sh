@@ -26,10 +26,21 @@ INC="-I$HERE/shim"
 for d in $(find "$MAIN" -type d -not -path '*/gui/imgui*'); do INC="$INC -I$d"; done
 INC="$INC -I$ROR_SRC/external/header_only -I/usr/include/OGRE -I/usr/include/OIS"
 
-g++ -std=c++17 -O1 $INC \
-  "$HERE/driver.cpp" "$HERE/stubs.cpp" "$OUT/keyword_str.cpp" \
-  "$RD/RigDef_Parser.cpp" "$RD/RigDef_File.cpp" "$RD/RigDef_Node.cpp" \
-  "$RD/RigDef_SequentialImporter.cpp" "$RD/RigDef_Validator.cpp" \
-  -o "$OUT/truckdump" -lOgreMain -lfmt -langelscript
+PARSER_SRC="$RD/RigDef_Parser.cpp $RD/RigDef_File.cpp $RD/RigDef_Node.cpp $RD/RigDef_SequentialImporter.cpp $RD/RigDef_Validator.cpp"
+LIBS="-lOgreMain -lfmt -langelscript"
 
-if [ "$#" -gt 0 ]; then "$OUT/truckdump" "$@"; else echo "Собрано: $OUT/truckdump"; fi
+# 1) только парсер: считает узлы и балки
+g++ -std=c++17 -O1 $INC "$HERE/driver.cpp" "$HERE/stubs.cpp" "$OUT/keyword_str.cpp" \
+  $PARSER_SRC -o "$OUT/truckdump" $LIBS
+
+# 2) парсер + упрощённый сборщик + физика: роняет машину на землю
+g++ -std=c++17 -O2 $INC -I"$HERE" "$HERE/rigsim_test.cpp" "$HERE/mini_spawner.cpp" \
+  "$HERE/stubs.cpp" "$OUT/keyword_str.cpp" \
+  $PARSER_SRC -o "$OUT/rigsim_test" $LIBS
+
+if [ "$#" -gt 0 ]; then
+  "$OUT/truckdump" "$@"
+  for f in "$@"; do "$OUT/rigsim_test" "$f" 4 2>&1 | grep -v "parser warn"; done
+else
+  echo "Собрано: $OUT/truckdump и $OUT/rigsim_test"
+fi

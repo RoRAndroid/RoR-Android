@@ -5,6 +5,9 @@
 которые парсер подтягивает «по пути», заменены крошечными заглушками из `shim/`,
 плюс `stubs.cpp` с парой глобальных объектов.
 
+Состав: `driver.cpp` считает узлы и балки; `mini_spawner.cpp` и `mini_rig.h` собирают
+из разобранного файла модель машины и гоняют физику (`rigsim_test.cpp`).
+
 Запуск (Ubuntu/Debian, нужны пакеты):
 
     sudo apt install g++ libogre-1.12-dev libfmt-dev angelscript-dev libois-dev

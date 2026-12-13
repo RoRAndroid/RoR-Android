@@ -8,19 +8,7 @@
 #include <fstream>
 #include <sstream>
 
-// Заглушки игровой консоли: парсер шлёт сюда предупреждения.
-namespace RoR {
-static int g_warn = 0, g_err = 0;
-void Console::putMessage(MessageArea, MessageType type, std::string const& msg, std::string)
-{
-    if (type == CONSOLE_SYSTEM_ERROR) { g_err++; } else { g_warn++; }
-    if (g_warn + g_err <= 8) std::fprintf(stderr, "  [parser %s] %s\n", type == CONSOLE_SYSTEM_ERROR ? "ERR " : "warn", msg.c_str());
-}
-namespace App {
-static char g_dummy[sizeof(Console)];
-Console* GetConsole() { return reinterpret_cast<Console*>(g_dummy); }
-}
-}
+namespace RoR { extern int g_warn, g_err; }
 
 int main(int argc, char** argv)
 {

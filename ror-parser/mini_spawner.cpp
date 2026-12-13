@@ -1,0 +1,244 @@
+// mini_spawner.cpp
+//
+// Упрощённый «сборщик» машины: по документу, который разобрал парсер RigDef
+// из Rigs of Rods, строит модель из узлов и балок (mini_rig.h).
+//
+// Повторяет логику ActorSpawner.cpp из RoR в части:
+//   - ResolveNodeRef (имена и номера узлов),
+//   - ProcessBeam (жёсткость, демпфирование, длина покоя),
+//   - BuildWheelObjectAndNodes + BuildWheelBeams для meshwheels2,
+//   - Actor::recalculateNodeMasses (распределение массы по узлам).
+//
+// ЧЕГО НЕТ: амортизаторы и гидравлика заменены обычными балками, у колёс
+// упрощены «ограниченные» балки, нет wheels/wheels2/meshwheels (только
+// meshwheels2), нет груза, канатов, крыльев, двигателя и т.д.
+//
+// Лицензия: GPLv3 (производное от Rigs of Rods).
+
+#include "mini_rig.h"
+#include "RigDef_File.h"
+
+#include <algorithm>
+#include <cmath>
+#include <unordered_map>
+
+using namespace RigDef;
+
+namespace {
+
+struct Ctx
+{
+    mini::RigModel* R;
+    std::unordered_map<std::string, int> named;
+    int warnings = 0;
+};
+
+// Порт ActorSpawner::ResolveNodeRef.
+int resolveNode(Ctx& c, Node::Ref const& ref)
+{
+    if (!ref.IsValidAnyState()) return -1;
+    bool imported = ref.GetImportState_IsValid();
+    bool is_named = imported ? ref.GetImportState_IsResolvedNamed() : ref.GetRegularState_IsNamed();
+    if (is_named)
+    {
+        auto it = c.named.find(ref.Str());
+        return it != c.named.end() ? it->second : -1;
+    }
+    if (!imported && ref.Num() >= c.R->nodes.size()) return -1;
+    if (imported && ref.Num() >= c.R->nodes.size()) return -1;
+    return (int)ref.Num();
+}
+
+float dist(mini::SimNode const& a, mini::SimNode const& b)
+{
+    float dx = a.x - b.x, dy = a.y - b.y, dz = a.z - b.z;
+    return std::sqrt(dx * dx + dy * dy + dz * dz);
+}
+
+void addBeam(Ctx& c, int n1, int n2, float k, float d, bool is_virtual = false)
+{
+    if (n1 < 0 || n2 < 0 || n1 == n2) { c.R->skipped_beams++; return; }
+    mini::SimBeam b;
+    b.n1 = n1; b.n2 = n2; b.k = k; b.d = d;
+    b.L = dist(c.R->nodes[n1], c.R->nodes[n2]);
+    b.is_virtual = is_virtual;
+    if (b.L < 1e-4f) { c.R->skipped_beams++; return; }
+    c.R->beams.push_back(b);
+}
+
+struct V { float x, y, z; };
+V sub(V a, V b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+V add(V a, V b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
+V mul(V a, float s) { return {a.x * s, a.y * s, a.z * s}; }
+float dotv(V a, V b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+V cross(V a, V b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
+V normalize(V a) { float l = std::sqrt(dotv(a, a)); return l > 0 ? mul(a, 1.0f / l) : a; }
+
+// Ogre::Vector3::perpendicular()
+V perpendicular(V v)
+{
+    V perp = cross(v, V{1, 0, 0});
+    if (dotv(perp, perp) < 1e-12f) perp = cross(v, V{0, 1, 0});
+    return normalize(perp);
+}
+
+// Поворот вектора v вокруг оси k (единичной) на угол theta (формула Родрига).
+V rotate(V v, V k, float theta)
+{
+    float c = std::cos(theta), s = std::sin(theta);
+    V kxv = cross(k, v);
+    float kv = dotv(k, v);
+    return add(add(mul(v, c), mul(kxv, s)), mul(k, kv * (1.0f - c)));
+}
+
+} // namespace
+
+mini::RigModel SpawnMini(Document& doc, int* out_warnings)
+{
+    mini::RigModel R;
+    R.name = doc.name;
+    Ctx c; c.R = &R;
+    Document::Module& m = *doc.root_module;
+
+    // --- minimass (секция minimass действует на узлы, объявленные после неё) ---
+    float global_minimass = 50.0f;   // DEFAULT_MINIMASS
+    if (!m.minimass.empty())
+    {
+        global_minimass = m.minimass.back().global_min_mass_Kg;
+        R.minimass_skip_loaded = (m.minimass.back().option == MinimassOption::l_SKIP_LOADED);
+    }
+
+    // --- узлы ---
+    for (size_t i = 0; i < m.nodes.size(); i++)
+    {
+        Node& n = m.nodes[i];
+        mini::SimNode s;
+        s.x = n.position.x; s.y = n.position.y; s.z = n.position.z;
+        s.name = n.id.Str();
+        // как в ActorSpawner::ProcessNode
+        s.minimass = n.default_minimass ? n.default_minimass->min_mass_Kg : global_minimass;
+        if (n.node_defaults && n.node_defaults->load_weight >= 0.0f)
+        {
+            s.override_mass = true; s.loaded = true; s.override_weight = n.node_defaults->load_weight;
+        }
+        unsigned int opts = n.options | (n.node_defaults ? n.node_defaults->options : 0u);
+        if (opts & Node::OPTION_l_LOAD_WEIGHT)
+        {
+            s.loaded = true;
+            if (n._has_load_weight_override) { s.override_mass = true; s.override_weight = n.load_weight_override; }
+        }
+        R.nodes.push_back(s);
+        if (n.id.IsTypeNamed()) c.named[n.id.Str()] = (int)i;
+    }
+
+    // --- обычные балки ---
+    for (Beam& b : m.beams)
+    {
+        float k = b.defaults ? b.defaults->GetScaledSpringiness() : 9000000.0f;
+        float d = b.defaults ? b.defaults->GetScaledDamping() : 12000.0f;
+        addBeam(c, resolveNode(c, b.nodes[0]), resolveNode(c, b.nodes[1]), k, d);
+    }
+
+    // --- амортизаторы (упрощение: обычная балка с жёсткостью и демпфированием) ---
+    for (Shock& s : m.shocks)
+        addBeam(c, resolveNode(c, s.nodes[0]), resolveNode(c, s.nodes[1]), s.spring_rate, s.damping);
+
+    // --- гидравлика и commands2 (упрощение: обычные балки по умолчаниям) ---
+    for (Hydro& h : m.hydros)
+    {
+        float k = h.beam_defaults ? h.beam_defaults->GetScaledSpringiness() : 9000000.0f;
+        float d = h.beam_defaults ? h.beam_defaults->GetScaledDamping() : 12000.0f;
+        addBeam(c, resolveNode(c, h.nodes[0]), resolveNode(c, h.nodes[1]), k, d);
+    }
+    for (Command2& cmd : m.commands2)
+    {
+        float k = cmd.beam_defaults ? cmd.beam_defaults->GetScaledSpringiness() : 9000000.0f;
+        float d = cmd.beam_defaults ? cmd.beam_defaults->GetScaledDamping() : 12000.0f;
+        addBeam(c, resolveNode(c, cmd.nodes[0]), resolveNode(c, cmd.nodes[1]), k, d);
+    }
+
+    // --- колёса meshwheels2 (порт BuildWheelObjectAndNodes / BuildWheelBeams) ---
+    for (MeshWheel2& w : m.meshwheels2)
+    {
+        int a1 = resolveNode(c, w.nodes[0]);
+        int a2 = resolveNode(c, w.nodes[1]);
+        if (a1 < 0 || a2 < 0 || w.num_rays == 0) { c.warnings++; continue; }
+        const mini::SimNode n1 = R.nodes[a1], n2 = R.nodes[a2];
+
+        V axis = normalize(V{n2.x - n1.x, n2.y - n1.y, n2.z - n1.z});
+        V ray = mul(perpendicular(axis), w.tyre_radius);
+        const float step = -6.28318530718f / (w.num_rays * 2.0f);
+
+        int base = (int)R.nodes.size();
+        for (unsigned i = 0; i < w.num_rays; i++)
+        {
+            mini::SimNode outer, inner;
+            outer.x = n1.x + ray.x; outer.y = n1.y + ray.y; outer.z = n1.z + ray.z;
+            ray = rotate(ray, axis, step);
+            inner.x = n2.x + ray.x; inner.y = n2.y + ray.y; inner.z = n2.z + ray.z;
+            ray = rotate(ray, axis, step);
+            outer.mass = inner.mass = w.mass / (2.0f * w.num_rays);
+            outer.tyre = inner.tyre = true;
+            R.nodes.push_back(outer);
+            R.nodes.push_back(inner);
+        }
+
+        const float tyre_k = w.spring, tyre_d = w.damping;
+        const float rim_k = w.beam_defaults ? w.beam_defaults->springiness : 9000000.0f;
+        const float rim_d = w.beam_defaults ? w.beam_defaults->damping_constant : 12000.0f;
+        for (unsigned i = 0; i < w.num_rays; i++)
+        {
+            int outer = base + i * 2, inner = outer + 1;
+            int next_outer = base + ((i + 1) % w.num_rays) * 2, next_inner = next_outer + 1;
+            addBeam(c, a1, outer, tyre_k, tyre_d);
+            addBeam(c, a2, inner, tyre_k, tyre_d);
+            addBeam(c, a2, outer, tyre_k, tyre_d);
+            addBeam(c, a1, inner, tyre_k, tyre_d);
+            addBeam(c, outer, inner, rim_k, rim_d);
+            addBeam(c, outer, next_outer, rim_k, rim_d);
+            addBeam(c, inner, next_inner, rim_k, rim_d);
+            addBeam(c, inner, next_outer, rim_k, rim_d);
+        }
+        R.wheels++;
+    }
+
+    // --- массы (порт Actor::recalculateNodeMasses, без канатов и камер) ---
+    R.dry_mass = m.globals.empty() ? 1000.0f : m.globals[0].dry_mass;
+    R.cargo_mass = m.globals.empty() ? 0.0f : m.globals[0].cargo_mass;
+
+    int masscount = 0;
+    for (const mini::SimNode& n : R.nodes)
+        if (!n.tyre && n.loaded && !n.override_mass) masscount++;
+    for (mini::SimNode& n : R.nodes)
+    {
+        if (n.tyre) continue;
+        if (!n.loaded) n.mass = 0.0f;
+        else if (!n.override_mass) n.mass = R.cargo_mass / (float)masscount;
+        else n.mass = n.override_weight;
+    }
+
+    double len = 0.0;
+    for (const mini::SimBeam& b : R.beams)
+    {
+        double half = b.L / 2.0;
+        if (!R.nodes[b.n1].tyre) len += half;
+        if (!R.nodes[b.n2].tyre) len += half;
+    }
+    for (const mini::SimBeam& b : R.beams)
+    {
+        double half_mass = b.L * R.dry_mass / len / 2.0;
+        if (!R.nodes[b.n1].tyre) R.nodes[b.n1].mass += (float)half_mass;
+        if (!R.nodes[b.n2].tyre) R.nodes[b.n2].mass += (float)half_mass;
+    }
+    for (mini::SimNode& n : R.nodes)
+        if (!n.tyre && !(R.minimass_skip_loaded && n.loaded) && n.mass < n.minimass)
+            n.mass = n.minimass;
+
+    // --- поставить машину на землю: самый низкий узел на 5 см над y = 0 ---
+    float min_y = 1e9f;
+    for (const mini::SimNode& n : R.nodes) min_y = std::min(min_y, n.y);
+    for (mini::SimNode& n : R.nodes) n.y += 0.05f - min_y;
+
+    if (out_warnings) *out_warnings = c.warnings;
+    return R;
+}
