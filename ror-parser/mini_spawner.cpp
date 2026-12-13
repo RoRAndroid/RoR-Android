@@ -55,15 +55,16 @@ float dist(mini::SimNode const& a, mini::SimNode const& b)
     return std::sqrt(dx * dx + dy * dy + dz * dz);
 }
 
-void addBeam(Ctx& c, int n1, int n2, float k, float d, bool is_virtual = false)
+int addBeam(Ctx& c, int n1, int n2, float k, float d, bool is_virtual = false)
 {
-    if (n1 < 0 || n2 < 0 || n1 == n2) { c.R->skipped_beams++; return; }
+    if (n1 < 0 || n2 < 0 || n1 == n2) { c.R->skipped_beams++; return -1; }
     mini::SimBeam b;
     b.n1 = n1; b.n2 = n2; b.k = k; b.d = d;
     b.L = dist(c.R->nodes[n1], c.R->nodes[n2]);
     b.is_virtual = is_virtual;
-    if (b.L < 1e-4f) { c.R->skipped_beams++; return; }
+    if (b.L < 1e-4f) { c.R->skipped_beams++; return -1; }
     c.R->beams.push_back(b);
+    return (int)c.R->beams.size() - 1;
 }
 
 struct V { float x, y, z; };
@@ -148,7 +149,16 @@ mini::RigModel SpawnMini(Document& doc, int* out_warnings)
     {
         float k = h.beam_defaults ? h.beam_defaults->GetScaledSpringiness() : 9000000.0f;
         float d = h.beam_defaults ? h.beam_defaults->GetScaledDamping() : 12000.0f;
-        addBeam(c, resolveNode(c, h.nodes[0]), resolveNode(c, h.nodes[1]), k, d);
+        int bi = addBeam(c, resolveNode(c, h.nodes[0]), resolveNode(c, h.nodes[1]), k, d);
+        if (bi < 0) continue;
+        mini::SimBeam& sb = R.beams[bi];
+        sb.hydro = true;
+        sb.hydro_speed = h.lenghtening_factor;
+        sb.hydro_speed_coupled = (h.options & Hydro::OPTION_s_DISABLE_ON_HIGH_SPEED) != 0;
+        // «руль»: опция n, либо никаких опций (по умолчанию)
+        sb.hydro_dir = (h.options & Hydro::OPTION_n_INPUT_NORMAL) != 0 || h.options == 0;
+        // остальные входы (элероны, руль высоты и т.д.) в этой модели не поддерживаются
+        if (!sb.hydro_dir && !sb.hydro_speed_coupled) sb.hydro = false;
     }
     for (Command2& cmd : m.commands2)
     {
@@ -199,7 +209,22 @@ mini::RigModel SpawnMini(Document& doc, int* out_warnings)
             addBeam(c, inner, next_inner, rim_k, rim_d);
             addBeam(c, inner, next_outer, rim_k, rim_d);
         }
+        mini::SimWheel sw;
+        sw.axis1 = a1; sw.axis2 = a2; sw.base = base; sw.rays = (int)w.num_rays;
+        sw.radius = w.tyre_radius; sw.mass = w.mass;
+        sw.propulsion = (w.propulsion == RoR::WheelPropulsion::FORWARD) ? 1
+                      : (w.propulsion == RoR::WheelPropulsion::BACKWARD) ? -1 : 0;
+        sw.braked = (w.braking != RoR::WheelBraking::NONE);
+        R.wheel_list.push_back(sw);
         R.wheels++;
+    }
+
+    // --- направление «вперёд» по узлам секции cameras ---
+    if (!m.cameras.empty())
+    {
+        R.cam_center = resolveNode(c, m.cameras[0].center_node);
+        R.cam_back = resolveNode(c, m.cameras[0].back_node);
+        R.cam_left = resolveNode(c, m.cameras[0].left_node);
     }
 
     // --- массы (порт Actor::recalculateNodeMasses, без канатов и камер) ---

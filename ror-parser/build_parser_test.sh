@@ -38,9 +38,14 @@ g++ -std=c++17 -O2 $INC -I"$HERE" "$HERE/rigsim_test.cpp" "$HERE/mini_spawner.cp
   "$HERE/stubs.cpp" "$OUT/keyword_str.cpp" \
   $PARSER_SRC -o "$OUT/rigsim_test" $LIBS
 
+# 3) сценарий езды (газ, руль, тормоз, задний ход) без экрана
+g++ -std=c++17 -O2 $INC -I"$HERE" "$HERE/drive_test.cpp" "$HERE/mini_spawner.cpp" \
+  "$HERE/stubs.cpp" "$OUT/keyword_str.cpp" \
+  $PARSER_SRC -o "$OUT/drive_test" $LIBS
+
 if [ "$#" -gt 0 ]; then
   "$OUT/truckdump" "$@"
-  for f in "$@"; do "$OUT/rigsim_test" "$f" 4 2>&1 | grep -v "parser warn"; done
+  for f in "$@"; do "$OUT/rigsim_test" "$f" 4 2>&1 | grep -v "parser warn"; "$OUT/drive_test" "$f" 2>&1 | grep -v "parser warn"; done
 else
-  echo "Собрано: $OUT/truckdump и $OUT/rigsim_test"
+  echo "Собрано: $OUT/truckdump, $OUT/rigsim_test, $OUT/drive_test"
 fi
