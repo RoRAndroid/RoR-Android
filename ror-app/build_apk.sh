@@ -27,7 +27,7 @@ MAIN="$ROR_SRC/source/main"
 # 2. Заголовки из apt: копируем в отдельную папку, чтобы не подмешивать системные /usr/include в сборку под Android
 for d in OGRE OIS fmt; do
   [ -d "/usr/include/$d" ] || die "нет /usr/include/$d (установите libogre-1.12-dev libois-dev libfmt-dev)"
-  cp -r "/usr/include/$d" "$WORK/inc/"
+  ls -ld "/usr/include/$d"; cp -rL "/usr/include/$d" "$WORK/inc/"
 done
 
 [ -f /usr/include/angelscript.h ] || die "нет angelscript.h (angelscript-dev)"
