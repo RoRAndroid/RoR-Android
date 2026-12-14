@@ -12,7 +12,7 @@
 
 namespace Ogre {
 
-template<> const Vector3 VectorBase<3, float>::ZERO(0, 0, 0);
+const Vector3 VectorBase<3, float>::ZERO(0, 0, 0);
 
 void StringUtil::trim(String& str, bool left, bool right)
 {
