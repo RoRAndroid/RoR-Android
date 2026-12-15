@@ -42,7 +42,7 @@ private:
     struct Rect { float x, y, w, h; bool hit(float px, float py) const { return px >= x && px <= x + w && py >= y && py <= y + h; } };
     struct Btn { Rect r; const char* label; int id; };
     struct Touch { float x, y, sx, sy; int owner; bool moved; int btn; };
-    enum { B_GAS = 1, B_BRAKE, B_LEFT, B_RIGHT, B_REV, B_MENU, B_RESET, B_ZOOMIN, B_ZOOMOUT, B_RESCAN, B_PERM };
+    enum { B_GAS = 1, B_BRAKE, B_LEFT, B_RIGHT, B_REV, B_MENU, B_RESET, B_ZOOMIN, B_ZOOMOUT, B_RESCAN, B_PERM, B_HAND };
 
     // --- интерфейс ---
     void layout();
@@ -59,6 +59,9 @@ private:
 
     // --- 3D ---
     void flushLines();
+    void flushTris();
+    void tri3(const float* a, const float* b, const float* c, float r, float g, float bl);
+    void drawObstacles();
     void line3(float x0, float y0, float z0, float x1, float y1, float z1, float r, float g, float b);
     void drawScene(double dt);
     void stepPhysics(double dt);
@@ -80,6 +83,7 @@ private:
     int loc3Pos_ = 0, loc3Col_ = 0, loc3Mvp_ = 0, locUIPos_ = 0, locUICol_ = 0, locUIScr_ = 0;
     std::vector<float> uiVerts_;    // x,y,r,g,b,a
     std::vector<float> lineVerts_;  // x,y,z,r,g,b
+    std::vector<float> triVerts_;   // x,y,z,r,g,b
     float mvp_[16];
 
     // игра
@@ -88,6 +92,7 @@ private:
     mini::RigSim sim_;
     mini::Controls ctl_;
     bool reverse_ = false;
+    bool hand_ = false;
     bool unstable_ = false;
     double accum_ = 0;
     double rtFactor_ = 1.0;

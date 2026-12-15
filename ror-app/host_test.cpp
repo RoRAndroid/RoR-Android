@@ -51,13 +51,15 @@ int main(int argc, char** argv)
     std::fprintf(stderr, "in drive: %d | %s\n", g.inDrive(), g.lastStatus().c_str());
     if (!g.inDrive()) return 2;
     g.frame(1.0 / 60);   // раскладка кнопок
-    // газ: правый нижний угол
+    // газ: правый нижний угол; машина едет прямо и врезается в бетонный отбойник
     g.touch(2, Game::TOUCH_DOWN, W - 60 * sc, H - 60 * sc);
-    for (int i = 0; i < 60 * 6; i++) { g.frame(1.0 / 60); if (i == 60 * 3) shot("/tmp/shot_drive3s.ppm", W, H); }
-    // руль вправо (левый нижний, вторая кнопка)
-    g.touch(3, Game::TOUCH_DOWN, 14 * sc + 92 * sc + 8 * sc + 40 * sc, H - 60 * sc);
-    for (int i = 0; i < 60 * 3; i++) g.frame(1.0 / 60);
-    shot("/tmp/shot_drive_turn.ppm", W, H);
+    for (int i = 0; i < 60 * 10; i++)
+    {
+        g.frame(1.0 / 60);
+        if (i == 60 * 3) shot("/tmp/shot_drive3s.ppm", W, H);
+        if (i == 60 * 6) shot("/tmp/shot_drive6s.ppm", W, H);
+        if (i == 60 * 9) shot("/tmp/shot_crash.ppm", W, H);
+    }
     auto s = g.sim().stats();
     std::fprintf(stderr, "after: x=%.1f z=%.1f vx=%.1f vz=%.1f finite=%d\n", s.com_x, s.com_z, s.vel_x, s.vel_z, s.finite);
     return 0;

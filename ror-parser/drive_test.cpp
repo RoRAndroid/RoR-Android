@@ -41,7 +41,12 @@ int main(int argc, char** argv)
     std::printf("== %s: узлов %zu, балок %zu, колёс %d (ведущих %d, с тормозом %d), руль-гидравлик %d из %d\n",
                 model.name.c_str(), model.nodes.size(), model.beams.size(), model.wheels, driven, braked, hydro_dir, hydros);
 
-    mini::RigSim sim; sim.init(model);
+    auto has = [&](const char* a) { for (int i = 2; i < argc; i++) if (std::string(argv[i]) == a) return true; return false; };
+    mini::RigSim sim;
+    if (has("drag=ror")) sim.drag_mode = mini::RigSim::DRAG_ROR;
+    if (has("nocourse")) sim.course = false;
+    sim.init(model);
+    std::printf("   сопротивление: %.5f на узел (всего %.2f Н/(м/с)^2), препятствий %zu\n", sim.dragPerNode(), sim.dragPerNode() * model.nodes.size(), sim.obstacles.size());
     float fx, fz; sim.forward(fx, fz);
     std::printf("   направление вперёд: (%.2f, %.2f)\n\n", fx, fz);
     std::printf("   время | действие       | скорость км/ч | вдоль / поперёк (м) | руль | обод м/с | об/мин | передача\n");
@@ -58,16 +63,19 @@ int main(int argc, char** argv)
     };
     // режим «accel»: только прямой разгон, чтобы увидеть разгон до 100 км/ч и максимальную скорость
     Phase phases_accel[] = {{"стоит", 1.0, idle}, {"газ", 41.0, gas}, {"тормоз", 46.0, brake}};
-    bool accel_mode = argc > 2 && std::string(argv[2]) == "accel";
-    Phase* phases = accel_mode ? phases_accel : phases_full;
-    size_t nphases = accel_mode ? 3 : 7;
+    bool accel_mode = has("accel");
+    bool crash_mode = has("crash");
+    Phase phases_crash[] = {{"стоит", 1.0, idle}, {"газ", 22.0, gas}, {"стоит", 26.0, idle}};
+    Phase* phases = crash_mode ? phases_crash : accel_mode ? phases_accel : phases_full;
+    size_t nphases = crash_mode ? 3 : accel_mode ? 3 : 7;
+    const double print_step = crash_mode ? 0.5 : 1.0;
 
     mini::Stats s0 = sim.stats();
     float start_x = s0.com_x, start_z = s0.com_z;
     int steps_total = 0;
     auto t0 = std::chrono::steady_clock::now();
     bool ok = true;
-    double next_print = 1.0;
+    double next_print = 1.0;   // шаг печати задаётся ниже
     double t = 0;
     double t100 = -1;
     for (size_t pi = 0; pi < nphases; pi++)
@@ -90,7 +98,8 @@ int main(int argc, char** argv)
                 std::printf("   %5.1f | %-14s | %9.1f     | %7.1f / %7.1f      | %5.2f | %6.2f | %6.0f | %d\n",
                             t, ph.name, vf * 3.6f, dx * fx + dz * fz, dx * (-fz) + dz * fx, sim.steerState(), sim.wheelSpeed(), sim.engineRpm(), sim.gear());
                 if (!st.finite || st.max_speed > 200.0f) { ok = false; }
-                next_print += 1.0;
+                if (crash_mode) std::printf("         сломано балок: %d\n", sim.brokenBeams());
+                next_print += print_step;
             }
             if (!ok) break;
         }

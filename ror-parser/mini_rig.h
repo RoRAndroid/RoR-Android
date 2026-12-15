@@ -28,6 +28,7 @@ struct SimNode
     bool tyre = false;           // узел шины (масса задаётся колесом)
     bool loaded = false;         // узел несёт груз (опция l в файле)
     bool override_mass = false;  // масса узла задана явно
+    float friction = 1.0f;       // friction_coef узла (set_node_defaults, 2-е число)
     float override_weight = 0;
     float minimass = 50.0f;      // нижний предел массы (DEFAULT_MINIMASS)
     std::string name;
@@ -37,6 +38,10 @@ struct SimBeam
 {
     int n1 = 0, n2 = 0;
     float k = 0, d = 0, L = 0, strength = 1e9f;
+    // пластическая деформация и поломка (только обычные балки секции beams, как BEAM_NORMAL в RoR)
+    bool deformable = false;
+    float deform = 1e30f;        // порог деформации, Н
+    float plastic = 0.0f;        // plastic_deform_coef
     bool is_virtual = false;     // служебные балки (жёсткость колеса), в физике не участвуют
     // гидравлика (руление): длина = L * (1 - состояние * hydro_speed)
     bool hydro = false;
@@ -74,6 +79,7 @@ struct RigModel
     std::vector<DiffDef> wheel_diffs;   // секция axles: пары колёс (индексы wheel_list)
     bool has_axles = false;
     float brake_force = 30000.0f;       // секция brakes (по умолчанию как в RoR)
+    float handbrake_force = 60000.0f;   // ручной тормоз: по умолчанию 2 * brake_force
     // помощники водителя: TractionControl и AntiLockBrakes
     bool tc_on = false; float tc_ratio = 1.0f, tc_pulse_time = 1.0f / 2000.0f;
     bool alb_on = false; float alb_ratio = 1.0f, alb_minspeed = 0.5f, alb_pulse_time = 1.0f / 2000.0f;
@@ -115,6 +121,7 @@ struct Controls
     float brake = 0;      // 0..1
     float steer = 0;      // команда руля -1..1
     bool reverse = false; // передача назад
+    bool handbrake = false; // ручной тормоз (колёса не только с ножным тормозом)
 };
 
 // Простой «двигатель»: НЕ из файла мода, а общий для любой машины.
@@ -139,11 +146,25 @@ struct GroundModel
     float strength = 1.0f;
 };
 
+// Статичное препятствие на карте: коробка (стена, ящик, блок) или вертикальный цилиндр (столб).
+struct Obstacle
+{
+    enum Kind { BOX, CYL } kind = BOX;
+    float cx = 0, cz = 0;        // центр на земле
+    float ux = 1, uz = 0;        // единичное направление оси u коробки; ось v = (-uz, ux)
+    float hu = 1, hv = 1;        // половины размеров вдоль u и v
+    float radius = 0.5f;         // для цилиндра
+    float height = 1.0f;         // от земли вверх
+    float r = 0.7f, g = 0.7f, b = 0.7f;   // цвет для отрисовки
+};
+
 class RigSim
 {
 public:
-    struct N { V3 pos, vel, force; float mass; bool tyre; };
-    struct B { int n1, n2; float k, d, L, ref; bool hydro, dir, speed; float hspeed; };
+    enum DragMode { DRAG_AREA, DRAG_ROR };
+    struct N { V3 pos, vel, force; float mass; bool tyre; float friction; };
+    struct B { int n1, n2; float k, d, L, ref; bool hydro, dir, speed; float hspeed;
+              bool deformable = false, broken = false; float maxpos = 1e30f, maxneg = -1e30f, minmax = 1e30f, strength = 1e30f, plastic = 0; };
     struct W { int a1, a2, base, rays; float radius, mass; int prop; bool braked; float speed;
               int braking = 0, arm = -1, near_node = -1;
               float avg_speed = 0, last_retorque = 0, last_torque = 0, torque = 0, tc_coef = 1.0f, alb_coef = 1.0f; };
@@ -151,16 +172,29 @@ public:
     EngineParams engine;
     GroundModel ground;
     Controls controls;
-    struct Dbg { double torque_sum=0; int driven=0; int tyre_contacts=0, body_contacts=0; double tyre_normal=0, tyre_fx=0, tyre_need=0, body_normal=0; } dbg;
+    // Параметры мира (задаются до init)
+    DragMode drag_mode = DRAG_AREA;   // сопротивление воздуха: по площади или «как в RoR» (0.05 на каждый узел)
+    bool course = true;               // расставить стартовые препятствия перед машиной
+    std::vector<Obstacle> obstacles;
 
     void init(const RigModel& m)
     {
         nodes_.clear(); beams_.clear(); wheels_.clear();
         for (const SimNode& s : m.nodes)
-            nodes_.push_back(N{{s.x, s.y, s.z}, {0, 0, 0}, {0, 0, 0}, s.mass, s.tyre});
+            nodes_.push_back(N{{s.x, s.y, s.z}, {0, 0, 0}, {0, 0, 0}, s.mass, s.tyre, s.friction});
         for (const SimBeam& b : m.beams)
             if (!b.is_virtual)
-                beams_.push_back(B{b.n1, b.n2, b.k, b.d, b.L, b.L, b.hydro, b.hydro_dir, b.hydro_speed_coupled, b.hydro_speed});
+            {
+                B nb{b.n1, b.n2, b.k, b.d, b.L, b.L, b.hydro, b.hydro_dir, b.hydro_speed_coupled, b.hydro_speed};
+                if (b.deformable)
+                {
+                    nb.deformable = true;
+                    nb.maxpos = b.deform; nb.maxneg = -b.deform;
+                    nb.strength = b.strength; nb.plastic = b.plastic;
+                    nb.minmax = std::fmin(b.deform, b.strength);
+                }
+                beams_.push_back(nb);
+            }
         bool any_driven = false;
         for (const SimWheel& w : m.wheel_list) if (w.propulsion != 0) any_driven = true;
         for (const SimWheel& w : m.wheel_list)
@@ -180,7 +214,7 @@ public:
         // --- трансмиссия ---
         has_eng_ = m.engine.present;
         has_axles_ = m.has_axles;
-        brake_force_ = m.brake_force;
+        brake_force_ = m.brake_force; handbrake_force_ = m.handbrake_force;
         tc_on_ = m.tc_on; tc_ratio_ = m.tc_ratio; tc_pulse_time_ = m.tc_pulse_time;
         alb_on_ = m.alb_on; alb_ratio_ = m.alb_ratio; alb_minspeed_ = m.alb_minspeed; alb_pulse_time_ = m.alb_pulse_time;
         tc_timer_ = alb_timer_ = 0.0f; tc_pulse_ = alb_pulse_ = false;
@@ -200,12 +234,15 @@ public:
         steer_state_ = 0.0f;
         wheel_speed_ = 0.0f;
         cam_center_ = m.cam_center; cam_back_ = m.cam_back; cam_left_ = m.cam_left;
+        computeDrag();
+        if (course) buildCourse();
+        obst_max_h_ = 0.0f;
+        for (const Obstacle& o : obstacles) obst_max_h_ = std::fmax(obst_max_h_, o.height);
     }
 
     void step()
     {
         const float dt = kPhysicsDt;
-        dbg = Dbg();
 
         // состояние руля (сглаживание как в RoR: ar_hydro_dir_state)
         {
@@ -216,12 +253,13 @@ public:
 
         for (N& n : nodes_)
         {
-            if (n.pos.y <= 0.0f) groundForce(n, dt);
+            if (n.pos.y <= 0.0f) contact(n, V3{0.0f, 1.0f, 0.0f}, -n.pos.y, dt);
+            if (n.pos.y < obst_max_h_) obstacleForce(n, dt);
             n.vel += n.force * (1.0f / n.mass) * dt;
             n.pos += n.vel * dt;
             n.force = V3{0.0f, n.mass * GRAVITY, 0.0f};
             float speed = approx_sqrt(dot(n.vel, n.vel));
-            { static const float dragk = std::getenv("NODRAG") ? 0.0f : DEFAULT_DRAG; n.force += n.vel * (-dragk * speed); }
+            n.force += n.vel * (-drag_k_ * speed);
         }
 
         // гидравлика: руль меняет длину балок
@@ -242,15 +280,58 @@ public:
             }
         }
 
-        for (const B& b : beams_)
+        for (B& b : beams_)
         {
+            if (b.broken) continue;
             N& a = nodes_[b.n1]; N& c = nodes_[b.n2];
             V3 dis = a.pos - c.pos;
             float dislen = dot(dis, dis);
             float inv = fast_invSqrt(dislen);
             dislen *= inv;
             float v = dot(a.vel - c.vel, dis) * inv;
-            float slen = -b.k * (dislen - b.L) - b.d * v;
+            float diff = dislen - b.L;
+            float slen = -b.k * diff - b.d * v;
+            // деформация и поломка (порт Actor::CalcBeams)
+            if (b.deformable)
+            {
+                float len = std::fabs(slen);
+                if (len > b.minmax)
+                {
+                    if (b.k != 0.0f)
+                    {
+                        if (slen > b.maxpos && diff < 0.0f)          // сжатие
+                        {
+                            float yield_length = b.maxpos / b.k;
+                            float deform = diff + yield_length * (1.0f - b.plastic);
+                            float Lold = b.L;
+                            b.L = std::fmax(0.1f, b.L + deform);
+                            slen = slen - (slen - b.maxpos) * 0.5f;
+                            len = slen;
+                            if (b.L > 0.0f && Lold > b.L)
+                            {
+                                b.maxpos *= Lold / b.L;
+                                b.minmax = std::fmin(std::fmin(b.maxpos, -b.maxneg), b.strength);
+                            }
+                        }
+                        else if (slen < b.maxneg && diff > 0.0f)     // растяжение
+                        {
+                            float yield_length = b.maxneg / b.k;
+                            float deform = diff + yield_length * (1.0f - b.plastic);
+                            float Lold = b.L;
+                            b.L += deform;
+                            slen = slen - (slen - b.maxneg) * 0.5f;
+                            len = -slen;
+                            if (Lold > 0.0f && b.L > Lold)
+                            {
+                                b.maxneg *= b.L / Lold;
+                                b.minmax = std::fmin(std::fmin(b.maxpos, -b.maxneg), b.strength);
+                            }
+                            b.strength -= deform * b.k;
+                        }
+                    }
+                    if (len > b.strength) { b.broken = true; broken_++; slen = 0.0f; }
+                }
+            }
             V3 f = dis * (slen * inv);
             a.force += f; c.force -= f;
         }
@@ -294,7 +375,9 @@ public:
     float wheelSpeedOf(size_t i) const { return wheels_[i].speed; }
     float wheelLastTorque(size_t i) const { return wheels_[i].last_torque; }
     int wheelProp(size_t i) const { return wheels_[i].prop; }
+    int brokenBeams() const { return broken_; }
     bool hasEngine() const { return has_eng_; }
+    float dragPerNode() const { return drag_k_; }
     float engineRpm() const { return has_eng_ ? eng_.rpm() : 0.0f; }
     float engineMaxRpm() const { return has_eng_ ? eng_.maxRpm() : 0.0f; }
     int gear() const { return has_eng_ ? eng_.gear() : 0; }
@@ -337,7 +420,6 @@ private:
                 else torque += std::fmin(force, maxb) > 0 ? std::fmin(force, maxb) : 0.0f;
             }
 
-            dbg.torque_sum += torque; if (torque != 0) dbg.driven++;
             float axis_precalc = torque / (float)num;
             float spd = 0.0f;
             for (int j = 0; j < num; j++)
@@ -362,25 +444,26 @@ private:
 
 
 
-    // Порт Collisions.cpp: primitiveCollision для плоской земли y = 0 (сила, а не жёсткая привязка узла)
-    void groundForce(N& n, float dt)
+    // Порт RoR::primitiveCollision (Collisions.cpp): нормальная реакция + трение Стрибека / покоя.
+    // normal — единичная нормаль поверхности, penetration — глубина проникновения (>= 0).
+    // Используется и для земли (normal = вверх), и для препятствий.
+    void contact(N& n, V3 normal, float penetration, float dt)
     {
         const GroundModel& gm = ground;
-        const float penetration = -n.pos.y;                // >= 0, когда узел под землёй
-        const float Vnormal = n.vel.y;
-        const float Fnormal = n.force.y;
+        const float Vnormal = dot(n.vel, normal);
+        const float Fnormal = dot(n.force, normal);
         float Freaction = -Fnormal;
         if (Vnormal < 0.0f)
             Freaction -= (0.8f * Vnormal + 0.2f * (-penetration) / dt) * n.mass / dt;
         if (Freaction <= 0.0f) return;
-        V3 slipf{n.force.x, 0.0f, n.force.z};
-        V3 slip{n.vel.x, 0.0f, n.vel.z};
-        float slipv = std::sqrt(slip.x * slip.x + slip.z * slip.z);
+        V3 slipf = n.force - normal * Fnormal;
+        V3 slip = n.vel - normal * Vnormal;
+        float slipv = std::sqrt(dot(slip, slip));
         if (slipv > 1e-9f) slip = slip * (1.0f / slipv); else slip = V3{0, 0, 0};
-        const float G = Freaction * gm.strength;           // friction_coef узла = 1
+        const float G = Freaction * gm.strength * n.friction;   // «общая» реакция с учётом friction_coef узла
         const float msG = gm.ms * G;
-        V3 f{0, Freaction, 0};
-        if (slipv < gm.va && G > 0.0f && (slipf.x * slipf.x + slipf.z * slipf.z) <= msG * msG)
+        V3 f = normal * Freaction;
+        if (slipv < gm.va && G > 0.0f && dot(slipf, slipf) <= msG * msG)
         {
             float ff = -msG * (1.0f - std::exp(-slipv / gm.va));
             f += slip * ff; f -= slipf;
@@ -392,8 +475,89 @@ private:
             f += slip * ff;
         }
         n.force += f;
-        if (n.tyre) { dbg.tyre_contacts++; dbg.tyre_normal += Freaction; dbg.tyre_fx += f.x; dbg.tyre_need += f.x; }
-        else { dbg.body_contacts++; dbg.body_normal += Freaction; }
+    }
+
+    // Столкновение узла со статичными препятствиями: ближайшая грань = нормаль контакта.
+    void obstacleForce(N& n, float dt)
+    {
+        for (const Obstacle& o : obstacles)
+        {
+            if (n.pos.y >= o.height) continue;
+            const float dx = n.pos.x - o.cx, dz = n.pos.z - o.cz;
+            V3 nrm{0, 1, 0}; float pen;
+            if (o.kind == Obstacle::BOX)
+            {
+                const float u = dx * o.ux + dz * o.uz, v = -dx * o.uz + dz * o.ux;
+                const float pu = o.hu - std::fabs(u), pv = o.hv - std::fabs(v), pt = o.height - n.pos.y;
+                if (pu <= 0.0f || pv <= 0.0f) continue;
+                if (pt < pu && pt < pv) pen = pt;
+                else if (pu < pv) { float sg = u > 0 ? 1.0f : -1.0f; nrm = V3{o.ux * sg, 0, o.uz * sg}; pen = pu; }
+                else { float sg = v > 0 ? 1.0f : -1.0f; nrm = V3{-o.uz * sg, 0, o.ux * sg}; pen = pv; }
+            }
+            else
+            {
+                const float r2 = dx * dx + dz * dz;
+                if (r2 >= o.radius * o.radius) continue;
+                const float r = std::sqrt(r2), pr = o.radius - r, pt = o.height - n.pos.y;
+                if (pt < pr) pen = pt;
+                else
+                {
+                    nrm = r > 1e-5f ? V3{dx / r, 0, dz / r} : V3{1, 0, 0};
+                    pen = pr;
+                }
+            }
+            contact(n, nrm, pen, dt);
+        }
+    }
+
+    // Сопротивление воздуха.
+    // DRAG_ROR: формула RoR как есть: на каждый узел F = -0.05 * |v| * v. Сумма растёт с числом узлов:
+    //   у Accord (393 узла) это ~20 Н/(м/с)², то есть потолок ~45 км/ч при двигателе 100 кВт.
+    // DRAG_AREA: тот же закон, но полное сопротивление берётся по лобовой площади кузова
+    //   (0.5 * 1.2 кг/м³ * Cd 0.4 * S, S = 0.8 * ширина * высота) и делится на число узлов.
+    void computeDrag()
+    {
+        drag_k_ = DEFAULT_DRAG;
+        if (drag_mode == DRAG_ROR || nodes_.empty()) return;
+        float fx, fz; forward(fx, fz);
+        float rx = -fz, rz = fx;
+        float lo = 1e9f, hi = -1e9f, ylo = 1e9f, yhi = -1e9f;
+        for (const N& n : nodes_)
+        {
+            float w = n.pos.x * rx + n.pos.z * rz;
+            lo = std::fmin(lo, w); hi = std::fmax(hi, w);
+            ylo = std::fmin(ylo, n.pos.y); yhi = std::fmax(yhi, n.pos.y);
+        }
+        float area = 0.8f * (hi - lo) * (yhi - ylo);
+        float total = 0.5f * 1.2f * 0.4f * area;
+        drag_k_ = std::fmin(DEFAULT_DRAG, total / (float)nodes_.size());
+    }
+
+    // Стартовая «полоса препятствий» впереди машины: ящики, столб и бетонная стена.
+    void buildCourse()
+    {
+        float fx, fz; forward(fx, fz);
+        float cx = 0, cz = 0, ms = 0;
+        for (const N& n : nodes_) { cx += n.mass * n.pos.x; cz += n.mass * n.pos.z; ms += n.mass; }
+        if (ms > 0) { cx /= ms; cz /= ms; }
+        const float rx = -fz, rz = fx;
+        auto place = [&](float ahead, float side) { return V3{cx + fx * ahead + rx * side, 0.0f, cz + fz * ahead + rz * side}; };
+        auto box = [&](float ahead, float side, float hu, float hv, float h, float r, float g, float b) {
+            Obstacle o; o.kind = Obstacle::BOX; V3 p = place(ahead, side);
+            o.cx = p.x; o.cz = p.z; o.ux = fx; o.uz = fz; o.hu = hu; o.hv = hv; o.height = h; o.r = r; o.g = g; o.b = b;
+            obstacles.push_back(o);
+        };
+        // три деревянных ящика слева по курсу, на разном расстоянии
+        box(22.0f, -4.5f, 0.6f, 0.6f, 1.2f, 0.78f, 0.58f, 0.32f);
+        box(28.0f, -3.0f, 0.6f, 0.6f, 1.2f, 0.78f, 0.58f, 0.32f);
+        box(34.0f, -4.5f, 0.6f, 0.6f, 1.2f, 0.78f, 0.58f, 0.32f);
+        // столб справа
+        { Obstacle o; o.kind = Obstacle::CYL; V3 p = place(30.0f, 4.0f); o.cx = p.x; o.cz = p.z;
+          o.radius = 0.35f; o.height = 5.0f; o.r = 0.85f; o.g = 0.8f; o.b = 0.2f; obstacles.push_back(o); }
+        // бетонный отбойник поперёк дороги, подальше
+        box(55.0f, 0.0f, 0.4f, 7.0f, 1.0f, 0.62f, 0.62f, 0.65f);
+        // невысокая стена-тупик с торцом к машине
+        box(80.0f, 0.0f, 0.6f, 9.0f, 2.4f, 0.75f, 0.35f, 0.3f);
     }
 
     // ---------------------------------------------------------------- трансмиссия (порт RoR)
@@ -492,18 +656,20 @@ private:
                 if (w.speed < 20.0f && ((w.braking == 3 && steer_state_ > 0.0f) || (w.braking == 4 && steer_state_ < 0.0f)))
                     dbrake = brake_force_ * std::fabs(steer_state_);
                 float adbrake = abrake + dbrake;
+                // ручной тормоз: на колёсах, у которых тормоз не только ножной (в RoR: hbrake = m_handbrake_force)
+                const float hbrake = (controls.handbrake && w.braking != 1) ? handbrake_force_ : 0.0f;
                 // антиблокировка
                 if (alb_on_ && curspeed > alb_minspeed_ && curspeed > std::fabs(w.speed) && adbrake > 0.0f && wheel_slip > 0.25f)
                 {
                     if (alb_pulse_) w.alb_coef = std::pow(std::fabs(w.speed) / curspeed, alb_ratio_);
                     adbrake *= w.alb_coef;
                 }
-                if (adbrake != 0.0f)
+                if (adbrake != 0.0f || hbrake != 0.0f)
                 {
                     float force = -w.avg_speed * w.radius * w.mass / dt;
                     force -= w.last_retorque;
-                    if (w.speed > 0.0f) w.torque += std::fmin(std::fmax(force, -adbrake), 0.0f);
-                    else w.torque += std::fmax(std::fmin(force, adbrake), 0.0f);
+                    if (w.speed > 0.0f) w.torque += std::fmin(std::fmax(force, -(adbrake + hbrake)), 0.0f);
+                    else w.torque += std::fmax(std::fmin(force, adbrake + hbrake), 0.0f);
                 }
                 else w.alb_coef = 1.0f;
             }
@@ -537,8 +703,7 @@ private:
             w.last_retorque = w.mass * (w.speed - expected) / dt;
 
             // реакция момента на кузов (как «reaction torque» в RoR)
-            static const bool noreact = std::getenv("NOREACT") != nullptr;
-            if (!noreact && w.arm >= 0 && w.near_node >= 0)
+            if (w.arm >= 0 && w.near_node >= 0)
             {
                 V3 rradius = nodes_[w.arm].pos - nodes_[w.near_node].pos;
                 V3 radius = rradius - axis * dot(axis, rradius);
@@ -569,7 +734,9 @@ private:
     DriveEngine eng_;
     std::vector<int> proped_;
     std::vector<DiffState> wdiffs_, adiffs_;
-    float brake_force_ = 30000.0f, acc_ = 0.0f, brake_in_ = 0.0f;
+    float brake_force_ = 30000.0f, handbrake_force_ = 60000.0f, acc_ = 0.0f, brake_in_ = 0.0f;
+    float drag_k_ = DEFAULT_DRAG, obst_max_h_ = 0.0f;
+    int broken_ = 0;
     long step_counter_ = 0;
     bool tc_on_ = false, alb_on_ = false, tc_pulse_ = false, alb_pulse_ = false;
     float tc_ratio_ = 1, tc_pulse_time_ = 0.0005f, alb_ratio_ = 1, alb_minspeed_ = 0.5f, alb_pulse_time_ = 0.0005f, tc_timer_ = 0, alb_timer_ = 0;

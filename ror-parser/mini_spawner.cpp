@@ -116,6 +116,7 @@ mini::RigModel SpawnMini(Document& doc, int* out_warnings)
         mini::SimNode s;
         s.x = n.position.x; s.y = n.position.y; s.z = n.position.z;
         s.name = n.id.Str();
+        if (n.node_defaults && n.node_defaults->friction >= 0.0f) s.friction = n.node_defaults->friction;
         // как в ActorSpawner::ProcessNode
         s.minimass = n.default_minimass ? n.default_minimass->min_mass_Kg : global_minimass;
         if (n.node_defaults && n.node_defaults->load_weight >= 0.0f)
@@ -137,7 +138,25 @@ mini::RigModel SpawnMini(Document& doc, int* out_warnings)
     {
         float k = b.defaults ? b.defaults->GetScaledSpringiness() : 9000000.0f;
         float d = b.defaults ? b.defaults->GetScaledDamping() : 12000.0f;
-        addBeam(c, resolveNode(c, b.nodes[0]), resolveNode(c, b.nodes[1]), k, d);
+        int bi = addBeam(c, resolveNode(c, b.nodes[0]), resolveNode(c, b.nodes[1]), k, d);
+        if (bi >= 0 && b.defaults)
+        {
+            // порт ActorSpawner::ProcessBeam + SetBeamDeformationThreshold
+            mini::SimBeam& sb = R.beams[bi];
+            sb.deformable = true;
+            sb.strength = b.defaults->GetScaledBreakingThreshold();
+            float dd = 400000.0f, creak = 100000.0f;   // BEAM_DEFORM, BEAM_CREAK_DEFAULT
+            if (b.defaults->_is_user_defined)
+            {
+                dd = b.defaults->deformation_threshold;
+                if (!b.defaults->_enable_advanced_deformation && dd < 400000.0f) dd = 400000.0f;
+                if (b.defaults->_is_plastic_deform_coef_user_defined && b.defaults->plastic_deform_coef >= 0.0f) creak = 0.0f;
+            }
+            if (dd < creak) dd = creak;
+            sb.deform = dd * b.defaults->scale.deformation_threshold_constant;
+            sb.plastic = b.defaults->plastic_deform_coef;
+            if (sb.strength <= 0.0f) sb.strength = 1e9f;
+        }
     }
 
     // --- амортизаторы (упрощение: обычная балка с жёсткостью и демпфированием) ---
@@ -191,6 +210,7 @@ mini::RigModel SpawnMini(Document& doc, int* out_warnings)
             ray = rotate(ray, axis, step);
             outer.mass = inner.mass = w.mass / (2.0f * w.num_rays);
             outer.tyre = inner.tyre = true;
+            if (w.node_defaults && w.node_defaults->friction >= 0.0f) outer.friction = inner.friction = w.node_defaults->friction;
             R.nodes.push_back(outer);
             R.nodes.push_back(inner);
         }
@@ -275,7 +295,12 @@ mini::RigModel SpawnMini(Document& doc, int* out_warnings)
         float pulse = a.pulse_per_sec; if (pulse <= 1.0f || pulse >= 2000.0f) pulse = 2000.0f;
         R.alb_pulse_time = 1.0f / pulse;
     }
-    if (!m.brakes.empty()) R.brake_force = m.brakes.back().default_braking_force;
+    R.handbrake_force = 2.0f * R.brake_force;
+    if (!m.brakes.empty())
+    {
+        R.brake_force = m.brakes.back().default_braking_force;
+        R.handbrake_force = m.brakes.back().parking_brake_force > 0 ? m.brakes.back().parking_brake_force : 2.0f * R.brake_force;
+    }
     for (const RigDef::Axle& ax : m.axles)
     {
         auto findWheel = [&](const RigDef::Node::Ref& r1, const RigDef::Node::Ref& r2) -> int {

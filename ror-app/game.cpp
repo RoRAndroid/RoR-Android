@@ -200,6 +200,76 @@ void Game::line3(float x0, float y0, float z0, float x1, float y1, float z1, flo
     lineVerts_.insert(lineVerts_.end(), v, v + 12);
 }
 
+void Game::tri3(const float* a, const float* b, const float* c, float r, float g, float bl)
+{
+    const float* v[3] = {a, b, c};
+    for (const float* p : v) { float t[6] = {p[0], p[1], p[2], r, g, bl}; triVerts_.insert(triVerts_.end(), t, t + 6); }
+}
+
+void Game::flushTris()
+{
+    if (triVerts_.empty()) return;
+    glUseProgram(prog3d_);
+    glUniformMatrix4fv(loc3Mvp_, 1, GL_FALSE, mvp_);
+    glEnableVertexAttribArray(loc3Pos_);
+    glEnableVertexAttribArray(loc3Col_);
+    glVertexAttribPointer(loc3Pos_, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), triVerts_.data());
+    glVertexAttribPointer(loc3Col_, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), triVerts_.data() + 3);
+    glEnable(GL_POLYGON_OFFSET_FILL); glPolygonOffset(1.0f, 1.0f);
+    glDrawArrays(GL_TRIANGLES, 0, (int)(triVerts_.size() / 6));
+    glDisable(GL_POLYGON_OFFSET_FILL);
+    glDisableVertexAttribArray(loc3Pos_);
+    glDisableVertexAttribArray(loc3Col_);
+    triVerts_.clear();
+}
+
+// Препятствия: закрашенные грани с простым «освещением» по нормали и тёмные рёбра.
+void Game::drawObstacles()
+{
+    for (const mini::Obstacle& o : sim_.obstacles)
+    {
+        const int SEG = (o.kind == mini::Obstacle::BOX) ? 4 : 16;
+        float px[16], pz[16];
+        if (o.kind == mini::Obstacle::BOX)
+        {
+            const float vx = -o.uz, vz = o.ux;
+            const float su[4] = {1, 1, -1, -1}, sv[4] = {1, -1, -1, 1};
+            for (int i = 0; i < 4; i++)
+            {
+                px[i] = o.cx + o.ux * o.hu * su[i] + vx * o.hv * sv[i];
+                pz[i] = o.cz + o.uz * o.hu * su[i] + vz * o.hv * sv[i];
+            }
+        }
+        else
+            for (int i = 0; i < SEG; i++)
+            {
+                float a = 6.2831853f * (float)i / (float)SEG;
+                px[i] = o.cx + std::cos(a) * o.radius; pz[i] = o.cz + std::sin(a) * o.radius;
+            }
+        const float H = o.height;
+        for (int i = 0; i < SEG; i++)
+        {
+            int j = (i + 1) % SEG;
+            float ex = px[j] - px[i], ez = pz[j] - pz[i];
+            float nl = std::sqrt(ex * ex + ez * ez); if (nl < 1e-6f) continue;
+            float nx = ez / nl, nz = -ex / nl;                         // нормаль грани
+            float shade = 0.65f + 0.35f * std::fabs(nx * 0.6f + nz * 0.8f);
+            float a[3] = {px[i], 0, pz[i]}, b[3] = {px[j], 0, pz[j]}, c[3] = {px[j], H, pz[j]}, d[3] = {px[i], H, pz[i]};
+            tri3(a, b, c, o.r * shade, o.g * shade, o.b * shade);
+            tri3(a, c, d, o.r * shade, o.g * shade, o.b * shade);
+            line3(px[i], H, pz[i], px[j], H, pz[j], 0.1f, 0.1f, 0.1f);
+            if (o.kind == mini::Obstacle::BOX) line3(px[i], 0.0f, pz[i], px[i], H, pz[i], 0.1f, 0.1f, 0.1f);
+        }
+        // крышка (веером из первой точки)
+        for (int i = 1; i + 1 < SEG; i++)
+        {
+            float a[3] = {px[0], H, pz[0]}, b[3] = {px[i], H, pz[i]}, c[3] = {px[i + 1], H, pz[i + 1]};
+            tri3(a, b, c, o.r, o.g, o.b);
+        }
+    }
+    flushTris();
+}
+
 void Game::flushLines()
 {
     if (lineVerts_.empty()) return;
@@ -265,6 +335,7 @@ void Game::layout()
         btns_.push_back({{W_ - m - S * 1.5f, H_ - m - S * 1.7f, S * 1.5f, S * 1.7f}, "GAS", B_GAS});
         btns_.push_back({{W_ - m * 2 - S * 1.5f - S * 1.3f, H_ - m - S * 1.2f, S * 1.3f, S * 1.2f}, "BRAKE", B_BRAKE});
         btns_.push_back({{W_ - m * 2 - S * 1.5f - S * 1.3f, H_ - m * 2 - S * 1.2f - S * 0.7f, S * 1.3f, S * 0.7f}, reverse_ ? "R" : "D", B_REV});
+        btns_.push_back({{W_ - m * 3 - S * 1.5f - S * 1.3f - S * 1.15f, H_ - m - S * 0.8f, S * 1.15f, S * 0.8f}, "HAND", B_HAND});
         btns_.push_back({{m, m, S * 1.1f, S * 0.55f}, "MENU", B_MENU});
         btns_.push_back({{m * 2 + S * 1.1f, m, S * 1.1f, S * 0.55f}, "RESET", B_RESET});
         btns_.push_back({{W_ - m - S * 0.55f, m, S * 0.55f, S * 0.55f}, "+", B_ZOOMIN});
@@ -302,7 +373,7 @@ void Game::touch(int id, int action, float x, float y)
             if (b.r.hit(x, y)) { t.owner = 1; t.btn = b.id; break; }
         if (t.owner == 0) t.owner = (state_ == MENU) ? 3 : 2;
         touches_[id] = t;
-        if (t.owner == 1 && t.btn != B_GAS && t.btn != B_BRAKE && t.btn != B_LEFT && t.btn != B_RIGHT)
+        if (t.owner == 1 && t.btn != B_GAS && t.btn != B_BRAKE && t.btn != B_HAND && t.btn != B_LEFT && t.btn != B_RIGHT)
             buttonPressed(t.btn);
         return;
     }
@@ -338,7 +409,7 @@ bool Game::back()
 
 void Game::updateControls()
 {
-    bool gas = false, brake = false, left = false, right = false;
+    bool gas = false, brake = false, left = false, right = false, hand = false;
     for (auto& kv : touches_)
     {
         const Touch& t = kv.second;
@@ -347,6 +418,7 @@ void Game::updateControls()
             if (!b.r.hit(t.x, t.y)) continue;
             if (b.id == B_GAS) gas = true;
             if (b.id == B_BRAKE) brake = true;
+            if (b.id == B_HAND) hand = true;
             if (b.id == B_LEFT) left = true;
             if (b.id == B_RIGHT) right = true;
         }
@@ -355,6 +427,7 @@ void Game::updateControls()
     ctl_.brake = brake ? 1.0f : 0.0f;
     ctl_.steer = (right ? 1.0f : 0.0f) - (left ? 1.0f : 0.0f);
     ctl_.reverse = reverse_;
+    ctl_.handbrake = hand;
 }
 
 // ------------------------------------------------------------------ физика
@@ -477,8 +550,10 @@ void Game::drawScene(double dt)
     }
     // машина
     const auto& nodes = sim_.nodes();
+    drawObstacles();
     for (const auto& b : sim_.beams())
     {
+        if (b.broken) continue;
         const auto& p = nodes[b.n1].pos; const auto& q = nodes[b.n2].pos;
         float cr = 0.92f, cg = 0.92f, cb = 0.95f;
         bool tyre = nodes[b.n1].tyre || nodes[b.n2].tyre;
@@ -510,6 +585,24 @@ void Game::drawDrive(double dt)
     std::snprintf(b, sizeof(b), "%.0f km/h", speedKmh_);
     float ts = 4.0f * sc_;
     text((W_ - textWidth(b, ts)) * 0.5f, m, b, ts, 1, 1, 1);
+    // обороты и передача
+    if (sim_.hasEngine())
+    {
+        int g = sim_.gear();
+        std::string gs = g < 0 ? "R" : (g == 0 ? "N" : std::to_string(g));
+        float bw = 220 * sc_, bh = 12 * sc_, bx = (W_ - bw) * 0.5f, by = m + 68 * sc_;
+        float frac = std::min(1.0f, sim_.engineRpm() / std::max(1.0f, sim_.engineMaxRpm()));
+        rect(bx, by, bw, bh, 0, 0, 0, 0.5f);
+        rect(bx, by, bw * frac, bh, frac > 0.9f ? 1.0f : 0.3f, frac > 0.9f ? 0.3f : 0.85f, 0.3f, 0.9f);
+        std::snprintf(b, sizeof(b), "%.0f rpm", sim_.engineRpm());
+        text(bx, by + bh + 3 * sc_, b, 1.3f * sc_, 0.9f, 0.9f, 0.9f);
+        text(bx + bw + 8 * sc_, by - 8 * sc_, gs, 4.0f * sc_, 1, 0.85f, 0.3f);
+    }
+    if (sim_.brokenBeams() > 0)
+    {
+        std::snprintf(b, sizeof(b), "damage: %d beams broken", sim_.brokenBeams());
+        text(m, H_ * 0.5f, b, 1.5f * sc_, 1, 0.5f, 0.3f);
+    }
     std::string nm = fit(rigName_, W_ * 0.5f, 1.5f * sc_);
     text((W_ - textWidth(nm, 1.5f * sc_)) * 0.5f, m + 42 * sc_, nm, 1.5f * sc_, 0.9f, 0.9f, 0.9f);
     if (rtFactor_ < 0.95)
@@ -523,7 +616,7 @@ void Game::drawDrive(double dt)
     {
         bool pressed = false;
         for (auto& kv : touches_) if (bt.r.hit(kv.second.x, kv.second.y)) pressed = true;
-        drawButton(bt, pressed, bt.id == B_REV && reverse_);
+        drawButton(bt, pressed, (bt.id == B_REV && reverse_));
     }
 }
 
