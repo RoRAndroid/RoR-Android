@@ -1,6 +1,7 @@
 // Минимальная замена libOgreMain: парсеру RoR нужны только заголовки OGRE
 // и около десятка функций. Их реализация лежит в ogre_min.cpp.
 #pragma once
+#include <OgreString.h>
 #include <OgreDataStream.h>
 #include <cstring>
 #include <string>

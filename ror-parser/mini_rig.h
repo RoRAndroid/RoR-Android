@@ -8,10 +8,12 @@
 #pragma once
 
 #include <cmath>
+#include <cstdlib>
 #include <cstdint>
 #include <cstring>
 #include <string>
 #include <vector>
+#include "mini_drive.h"
 
 namespace mini {
 
@@ -50,6 +52,8 @@ struct SimWheel
     float radius = 0, mass = 0;
     int propulsion = 0;          // 0 нет, 1 вперёд, -1 назад
     bool braked = false;
+    int braking = 0;             // 0 нет, 1 ножной, 2 ножной+ручной, 3/4 ещё и «бортовой» тормоз (влево/вправо)
+    int arm = -1;                // reference_arm_node: узел, на который уходит реакция момента
 };
 
 struct RigModel
@@ -65,6 +69,14 @@ struct RigModel
     int skipped_beams = 0;       // балки, у которых не нашлись узлы
     // направление «вперёд» и «влево» (по узлам cameras: центр, зад, лево); если нет, берётся -x
     int cam_center = -1, cam_back = -1, cam_left = -1;
+    // трансмиссия из файла (секции engine, engoption, torquecurve, axles, brakes)
+    EngineDef engine;
+    std::vector<DiffDef> wheel_diffs;   // секция axles: пары колёс (индексы wheel_list)
+    bool has_axles = false;
+    float brake_force = 30000.0f;       // секция brakes (по умолчанию как в RoR)
+    // помощники водителя: TractionControl и AntiLockBrakes
+    bool tc_on = false; float tc_ratio = 1.0f, tc_pulse_time = 1.0f / 2000.0f;
+    bool alb_on = false; float alb_ratio = 1.0f, alb_minspeed = 0.5f, alb_pulse_time = 1.0f / 2000.0f;
 };
 
 // ---------------------------------------------------------------- математика
@@ -111,8 +123,20 @@ struct EngineParams
     float max_wheel_torque = 600.0f;     // Н·м на ведущее колесо
     float wheel_power = 45000.0f;        // Вт на ведущее колесо (ограничивает момент на скорости)
     float brake_torque = 6000.0f;        // Н·м на колесо (в RoR по умолчанию ar_brake_force = 30000)
-    float tyre_mu = 1.0f;                // трение шин о землю
-    float body_mu = 0.5f;                // трение кузова о землю
+    float tyre_mu = 1.0f;                // (старое, не используется)
+    float body_mu = 0.5f;                // (старое, не используется)
+};
+
+// Модель земли «concrete» из resources/config/ground_models.cfg (Rigs of Rods)
+struct GroundModel
+{
+    float va = 3.0f;      // скорость прилипания, м/с
+    float ms = 1.2f;      // коэффициент трения покоя
+    float mc = 0.75f;     // коэффициент трения скольжения
+    float t2 = 0.01f;     // гидродинамическое трение, с/м
+    float vs = 6.0f;      // скорость Стрибека, м/с
+    float alpha = 2.0f;
+    float strength = 1.0f;
 };
 
 class RigSim
@@ -120,9 +144,12 @@ class RigSim
 public:
     struct N { V3 pos, vel, force; float mass; bool tyre; };
     struct B { int n1, n2; float k, d, L, ref; bool hydro, dir, speed; float hspeed; };
-    struct W { int a1, a2, base, rays; float radius, mass; int prop; bool braked; float speed; };
+    struct W { int a1, a2, base, rays; float radius, mass; int prop; bool braked; float speed;
+              int braking = 0, arm = -1, near_node = -1;
+              float avg_speed = 0, last_retorque = 0, last_torque = 0, torque = 0, tc_coef = 1.0f, alb_coef = 1.0f; };
 
     EngineParams engine;
+    GroundModel ground;
     Controls controls;
     struct Dbg { double torque_sum=0; int driven=0; int tyre_contacts=0, body_contacts=0; double tyre_normal=0, tyre_fx=0, tyre_need=0, body_normal=0; } dbg;
 
@@ -139,8 +166,36 @@ public:
         for (const SimWheel& w : m.wheel_list)
         {
             // у мода приводных колёс нет: тогда ведущими считаем все
-            wheels_.push_back(W{w.axis1, w.axis2, w.base, w.rays, w.radius, w.mass,
-                                any_driven ? w.propulsion : 1, w.braked, 0.0f});
+            W nw{w.axis1, w.axis2, w.base, w.rays, w.radius, w.mass,
+                 any_driven ? w.propulsion : 1, w.braked, 0.0f};
+            nw.braking = w.braking; nw.arm = w.arm;
+            // near attach node: ближайший к узлу arm узел оси (как в RoR)
+            if (w.arm >= 0)
+            {
+                V3 d1 = nodes_[w.axis1].pos - nodes_[w.arm].pos, d2 = nodes_[w.axis2].pos - nodes_[w.arm].pos;
+                nw.near_node = (dot(d1, d1) < dot(d2, d2)) ? w.axis1 : w.axis2;
+            }
+            wheels_.push_back(nw);
+        }
+        // --- трансмиссия ---
+        has_eng_ = m.engine.present;
+        has_axles_ = m.has_axles;
+        brake_force_ = m.brake_force;
+        tc_on_ = m.tc_on; tc_ratio_ = m.tc_ratio; tc_pulse_time_ = m.tc_pulse_time;
+        alb_on_ = m.alb_on; alb_ratio_ = m.alb_ratio; alb_minspeed_ = m.alb_minspeed; alb_pulse_time_ = m.alb_pulse_time;
+        tc_timer_ = alb_timer_ = 0.0f; tc_pulse_ = alb_pulse_ = false;
+        proped_.clear(); wdiffs_.clear(); adiffs_.clear();
+        step_counter_ = 0; acc_ = 0; brake_in_ = 0; last_reverse_ = false;
+        if (has_eng_)
+        {
+            eng_ = DriveEngine(); eng_.init(m.engine);
+            for (size_t i = 0; i < wheels_.size(); i++) if (wheels_[i].prop != 0) proped_.push_back((int)i);
+            if (m.has_axles) for (const DiffDef& d : m.wheel_diffs) wdiffs_.push_back(DiffState{d.a, d.b, 0.0f, d.kinds});
+            else
+                for (size_t i = 1; i < proped_.size(); i++)
+                    if (i % 2) wdiffs_.push_back(DiffState{proped_[i - 1], proped_[i], 0.0f, {'v'}});
+            for (size_t i = 1; i < wdiffs_.size(); i++)
+                adiffs_.push_back(DiffState{(int)i - 1, (int)i, 0.0f, {has_axles_ ? 'l' : 'v'}});
         }
         steer_state_ = 0.0f;
         wheel_speed_ = 0.0f;
@@ -161,27 +216,12 @@ public:
 
         for (N& n : nodes_)
         {
-            if (n.pos.y < 0.0f)
-            {
-                n.pos.y = 0.0f;
-                float normal = std::fmax(0.0f, -n.force.y);   // сила, прижимающая узел к земле
-                if (n.vel.y < 0.0f) n.vel.y = 0.0f;
-                // трение Кулона: гасим скольжение, но не сильнее mu * N
-                float need_x = -(n.mass * n.vel.x / dt + n.force.x);
-                float need_z = -(n.mass * n.vel.z / dt + n.force.z);
-                float need = std::sqrt(need_x * need_x + need_z * need_z);
-                float maxf = (n.tyre ? engine.tyre_mu : engine.body_mu) * normal;
-                float scale = need > maxf && need > 0.0f ? maxf / need : 1.0f;
-                n.force.x += need_x * scale;
-                n.force.z += need_z * scale;
-                if (n.tyre) { dbg.tyre_contacts++; dbg.tyre_normal += normal; dbg.tyre_fx += need_x * scale; dbg.tyre_need += need_x; }
-                else { dbg.body_contacts++; dbg.body_normal += normal; }
-            }
+            if (n.pos.y <= 0.0f) groundForce(n, dt);
             n.vel += n.force * (1.0f / n.mass) * dt;
             n.pos += n.vel * dt;
             n.force = V3{0.0f, n.mass * GRAVITY, 0.0f};
             float speed = approx_sqrt(dot(n.vel, n.vel));
-            n.force += n.vel * (-DEFAULT_DRAG * speed);
+            { static const float dragk = std::getenv("NODRAG") ? 0.0f : DEFAULT_DRAG; n.force += n.vel * (-dragk * speed); }
         }
 
         // гидравлика: руль меняет длину балок
@@ -215,7 +255,9 @@ public:
             a.force += f; c.force -= f;
         }
 
-        applyWheels(dt);
+        step_counter_++;
+        if (has_eng_) { driveInputs(dt); calcDifferentials(dt); calcWheels(dt); eng_.update(dt, (step_counter_ % 33) == 0); }
+        else applyWheels(dt);
     }
 
     Stats stats() const
@@ -248,6 +290,15 @@ public:
     }
 
     float steerState() const { return steer_state_; }
+    size_t wheelCount() const { return wheels_.size(); }
+    float wheelSpeedOf(size_t i) const { return wheels_[i].speed; }
+    float wheelLastTorque(size_t i) const { return wheels_[i].last_torque; }
+    int wheelProp(size_t i) const { return wheels_[i].prop; }
+    bool hasEngine() const { return has_eng_; }
+    float engineRpm() const { return has_eng_ ? eng_.rpm() : 0.0f; }
+    float engineMaxRpm() const { return has_eng_ ? eng_.maxRpm() : 0.0f; }
+    int gear() const { return has_eng_ ? eng_.gear() : 0; }
+    float clutch() const { return has_eng_ ? eng_.clutch() : 0.0f; }
     float wheelSpeed() const { return wheel_speed_; }   // м/с, по ободам
     size_t nodeCount() const { return nodes_.size(); }
     size_t beamCount() const { return beams_.size(); }
@@ -308,6 +359,220 @@ private:
         }
         wheel_speed_ = speed_cnt ? speed_sum / (float)speed_cnt : 0.0f;
     }
+
+
+
+    // Порт Collisions.cpp: primitiveCollision для плоской земли y = 0 (сила, а не жёсткая привязка узла)
+    void groundForce(N& n, float dt)
+    {
+        const GroundModel& gm = ground;
+        const float penetration = -n.pos.y;                // >= 0, когда узел под землёй
+        const float Vnormal = n.vel.y;
+        const float Fnormal = n.force.y;
+        float Freaction = -Fnormal;
+        if (Vnormal < 0.0f)
+            Freaction -= (0.8f * Vnormal + 0.2f * (-penetration) / dt) * n.mass / dt;
+        if (Freaction <= 0.0f) return;
+        V3 slipf{n.force.x, 0.0f, n.force.z};
+        V3 slip{n.vel.x, 0.0f, n.vel.z};
+        float slipv = std::sqrt(slip.x * slip.x + slip.z * slip.z);
+        if (slipv > 1e-9f) slip = slip * (1.0f / slipv); else slip = V3{0, 0, 0};
+        const float G = Freaction * gm.strength;           // friction_coef узла = 1
+        const float msG = gm.ms * G;
+        V3 f{0, Freaction, 0};
+        if (slipv < gm.va && G > 0.0f && (slipf.x * slipf.x + slipf.z * slipf.z) <= msG * msG)
+        {
+            float ff = -msG * (1.0f - std::exp(-slipv / gm.va));
+            f += slip * ff; f -= slipf;
+        }
+        else
+        {
+            float g = gm.mc + (gm.ms - gm.mc) * std::exp(-std::pow(slipv / gm.vs, gm.alpha));
+            float ff = -(g + std::fmin(gm.t2 * slipv, 5.0f)) * G;
+            f += slip * ff;
+        }
+        n.force += f;
+        if (n.tyre) { dbg.tyre_contacts++; dbg.tyre_normal += Freaction; dbg.tyre_fx += f.x; dbg.tyre_need += f.x; }
+        else { dbg.body_contacts++; dbg.body_normal += Freaction; }
+    }
+
+    // ---------------------------------------------------------------- трансмиссия (порт RoR)
+    struct DiffState { int a, b; float delta; std::vector<char> kinds; };
+    static constexpr float kRadPerSecToRpm = 9.5492965f;
+
+    // Ввод: сглаживание педалей и выбор D/R (в RoR это делает InputEngine и Engine::UpdateInputEvents)
+    void driveInputs(float dt)
+    {
+        auto ramp = [&](float& v, float target, float up, float down) {
+            float d = target - v; float r = d > 0 ? up : down;
+            if (std::fabs(d) <= r * dt) v = target; else v += (d > 0 ? 1.0f : -1.0f) * r * dt;
+        };
+        ramp(acc_, controls.throttle, 4.0f, 8.0f);
+        ramp(brake_in_, controls.brake, 6.0f, 10.0f);
+        if (controls.reverse != last_reverse_)
+        {
+            eng_.autoShiftSet(controls.reverse ? DriveEngine::REAR : DriveEngine::DRIVE);
+            last_reverse_ = controls.reverse;
+        }
+        eng_.setBrake(brake_in_);
+        eng_.autoSetAcc(acc_);
+    }
+
+    // Actor::CalcDifferentials
+    void calcDifferentials(float dt)
+    {
+        if (!proped_.empty())
+        {
+            float torque = eng_.torque() / (float)proped_.size();
+            if (has_axles_) torque *= 2.0f;   // «для обратной совместимости», как в RoR
+            for (int i : proped_) wheels_[i].torque += torque;
+        }
+        for (DiffState& ad : adiffs_)
+        {
+            W *a1 = &wheels_[wdiffs_[ad.a].a], *a2 = &wheels_[wdiffs_[ad.a].b];
+            W *b1 = &wheels_[wdiffs_[ad.b].a], *b2 = &wheels_[wdiffs_[ad.b].b];
+            DiffData d;
+            d.speed[0] = (a1->speed + a2->speed) * 0.5f; d.speed[1] = (b1->speed + b2->speed) * 0.5f;
+            d.delta_rotation = ad.delta; d.out_torque[0] = d.out_torque[1] = 0.0f;
+            d.in_torque = a1->torque + a2->torque + b1->torque + b2->torque; d.dt = dt;
+            CalcDiff(ad.kinds.empty() ? 'l' : ad.kinds[0], d);
+            ad.delta = d.delta_rotation;
+            a1->torque = a2->torque = d.out_torque[0] * 0.5f;
+            b1->torque = b2->torque = d.out_torque[1] * 0.5f;
+        }
+        for (DiffState& wd : wdiffs_)
+        {
+            W& w1 = wheels_[wd.a]; W& w2 = wheels_[wd.b];
+            DiffData d;
+            d.speed[0] = w1.speed; d.speed[1] = w2.speed;
+            d.delta_rotation = wd.delta; d.out_torque[0] = d.out_torque[1] = 0.0f;
+            d.in_torque = w1.torque + w2.torque; d.dt = dt;
+            CalcDiff(wd.kinds.empty() ? 'o' : wd.kinds[0], d);
+            wd.delta = d.delta_rotation;
+            w1.torque = d.out_torque[0]; w2.torque = d.out_torque[1];
+        }
+    }
+
+    // Actor::CalcWheels: тормоза, момент на узлы колеса, реакция на кузов, обороты на двигатель
+    void calcWheels(float dt)
+    {
+        float fx, fz; forward(fx, fz);
+        V3 fdir{fx, 0.0f, fz};
+        float relspeed = dot(nodes_[0].vel, fdir);
+        (void)relspeed;
+        float wheel_speed_acc = 0.0f, wheel_spin = 0.0f;
+        // импульсы помощников (как tc_pulse_state / alb_pulse_state в RoR)
+        tc_timer_ += dt; alb_timer_ += dt;
+        if (alb_timer_ >= alb_pulse_time_) { alb_timer_ = 0.0f; alb_pulse_ = !alb_pulse_; }
+        if (tc_timer_ >= tc_pulse_time_) { tc_timer_ = 0.0f; tc_pulse_ = !tc_pulse_; }
+        const float curspeed = std::fabs(relspeed);
+        const float nprop = (float)std::max<size_t>(proped_.size(), 1);
+        float speed_sum = 0.0f; int speed_cnt = 0;
+        for (W& w : wheels_)
+        {
+            V3 axis = nodes_[w.a2].pos - nodes_[w.a1].pos;
+            float al = std::sqrt(dot(axis, axis));
+            if (al < 1e-6f) continue;
+            axis = axis * (1.0f / al);
+            const int num = w.rays * 2;
+
+            // контроль тяги
+            float wheel_slip = std::fabs(w.speed - relspeed) / std::fmax(1.0f, curspeed);
+            if (tc_on_ && std::fabs(w.torque) > 0.0f && std::fabs(w.speed) > curspeed && wheel_slip > 0.25f)
+            {
+                if (tc_pulse_) w.tc_coef = std::pow(curspeed / std::fabs(w.speed), tc_ratio_);
+                w.torque *= std::pow(w.tc_coef, std::fmin(std::fabs(w.speed) / 5.0f, 1.0f));
+            }
+            else w.tc_coef = 1.0f;
+
+            if (w.braking != 0)
+            {
+                float abrake = brake_force_ * brake_in_;
+                float dbrake = 0.0f;
+                if (w.speed < 20.0f && ((w.braking == 3 && steer_state_ > 0.0f) || (w.braking == 4 && steer_state_ < 0.0f)))
+                    dbrake = brake_force_ * std::fabs(steer_state_);
+                float adbrake = abrake + dbrake;
+                // антиблокировка
+                if (alb_on_ && curspeed > alb_minspeed_ && curspeed > std::fabs(w.speed) && adbrake > 0.0f && wheel_slip > 0.25f)
+                {
+                    if (alb_pulse_) w.alb_coef = std::pow(std::fabs(w.speed) / curspeed, alb_ratio_);
+                    adbrake *= w.alb_coef;
+                }
+                if (adbrake != 0.0f)
+                {
+                    float force = -w.avg_speed * w.radius * w.mass / dt;
+                    force -= w.last_retorque;
+                    if (w.speed > 0.0f) w.torque += std::fmin(std::fmax(force, -adbrake), 0.0f);
+                    else w.torque += std::fmax(std::fmin(force, adbrake), 0.0f);
+                }
+                else w.alb_coef = 1.0f;
+            }
+
+            float axis_precalc = w.torque / (float)num;
+            float expected = w.speed;
+            float spd = 0.0f;
+            for (int j = 0; j < num; j++)
+            {
+                N& outer = nodes_[w.base + j];
+                N& inner = nodes_[(j % 2) ? w.a2 : w.a1];
+                V3 radius = outer.pos - inner.pos;
+                float rl2 = dot(radius, radius);
+                if (rl2 < 1e-12f) continue;
+                float inv = 1.0f / std::sqrt(rl2);
+                if (w.prop == -1) radius = radius * -1.0f;
+                V3 dir{axis.y * radius.z - axis.z * radius.y, axis.z * radius.x - axis.x * radius.z, axis.x * radius.y - axis.y * radius.x};
+                dir = dir * inv;
+                outer.force += dir * (axis_precalc * inv);
+                spd += dot(outer.vel - inner.vel, dir);
+            }
+            w.speed = spd / (float)num;
+            w.avg_speed = w.avg_speed * 0.99f + w.speed * 0.1f;
+            speed_sum += std::fabs(w.speed); speed_cnt++;
+            if (w.prop == 1)
+            {
+                float sa = w.speed / nprop;
+                wheel_speed_acc += sa; wheel_spin += sa / w.radius;
+            }
+            expected += ((w.last_torque / w.radius) / w.mass) * dt;
+            w.last_retorque = w.mass * (w.speed - expected) / dt;
+
+            // реакция момента на кузов (как «reaction torque» в RoR)
+            static const bool noreact = std::getenv("NOREACT") != nullptr;
+            if (!noreact && w.arm >= 0 && w.near_node >= 0)
+            {
+                V3 rradius = nodes_[w.arm].pos - nodes_[w.near_node].pos;
+                V3 radius = rradius - axis * dot(axis, rradius);
+                V3 err = rradius - radius;
+                float offset = std::sqrt(dot(err, err));
+                float rlen = std::sqrt(dot(radius, radius));
+                if (rlen > 0.01f) radius = radius * (1.0f / rlen);
+                if (rlen > 0.01f && offset * 2.0f < rlen && std::fabs(w.torque) > 0.01f)
+                {
+                    V3 cf{axis.y * radius.z - axis.z * radius.y, axis.z * radius.x - axis.x * radius.z, axis.x * radius.y - axis.y * radius.x};
+                    cf = cf * ((0.5f * w.torque / rlen) * (1.0f - ((offset * 2.0f) / rlen)));
+                    nodes_[w.arm].force -= cf;
+                    nodes_[w.near_node].force += cf;
+                }
+            }
+            w.last_torque = w.torque;
+            w.torque = 0.0f;
+        }
+        wheel_speed_ = speed_cnt ? speed_sum / (float)speed_cnt : 0.0f;
+        eng_.setWheelSpin(wheel_spin * kRadPerSecToRpm);
+        // скорость вдоль кузова (для коробки: «ref_wheel_revolutions»)
+        if (!wheels_.empty() && wheels_[0].radius > 0.0f)
+            eng_.setRefWheelRevs(dot(nodes_[0].vel, fdir) / wheels_[0].radius * kRadPerSecToRpm);
+        (void)wheel_speed_acc;
+    }
+
+    bool has_eng_ = false, has_axles_ = false, last_reverse_ = false;
+    DriveEngine eng_;
+    std::vector<int> proped_;
+    std::vector<DiffState> wdiffs_, adiffs_;
+    float brake_force_ = 30000.0f, acc_ = 0.0f, brake_in_ = 0.0f;
+    long step_counter_ = 0;
+    bool tc_on_ = false, alb_on_ = false, tc_pulse_ = false, alb_pulse_ = false;
+    float tc_ratio_ = 1, tc_pulse_time_ = 0.0005f, alb_ratio_ = 1, alb_minspeed_ = 0.5f, alb_pulse_time_ = 0.0005f, tc_timer_ = 0, alb_timer_ = 0;
 
     std::vector<N> nodes_;
     std::vector<B> beams_;

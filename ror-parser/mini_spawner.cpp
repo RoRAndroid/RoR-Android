@@ -217,9 +217,84 @@ mini::RigModel SpawnMini(Document& doc, int* out_warnings)
         sw.propulsion = (w.propulsion == RoR::WheelPropulsion::FORWARD) ? 1
                       : (w.propulsion == RoR::WheelPropulsion::BACKWARD) ? -1 : 0;
         sw.braked = (w.braking != RoR::WheelBraking::NONE);
+        switch (w.braking)
+        {
+        case RoR::WheelBraking::FOOT_ONLY: sw.braking = 1; break;
+        case RoR::WheelBraking::FOOT_HAND: sw.braking = 2; break;
+        case RoR::WheelBraking::FOOT_HAND_SKID_LEFT: sw.braking = 3; break;
+        case RoR::WheelBraking::FOOT_HAND_SKID_RIGHT: sw.braking = 4; break;
+        default: sw.braking = 0; break;
+        }
+        sw.arm = resolveNode(c, w.reference_arm_node);
         R.wheel_list.push_back(sw);
         R.wheels++;
     }
+
+    // --- трансмиссия: engine, engoption, torquecurve, brakes, axles ---
+    if (!m.engine.empty())
+    {
+        const RigDef::Engine& e = m.engine.back();
+        mini::EngineDef& d = R.engine;
+        d.present = true;
+        d.min_rpm = e.shift_down_rpm; d.max_rpm = e.shift_up_rpm; d.torque = e.torque;
+        d.diff_ratio = e.global_gear_ratio; d.reverse_ratio = e.reverse_gear_ratio; d.neutral_ratio = e.neutral_gear_ratio;
+        d.gears = e.gear_ratios;
+        if (!m.engoption.empty())
+        {
+            const RigDef::Engoption& o = m.engoption.back();
+            d.inertia = o.inertia; d.type = (char)o.type; d.clutch_force = o.clutch_force;
+            d.shift_time = o.shift_time; d.clutch_time = o.clutch_time; d.post_shift_time = o.post_shift_time;
+            d.idle_rpm = o.idle_rpm; d.stall_rpm = o.stall_rpm;
+            d.max_idle_mixture = o.max_idle_mixture; d.min_idle_mixture = o.min_idle_mixture;
+            d.braking_torque = o.braking_torque;
+        }
+        if (!m.torquecurve.empty())
+        {
+            const RigDef::TorqueCurve& t = m.torquecurve.back();
+            if (!t.predefined_func_name.empty())
+            {
+                if (!mini::PredefinedTorqueCurve(t.predefined_func_name, d.curve)) c.warnings++;
+            }
+            else for (const auto& sm : t.samples) d.curve.push_back({sm.power, sm.torque_percent});
+        }
+    }
+    if (!m.tractioncontrol.empty())
+    {
+        const RigDef::TractionControl& t = m.tractioncontrol.back();
+        R.tc_on = t.attr_is_on;
+        R.tc_ratio = std::fmin(std::fmax(t.regulation_force, 1.0f), 20.0f);
+        float pulse = t.pulse_per_sec; if (pulse <= 1.0f || pulse >= 2000.0f) pulse = 2000.0f;
+        R.tc_pulse_time = 1.0f / pulse;
+    }
+    if (!m.antilockbrakes.empty())
+    {
+        const RigDef::AntiLockBrakes& a = m.antilockbrakes.back();
+        R.alb_on = a.attr_is_on;
+        R.alb_ratio = std::fmin(std::fmax(a.regulation_force, 1.0f), 20.0f);
+        R.alb_minspeed = std::fmax(0.5f, (float)a.min_speed / 3.6f);
+        float pulse = a.pulse_per_sec; if (pulse <= 1.0f || pulse >= 2000.0f) pulse = 2000.0f;
+        R.alb_pulse_time = 1.0f / pulse;
+    }
+    if (!m.brakes.empty()) R.brake_force = m.brakes.back().default_braking_force;
+    for (const RigDef::Axle& ax : m.axles)
+    {
+        auto findWheel = [&](const RigDef::Node::Ref& r1, const RigDef::Node::Ref& r2) -> int {
+            int n1 = resolveNode(c, r1), n2 = resolveNode(c, r2);
+            for (size_t i = 0; i < R.wheel_list.size(); i++)
+            {
+                const mini::SimWheel& w = R.wheel_list[i];
+                if ((w.axis1 == n1 && w.axis2 == n2) || (w.axis1 == n2 && w.axis2 == n1)) return (int)i;
+            }
+            return -1;
+        };
+        int w1 = findWheel(ax.wheels[0][0], ax.wheels[0][1]), w2 = findWheel(ax.wheels[1][0], ax.wheels[1][1]);
+        if (w1 < 0 || w2 < 0) { c.warnings++; continue; }
+        mini::DiffDef dd; dd.a = w1; dd.b = w2;
+        for (RigDef::DifferentialType t : ax.options) dd.kinds.push_back((char)t);
+        if (dd.kinds.empty()) { dd.kinds.push_back('o'); dd.kinds.push_back('l'); }   // «Open & Locked» по умолчанию
+        R.wheel_diffs.push_back(dd);
+    }
+    R.has_axles = !R.wheel_diffs.empty();
 
     // --- направление «вперёд» по узлам секции cameras ---
     if (!m.cameras.empty())

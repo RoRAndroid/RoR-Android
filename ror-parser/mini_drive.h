@@ -1,0 +1,461 @@
+// mini_drive.h
+//
+// Двигатель, сцепление и автоматическая коробка передач: порт класса Engine
+// из Rigs of Roads (source/main/gameplay/Engine.cpp), без звука, наддува и сети.
+// Не зависит ни от OGRE, ни от парсера.
+//
+// Единицы как в RoR: обороты в об/мин, момент в Н·м, «обороты колёс» в об/мин.
+//
+// Лицензия: GPLv3 (алгоритмы повторяют исходники Rigs of Rods).
+#pragma once
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <deque>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace mini {
+
+// ----------------------------------------------------------- описание из файла
+struct EngineDef
+{
+    bool present = false;
+    float min_rpm = 1000, max_rpm = 6000;   // shift_down_rpm / shift_up_rpm из секции engine
+    float torque = 0;                       // максимальный момент, Н·м
+    float diff_ratio = 1;                   // global_gear_ratio
+    float reverse_ratio = 1, neutral_ratio = 0;
+    std::vector<float> gears;               // передачи вперёд (без главной пары)
+    // engoption (-1 = не задано, берётся значение по умолчанию)
+    float inertia = 10.0f;
+    char type = 't';                        // c = легковой, t = грузовой, e = электро
+    float clutch_force = -1, shift_time = -1, clutch_time = -1, post_shift_time = -1;
+    float idle_rpm = -1, stall_rpm = -1, max_idle_mixture = -1, min_idle_mixture = -1, braking_torque = -1;
+    // кривая момента: (обороты, доля от максимального момента), по возрастанию оборотов
+    std::vector<std::pair<float, float>> curve;
+};
+
+// Готовые кривые из resources/config/torque_models.cfg Rigs of Rods
+inline bool PredefinedTorqueCurve(const std::string& name, std::vector<std::pair<float, float>>& out)
+{
+    struct M { const char* n; std::vector<std::pair<float, float>> c; };
+    static const std::vector<M> models = {
+        {"default", {{0, 1.0f}, {1000, 1.0f}, {10000, 1.0f}}},
+        {"diesel", {{0, 0}, {1000, 0.79f}, {1500, 0.9f}, {2000, 0.97f}, {2500, 0.99f}, {3000, 0.9f}, {3500, 0.77f}}},
+        {"turbodiesel", {{0, 0}, {1000, 0.89f}, {1500, 1}, {2000, 1}, {2500, 1}, {3000, 1}, {3500, 1}, {4000, 0.89f}, {4500, 0.81f}, {5000, 0.65f}}},
+        {"gas", {{0, 0}, {1000, 0.75f}, {1500, 0.8f}, {2000, 0.88f}, {2500, 0.93f}, {3000, 1.0f}, {3500, 0.98f}, {4000, 0.93f}, {4500, 0.9f}, {5000, 0.88f}, {5500, 0.83f}, {6000, 0.78f}}},
+        {"turbogas", {{0, 0}, {1000, 0.67f}, {1500, 1}, {2000, 1}, {2500, 1}, {3000, 1}, {3500, 1}, {4000, 1}, {4500, 1}, {5000, 0.95f}, {5500, 0.88f}, {6000, 0.83f}}},
+        {"wheelloader", {{0, 0}, {800, 0.66f}, {900, 0.74f}, {1000, 0.81f}, {1100, 0.88f}, {1200, 0.96f}, {1300, 0.99f}, {1400, 1.0f}, {1500, 0.93f}, {1600, 0.88f}, {1700, 0.85f}, {1800, 0.77f}, {1900, 0.74f}, {2000, 0.7f}, {2100, 0.66f}, {2200, 0.63f}, {2300, 0.59f}}},
+        {"compacttractor", {{1800, 0.87f}, {2000, 0.87f}, {2200, 0.84f}, {2400, 0.85f}, {2600, 0.88f}, {2800, 0.88f}, {3000, 0.89f}, {3200, 0.93f}, {3400, 0.96f}, {3600, 1.0f}}},
+        {"tractor", {{1000, 0.9f}, {1100, 0.93f}, {1200, 0.98f}, {1300, 0.99f}, {1400, 1.0f}, {1500, 1.0f}, {1600, 0.97f}, {1700, 0.93f}, {1800, 0.87f}, {1900, 0.83f}, {2000, 0.77f}, {2100, 0.67f}, {2200, 0.5f}}},
+        {"hydrostatic", {{400, 1.0f}, {600, 0.7f}, {800, 0.55f}, {1000, 0.4f}, {1200, 0.35f}, {1400, 0.3f}, {1600, 0.25f}}},
+    };
+    for (const M& m : models) if (name == m.n) { out = m.c; return true; }
+    return false;
+}
+
+// Дифференциал (порт Differentials.cpp)
+enum DiffKind { DIFF_SPLIT = 0, DIFF_OPEN, DIFF_VISCOUS, DIFF_LOCKED };
+
+struct DiffDef
+{
+    int a = 0, b = 0;                 // колёса (для межколёсного) или индексы межколёсных (для межосевого)
+    std::vector<char> kinds;          // s o v l; первый активен
+};
+
+struct DiffData { float speed[2]; float delta_rotation; float out_torque[2]; float in_torque; float dt; };
+
+inline void CalcDiff(char kind, DiffData& d)
+{
+    switch (kind)
+    {
+    case 's': d.out_torque[0] = d.out_torque[1] = d.in_torque / 2.0f; break;
+    case 'o':
+    {
+        d.out_torque[0] = d.out_torque[1] = d.in_torque;
+        float sum = std::fabs(d.speed[0]) + std::fabs(d.speed[1]);
+        float mn = std::fmin(std::fabs(d.speed[0]), std::fabs(d.speed[1]));
+        float ratio = mn > 1.0f ? std::fabs(d.speed[0]) / sum : 0.5f;
+        d.out_torque[0] *= std::fmin(std::fmax(ratio, 0.1f), 0.9f);
+        d.out_torque[1] *= std::fmin(std::fmax(1.0f - ratio, 0.1f), 0.9f);
+        break;
+    }
+    case 'v':
+    {
+        const float damp = 10000.0f;
+        float ds = d.speed[0] - d.speed[1];
+        d.out_torque[0] = d.out_torque[1] = d.in_torque / 2.0f;
+        d.out_torque[0] -= ds * damp; d.out_torque[1] += ds * damp;
+        break;
+    }
+    case 'l':
+    default:
+    {
+        const float rate = 1000000.0f, damp = rate / 100.0f;
+        float ds = d.speed[0] - d.speed[1];
+        d.out_torque[0] = d.out_torque[1] = d.in_torque / 2.0f;
+        d.delta_rotation += ds * d.dt;
+        d.out_torque[0] -= d.delta_rotation * rate; d.out_torque[0] -= ds * damp;
+        d.out_torque[1] += d.delta_rotation * rate; d.out_torque[1] += ds * damp;
+        break;
+    }
+    }
+}
+
+// ----------------------------------------------------------- двигатель
+class DriveEngine
+{
+public:
+    enum AutoSelect { REAR, NEUTRAL, DRIVE, TWO, ONE, MANUALMODE };
+
+    void init(const EngineDef& d)
+    {
+        // как в конструкторе Engine::Engine
+        engine_torque_ = d.torque;
+        diff_ratio_ = d.diff_ratio;
+        min_rpm_ = std::fabs(d.min_rpm); max_rpm_ = std::fabs(d.max_rpm);
+        braking_torque_ = -d.torque / 5.0f;
+        idle_rpm_ = std::min(min_rpm_, 800.0f);
+        num_gears_ = (int)d.gears.size();
+        gear_ratios_.clear();
+        gear_ratios_.push_back(-d.reverse_ratio * diff_ratio_);
+        gear_ratios_.push_back(d.neutral_ratio * diff_ratio_);
+        for (float g : d.gears) gear_ratios_.push_back(g * diff_ratio_);
+        curve_ = d.curve;
+        if (curve_.empty()) PredefinedTorqueCurve("default", curve_);
+        full_range_ = max_rpm_ - min_rpm_; third_range_ = full_range_ / 3.0f; half_range_ = full_range_ / 2.0f;
+
+        // как SetEngineOptions
+        inertia_ = d.inertia; type_ = d.type; clutch_force_ = d.clutch_force;
+        // Совпадаем с RoR вместе с его особенностью: ActorSpawner::ProcessEngoption передаёт shift_time
+        // в параметр ctime, а clutch_time в stime функции SetEngineOptions, то есть значения меняются местами.
+        if (d.shift_time > 0) clutch_time_ = d.shift_time;
+        if (d.clutch_time > 0) shift_time_ = d.clutch_time;
+        if (d.post_shift_time > 0) post_shift_time_ = d.post_shift_time;
+        if (d.idle_rpm > 0) idle_rpm_ = d.idle_rpm;
+        if (d.stall_rpm > 0) stall_rpm_ = d.stall_rpm;
+        if (d.max_idle_mixture > 0) max_idle_mixture_ = d.max_idle_mixture;
+        if (d.min_idle_mixture > 0) min_idle_mixture_ = d.min_idle_mixture;
+        if (d.braking_torque > 0) braking_torque_ = -d.braking_torque;
+        shift_time_ = std::max(0.0f, shift_time_);
+        post_shift_time_ = std::max(0.0f, post_shift_time_);
+        clutch_time_ = std::min(std::max(clutch_time_, 0.0f), 0.9f * shift_time_);
+        stall_rpm_ = std::min(std::max(stall_rpm_, 0.0f), 0.9f * idle_rpm_);
+        if (type_ == 'c' || type_ == 'e') { if (clutch_force_ < 0) clutch_force_ = 5000.0f; }
+        else if (clutch_force_ < 0) clutch_force_ = 10000.0f;
+        electric_ = (type_ == 'e');
+
+        // как startEngine (машина появляется с заведённым двигателем в режиме AUTO)
+        contact_ = true; cur_rpm_ = idle_rpm_; running_ = true;
+        cur_gear_ = 1; autoselect_ = DRIVE;
+    }
+
+    // --- вход ---
+    void setAcc(float v) { cur_acc_ = v; }
+    void autoSetAcc(float v) { auto_cur_acc_ = v; if (!shifting_) setAcc(v); }
+    void setWheelSpin(float rpm) { cur_wheel_rev_ = rpm; }
+    void setBrake(float b) { brake_ = b; }
+    void setRefWheelRevs(float rpm) { ref_wheel_rev_ = rpm; }
+    void autoShiftSet(AutoSelect m) { autoselect_ = m; updateShifts(); }
+
+    // --- выход ---
+    float torque() const { return cur_clutch_torque_; }     // момент на ведущих колёсах
+    float rpm() const { return cur_rpm_; }
+    int gear() const { return cur_gear_; }
+    int numGears() const { return num_gears_; }
+    float clutch() const { return cur_clutch_; }
+    float acc() const { return cur_acc_; }
+    bool running() const { return running_; }
+    AutoSelect autoselect() const { return autoselect_; }
+    float maxRpm() const { return max_rpm_; }
+    float idleRpm() const { return idle_rpm_; }
+
+    // Один шаг двигателя (Engine::UpdateEngine). do_update — раз за кадр, как в RoR.
+    void update(float dt, bool do_update)
+    {
+        float acc = cur_acc_;
+        acc = std::max(idleMixture(), acc);
+
+        float totaltorque = 0.0f;
+        // торможение двигателем
+        if (running_ && contact_) totaltorque += braking_torque_ * cur_rpm_ / max_rpm_ * (1.0f - cur_acc_);
+        else if (!contact_ || !starter_) totaltorque += braking_torque_;
+
+        if (running_ && contact_ && cur_rpm_ < max_rpm_ * 1.25f)
+        {
+            cur_engine_torque_ = enginePower(cur_rpm_) * acc;
+            totaltorque += cur_engine_torque_;
+        }
+        // заглохание
+        if (!electric_ && running_ && cur_rpm_ < stall_rpm_) running_ = false;
+        // сцепление
+        if (cur_gear_) totaltorque -= cur_clutch_torque_ / gear_ratios_[cur_gear_ + 1];
+        // интегрирование
+        cur_rpm_ += dt * totaltorque / inertia_;
+        // момент сцепления
+        if (cur_gear_)
+        {
+            float force_threshold = 1.5f * std::max(engine_torque_, enginePower(cur_rpm_)) * std::fabs(gear_ratios_[2]);
+            float spinner = cur_rpm_ / gear_ratios_[cur_gear_ + 1];
+            cur_clutch_torque_ = (spinner - cur_wheel_rev_) * cur_clutch_ * clutch_force_;
+            cur_clutch_torque_ = std::min(std::max(cur_clutch_torque_, -force_threshold), force_threshold);
+            cur_clutch_torque_ *= 1.0f - std::exp(-std::fabs(spinner - cur_wheel_rev_));
+        }
+        else cur_clutch_torque_ = 0.0f;
+        cur_rpm_ = std::max(0.0f, cur_rpm_);
+
+        // автоматическая коробка (режим AUTO)
+        if (shifting_)
+        {
+            shift_clock_ += dt;
+            if (shift_val_)
+            {
+                float declutch = std::min(shift_time_ - clutch_time_, clutch_time_);
+                if (shift_clock_ <= declutch)
+                {
+                    float ratio = std::pow(1.0f - (shift_clock_ / declutch), 2);
+                    cur_clutch_ = std::min(ratio, cur_clutch_);
+                    cur_acc_ = std::min(ratio, auto_cur_acc_);
+                }
+                else
+                {
+                    if (autoselect_ != NEUTRAL)
+                    {
+                        cur_gear_ += shift_val_;
+                        cur_gear_ = std::max(-1, cur_gear_);
+                        cur_gear_ = std::min(cur_gear_, num_gears_);
+                    }
+                    shift_val_ = 0;
+                }
+            }
+            if (shift_clock_ > shift_time_)
+            {
+                setAcc(auto_cur_acc_);
+                shifting_ = 0; post_shifting_ = 1; post_shift_clock_ = 0.0f;
+            }
+            else if (!shift_val_ && cur_gear_ && shift_clock_ >= (shift_time_ - clutch_time_))
+            {
+                float timer = shift_clock_ - (shift_time_ - clutch_time_);
+                float ratio = std::sqrt(timer / clutch_time_);
+                cur_acc_ = (auto_cur_acc_ / 2.0f) * ratio;
+            }
+        }
+        if (post_shifting_)
+        {
+            post_shift_clock_ += dt;
+            if (post_shift_clock_ > post_shift_time_) post_shifting_ = 0;
+            else if (auto_cur_acc_ > 0.0f)
+            {
+                float ratio = post_shift_clock_ / post_shift_time_;
+                cur_acc_ = (auto_cur_acc_ / 2.0f) + (auto_cur_acc_ / 2.0f) * ratio;
+            }
+            else if (cur_gear_)
+            {
+                float spinner = cur_rpm_ / gear_ratios_[cur_gear_ + 1];
+                if (cur_wheel_rev_ > spinner)
+                {
+                    float ratio = std::sqrt(post_shift_clock_ / post_shift_time_);
+                    cur_clutch_ = std::max(cur_clutch_, ratio);
+                }
+            }
+        }
+        // автосцепление
+        float declutchRPM = min_rpm_ * 0.75f + stall_rpm_ * 0.25f;
+        if (cur_gear_ == 0 || cur_rpm_ < declutchRPM) cur_clutch_ = 0.0f;
+        else if (cur_rpm_ < min_rpm_ && min_rpm_ > declutchRPM)
+        {
+            float c = (cur_rpm_ - declutchRPM) / (min_rpm_ - declutchRPM);
+            cur_clutch_ = std::min(c * c, cur_clutch_);
+        }
+        else if (!shift_val_ && cur_rpm_ > min_rpm_ && cur_clutch_ < 1.0f)
+        {
+            float threshold = 1.5f * enginePower(cur_rpm_) * std::fabs(gear_ratios_[2]);
+            float spinner = cur_rpm_ / gear_ratios_[cur_gear_ + 1];
+            float clutchTorque = (spinner - cur_wheel_rev_) * clutch_force_;
+            float reTorque = std::min(std::max(clutchTorque, -threshold), threshold) / gear_ratios_[cur_gear_ + 1];
+            float range = (max_rpm_ - min_rpm_) * 0.4f * std::sqrt(std::max(0.2f, acc));
+            float powerRatio = std::min((cur_rpm_ - min_rpm_) / range, 1.0f);
+            float engineTorque = enginePower(cur_rpm_) * std::min(cur_acc_, 0.9f) * powerRatio;
+            float torqueDiff = std::min(engineTorque, std::fabs(reTorque));
+            float c = torqueDiff / reTorque;
+            cur_clutch_ = std::max(cur_clutch_, c);
+        }
+        cur_clutch_ = std::max(0.0f, cur_clutch_);
+        cur_clutch_ = std::min(cur_clutch_, 1.0f);
+
+        if (do_update && !shifting_ && !post_shifting_) autoShiftLogic(acc);
+    }
+
+private:
+    float enginePower(float rpm) const
+    {
+        float tq = 1.0f;
+        if (!curve_.empty())
+        {
+            if (curve_.size() == 1) tq = curve_[0].second;
+            else
+            {
+                float mn = curve_.front().first, mx = curve_.back().first;
+                if (mn == mx) tq = curve_[0].second;
+                else
+                {
+                    float x = std::min(std::max(rpm, mn), mx);
+                    size_t i = 1;
+                    while (i + 1 < curve_.size() && curve_[i].first < x) i++;
+                    float x0 = curve_[i - 1].first, x1 = curve_[i].first;
+                    float t = (x1 > x0) ? (x - x0) / (x1 - x0) : 0.0f;
+                    tq = curve_[i - 1].second + (curve_[i].second - curve_[i - 1].second) * t;
+                }
+            }
+        }
+        return engine_torque_ * tq;
+    }
+    float idleMixture() const { return cur_rpm_ <= idle_rpm_ ? max_idle_mixture_ : min_idle_mixture_; }
+
+    void shift(int val)
+    {
+        if (!val || cur_gear_ + val < -1 || cur_gear_ + val > num_gears_) return;
+        shift_val_ = val; shifting_ = 1; shift_clock_ = 0.0f;
+    }
+    void shiftTo(int g) { shift(g - cur_gear_); }
+
+    void updateShifts()
+    {
+        if (autoselect_ == MANUALMODE) return;
+        if (autoselect_ == REAR) cur_gear_ = -1;
+        else if (autoselect_ == NEUTRAL) cur_gear_ = 0;
+        else if (autoselect_ == ONE) cur_gear_ = 1;
+        else
+        {
+            int g = 1;
+            while (g < num_gears_ && cur_wheel_rev_ > 0.0f && cur_wheel_rev_ * gear_ratios_[g + 1] > max_rpm_ - 100.0f) g++;
+            cur_gear_ = g;
+            if (autoselect_ == TWO) cur_gear_ = std::min(cur_gear_, 2);
+        }
+    }
+
+    // Блок «gear hack» из UpdateEngine: когда переключать передачи
+    void autoShiftLogic(float acc)
+    {
+        if (!(!electric_ && (autoselect_ == DRIVE || autoselect_ == TWO) && cur_gear_ > 0)) return;
+        const float* gr = gear_ratios_.data();
+        if ((cur_rpm_ > max_rpm_ - 100.0f && cur_gear_ > 1) || cur_wheel_rev_ * gr[cur_gear_ + 1] > max_rpm_ - 100.0f)
+        {
+            if ((autoselect_ == DRIVE && cur_gear_ < num_gears_ && cur_clutch_ > 0.99f) ||
+                (autoselect_ == TWO && cur_gear_ < std::min(2, num_gears_)))
+            {
+                kickdown_delay_ = 100;
+                shift(1);
+            }
+        }
+        else if (cur_gear_ > 1 && ref_wheel_rev_ * gr[cur_gear_] < max_rpm_ &&
+                 (cur_rpm_ < min_rpm_ ||
+                  (cur_rpm_ < min_rpm_ + shift_behaviour_ * half_range_ / 2.0f &&
+                   enginePower(cur_wheel_rev_ * gr[cur_gear_]) > enginePower(cur_wheel_rev_ * gr[cur_gear_ + 1]))))
+        {
+            shift(-1);
+        }
+        int newGear = cur_gear_;
+        rpms_.push_front(cur_rpm_); accs_.push_front(acc); brakes_.push_front(brake_);
+        float avgRPM50 = 0, avgRPM200 = 0, avgAcc50 = 0, avgAcc200 = 0, avgBrake50 = 0, avgBrake200 = 0;
+        for (size_t i = 0; i < accs_.size(); i++)
+        {
+            if (i < 50) { avgRPM50 += rpms_[i]; avgAcc50 += accs_[i]; avgBrake50 += brakes_[i]; }
+            avgRPM200 += rpms_[i]; avgAcc200 += accs_[i]; avgBrake200 += brakes_[i];
+        }
+        float n50 = (float)std::min<size_t>(rpms_.size(), 50);
+        avgRPM50 /= n50; avgAcc50 /= n50; avgBrake50 /= n50;
+        avgRPM200 /= (float)rpms_.size(); avgAcc200 /= (float)accs_.size(); avgBrake200 /= (float)brakes_.size();
+        (void)avgRPM50;
+
+        if (avgAcc50 > 0.8f || avgAcc200 > 0.8f || avgBrake50 > 0.8f || avgBrake200 > 0.8f)
+            shift_behaviour_ = std::min(shift_behaviour_ + 0.01f, 1.0f);
+        else if (acc < 0.5f && avgAcc50 < 0.5f && avgAcc200 < 0.5f && brake_ < 0.5f && avgBrake50 < 0.5f && avgBrake200 < 0.5f)
+            shift_behaviour_ /= 1.01f;
+
+        auto better = [&](int g) {
+            return enginePower(cur_wheel_rev_ * gr[g]) * gr[g] > enginePower(cur_wheel_rev_ * gr[g + 1]) * gr[g + 1];
+        };
+        if (avgAcc50 > 0.8f && cur_rpm_ < max_rpm_ - third_range_)
+        {
+            while (newGear > 1 && cur_wheel_rev_ * gr[newGear] < max_rpm_ - third_range_ && better(newGear)) newGear--;
+        }
+        else if (avgAcc50 > 0.6f && acc < 0.8f && acc > avgAcc50 + 0.1f && cur_rpm_ < min_rpm_ + half_range_)
+        {
+            if (newGear > 1 && cur_wheel_rev_ * gr[newGear] < min_rpm_ + half_range_ && better(newGear)) newGear--;
+        }
+        else if (avgAcc50 > 0.4f && acc < 0.8f && acc > avgAcc50 + 0.1f && cur_rpm_ < min_rpm_ + half_range_)
+        {
+            if (newGear > 1 && cur_wheel_rev_ * gr[newGear] < min_rpm_ + third_range_ && better(newGear)) newGear--;
+        }
+        else if (cur_gear_ < (autoselect_ == TWO ? std::min(2, num_gears_) : num_gears_) &&
+                 avgBrake200 < 0.2f && acc < std::min(avgAcc200 + 0.1f, 1.0f) && cur_rpm_ > avgRPM200 - full_range_ / 20.0f)
+        {
+            if (avgAcc200 < 0.6f && avgAcc200 > 0.4f && cur_rpm_ > min_rpm_ + third_range_ && cur_rpm_ < max_rpm_ - third_range_)
+            {
+                if (cur_wheel_rev_ * gr[newGear + 2] > min_rpm_ + third_range_) newGear++;
+            }
+            else if (avgAcc200 < 0.4f && avgAcc200 > 0.2f && cur_rpm_ > min_rpm_ + third_range_)
+            {
+                if (cur_wheel_rev_ * gr[newGear + 2] > min_rpm_ + third_range_ / 2.0f) newGear++;
+            }
+            else if (avgAcc200 < 0.2f && cur_rpm_ > min_rpm_ + third_range_ / 2.0f && cur_rpm_ < min_rpm_ + half_range_)
+            {
+                if (cur_wheel_rev_ * gr[newGear + 2] > min_rpm_ + third_range_ / 2.0f) newGear++;
+            }
+            if (newGear > cur_gear_)
+            {
+                upshift_delay_++;
+                if (upshift_delay_ <= 100 * shift_behaviour_) newGear = cur_gear_;
+            }
+            else upshift_delay_ = 0;
+        }
+        if (newGear < cur_gear_ && kickdown_delay_ > 0) newGear = cur_gear_;
+        kickdown_delay_ = std::max(0, kickdown_delay_ - 1);
+        if ((newGear < cur_gear_ && std::fabs(cur_wheel_rev_ * (gr[newGear + 1] - gr[cur_gear_ + 1])) > third_range_ / 6.0f) ||
+            (newGear > cur_gear_ && std::fabs(cur_wheel_rev_ * (gr[newGear + 1] - gr[cur_gear_ + 1])) > third_range_ / 3.0f))
+            shiftTo(newGear);
+        if (accs_.size() > 200) { rpms_.pop_back(); accs_.pop_back(); brakes_.pop_back(); }
+
+        // защита от перекрутки
+        if (cur_gear_ != 0)
+        {
+            if (std::fabs(cur_wheel_rev_ * gr[cur_gear_ + 1]) > max_rpm_ * 1.25f)
+            {
+                float c = 1.0f / (1.0f + std::fabs(cur_wheel_rev_ * gr[cur_gear_ + 1] - max_rpm_ * 1.25f) / 2.0f);
+                cur_clutch_ = std::min(c, cur_clutch_);
+            }
+            if (cur_gear_ * cur_wheel_rev_ < -10.0f)
+            {
+                float c = 1.0f / (1.0f + std::fabs(-10.0f - cur_gear_ * cur_wheel_rev_) / 2.0f);
+                cur_clutch_ = std::min(c, cur_clutch_);
+            }
+        }
+    }
+
+    // параметры
+    float engine_torque_ = 0, diff_ratio_ = 1, min_rpm_ = 1000, max_rpm_ = 6000, braking_torque_ = 0;
+    float idle_rpm_ = 800, stall_rpm_ = 300, inertia_ = 10, clutch_force_ = 10000;
+    float clutch_time_ = 0.2f, shift_time_ = 0.5f, post_shift_time_ = 0.2f;
+    float max_idle_mixture_ = 0.1f, min_idle_mixture_ = 0.0f;
+    float full_range_ = 0, third_range_ = 0, half_range_ = 0;
+    char type_ = 't'; bool electric_ = false;
+    int num_gears_ = 0;
+    std::vector<float> gear_ratios_;           // [R, N, 1, 2, ...], уже умножены на главную пару
+    std::vector<std::pair<float, float>> curve_;
+    // состояние
+    bool contact_ = true, running_ = true, starter_ = false;
+    float cur_rpm_ = 0, cur_acc_ = 0, auto_cur_acc_ = 0, cur_clutch_ = 0, cur_clutch_torque_ = 0, cur_engine_torque_ = 0;
+    float cur_wheel_rev_ = 0, ref_wheel_rev_ = 0, brake_ = 0;
+    int cur_gear_ = 0;
+    AutoSelect autoselect_ = DRIVE;
+    int shifting_ = 0, shift_val_ = 0, post_shifting_ = 0;
+    float shift_clock_ = 0, post_shift_clock_ = 0, shift_behaviour_ = 0;
+    int kickdown_delay_ = 0, upshift_delay_ = 0;
+    std::deque<float> rpms_, accs_, brakes_;
+};
+
+} // namespace mini
