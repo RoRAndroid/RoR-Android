@@ -7,9 +7,10 @@ Contents, Actions, Workflows = Read and write). Пользователь пиш�
 
 ## Ветки
 - `wip-driving` — рабочая ветка приложения. Пуш в неё запускает сборку APK (workflow `build-ror-apk.yml`).
-- `wip-drivetrain` — зеркало `wip-driving` (в неё влита).
+- `wip-drivetrain` — зеркало `wip-driving` (влита, можно удалить). Ветка по умолчанию в репозитории — `main` (старая, отстаёт): работать в `wip-driving`.
+- Пуш только в `HANDOFF.md` сборку не запускает (фильтр путей), пуш в ror-app/** или ror-parser/** запускает.
 - `ci-logs` — служебная: workflow кладёт сюда хвост лога сборки (`build-ror-apk.log`).
-- Опубликованный APK: релиз `latest` (https://github.com/egorcookie/RoR-Android/releases/tag/latest). Там версия со СТАРЫМ упрощённым двигателем.
+- Опубликованный APK: релиз `latest` (https://github.com/egorcookie/RoR-Android/releases/tag/latest). Там актуальная сборка (коммит 3d9a13a: двигатель, препятствия, повреждения), на телефоне НЕ проверена.
 
 ## Устройство проекта
 - `ror-parser/` — физика и парсер (C++17, без OGRE):
@@ -45,6 +46,36 @@ Contents, Actions, Workflows = Read and write). Пользователь пиш�
 5. Контроль тяги и ABS (в Accord включены): без TC ведущие колёса уходят в раскрутку (38 м/с при 4 м/с). Порог проскальзывания 0.25 как в RoR.
 6. Результат без воздушного сопротивления: Accord 0–100 км/ч за 9.4 с, 5 передач, >175 км/ч.
 
+## Рабочее окружение ассистента (что реально понадобилось)
+- Клон: `git clone https://x-access-token:<TOKEN>@github.com/egorcookie/RoR-Android.git`. Сетевые домены песочницы ограничены: github.com, api.github.com, raw/codeload, pypi, npm, archive.ubuntu.com.
+- Перед `apt-get install` нужен `apt-get update`. Пакеты: `g++ libogre-1.12-dev libfmt-dev libois-dev angelscript-dev` (имя `angelscript-dev`, не `libangelscript-dev`);
+  для host_test ещё `libegl-dev libgles2-mesa-dev libgl1-mesa-dri`. Для PPM -> PNG: `pip install pillow --break-system-packages`.
+- `build_parser_test.sh` первый раз собирается ~100 с (клонирует RoR, `rigs-of-rods/` в .gitignore). Исходники RoR читать в `ror-parser/rigs-of-rods/source/main/`.
+- host_test: `bash ror-app/build_host_test.sh`, запуск `EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 ror-parser/build/host_test <папка с zip>`; без этих переменных `egl init failed`.
+  miniz.c надо собирать gcc отдельно (g++ ругается). Сценарий: меню -> тап по первой записи -> газ 10 с -> кадры /tmp/shot_*.ppm.
+- Мод: `accord23.zip` (Gabester, Honda Accord Hatchback; внутри accord.truck, accordb/c/d.truck). Распаковать и гонять `drive_test` напрямую по .truck.
+  Парсер выдаёт безобидные warn по секции flares.
+
+## Факты об исходниках RoR (сверено с клоном от 14.12.2026, не терять)
+- Сопротивление воздуха: `ActorForcesEuler.cpp` CalcNodes ~стр. 1665: на КАЖДЫЙ узел `F = -DEFAULT_DRAG*|v|*v` (+ малая турбулентность), `DEFAULT_DRAG=0.05`.
+  `surface_coef` узла к этому НЕ относится (только жидкость в Collisions.cpp). `ar_disable_aerodyn_turbulent_drag` нигде не выставляется. `fusedrag` делит на число узлов, но это для самолётов.
+- Трение: `primitiveCollision` (collision/Collisions.cpp ~1257): `G = Freaction * gm.strength * node.friction_coef`. Для meshwheels2 узлы шины создаёт `BuildWheelObjectAndNodes`
+  (ОДНО кольцо, `friction_coef` из `node_defaults`), поэтому мой спавнер с одним кольцом верен; а `wheels2` (ProcessWheel2) имеет кольца обода и шины и `friction = wh_width*WHEEL_FRICTION_COEF(2.0)` — не портировано.
+- Балки: `ProcessBeam`: k, d, strength = `GetScaledBreakingThreshold()`; порог деформации = `max(deform, creak) * scale.deformation_threshold_constant`
+  (BEAM_DEFORM=400000, BEAM_CREAK_DEFAULT=100000, plastic по умолчанию 0). Дальше `CalcBeams` (ActorForcesEuler.cpp 1211+), портировано в `RigSim::step`.
+  Поломка балки у RoR не происходит, если узел входит в кабину (`nd_cab_node`) и у него <3 живых балок: у меня этой проверки нет.
+- Ручной тормоз: `hbrake = m_handbrake_force` (по умолчанию 2*brake_force, секция brakes может задать parking_brake_force), на колёсах с braking != FOOT_ONLY, добавляется к `adbrake` после ABS.
+- Константы: SimConstants.h (DEFAULT_MINIMASS=50, MIN_BEAM_LENGTH=0.1, SUPPORT_BEAM_LIMIT_DEFAULT=4, DEFAULT_SPRING 9e6, DEFAULT_DAMP 12000).
+- Нумерация передач: -1 задний, 0 нейтраль, 1.. вперёд; `gear_ratios_[gear+1]`.
+
+## Факты о моде Accord (для проверок)
+- 393 узла, 2231 балка, 4 колеса (meshwheels2), масса в модели 1119 кг (`globals 50, 1000`: сухая 50, груз 1000 по загруженным узлам; minimass 2).
+- Двигатель: 1900–5500 об/мин, 170 Н·м, дифференциал 4.066, 5 передач (3.181/1.842/1.250/0.937/0.711), `engoption` тип c; включены TC и ABS.
+  Первая передача упирается в ~48 км/ч при 5500 об/мин (это норма).
+- `set_beam_defaults_scale 0.80, 0.13, 0.56, 0.61`; `set_node_defaults` трения 0.65 (кузов) / 0.89 (колёса).
+- Эталон моих тестов после правок: Accord 0–100 за 11.2 с (150 км/ч и растёт при 40 с), accordc (4WD) 5.5 с, demo_car 13.4 с.
+  Обычная езда: 0 сломанных балок. Лобовой удар 62 км/ч: ~40 сломанных, устойчиво. Скорость расчёта ~30x реального времени на ПК, на телефоне неизвестна.
+
 ## Сделано в этой итерации
 - Сопротивление воздуха: режим `DRAG_ROR` (формула RoR как есть, 0.05 на узел) оставлен для сравнения, по умолчанию `DRAG_AREA`:
   полное сопротивление = 0.5*1.2*Cd(0.4)*S, S = 0.8*ширина*высота, делится на число узлов. Причина: по формуле RoR у Accord (393 узла)
@@ -71,7 +102,11 @@ Contents, Actions, Workflows = Read and write). Пользователь пиш�
 - Рендер — только каркас; меши, текстуры и карты не загружаются. Земля плоская.
 
 ## Как продолжить в новом чате
-1. Создать новый токен, выдать его ассистенту. Клонировать `wip-drivetrain` (код ниже) и сверить с `wip-driving`.
-2. `cd ror-parser && bash build_parser_test.sh` (нужны apt: g++, libogre-1.12-dev, libfmt-dev, libois-dev, angelscript-dev; интернет для клона RoR).
-3. Файл мода (`accord23.zip`) пользователь присылает отдельно; в репозиторий его класть нельзя (лицензия).
-4. Из `ror-app/host_test.cpp` можно получить кадры интерфейса на ПК (Mesa: libegl-dev, libgles2-mesa-dev).
+1. Пользователь создаёт новый токен (старый засветился в чате, его надо отозвать) и присылает вместе с `accord23.zip` и этим файлом.
+2. Клонировать, `git checkout wip-driving`.
+3. `cd ror-parser && bash build_parser_test.sh`, затем `./build/drive_test <truck> accel nocourse` и `crash` — сверить с эталоном выше.
+4. Предложения по порядку: (а) спросить, как поехал APK на телефоне (FPS, `slow motion` в HUD, управление), (б) если есть замеры Accord из настоящего RoR (0–100 и максимум) —
+   подогнать `Cd` в `computeDrag()`; (в) подвижные препятствия / разбиваемые ящики; (г) ручное переключение передач и кнопка N; (д) расследовать увод вбок;
+   (е) wheels2 (кольцо обода) и остальные типы колёс — многие моды их используют; (ж) по возможности загрузка .mesh для визуала.
+5. После правок физики: пересобрать, прогнать `drive_test` на accord/accordc/demo_car, пушить в `wip-driving`, проверить CI (см. выше), обновить этот файл.
+6. Токен в файл и в коммиты не писать.
