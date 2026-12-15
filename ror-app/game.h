@@ -1,54 +1,110 @@
-// game.h — вся логика приложения без привязки к платформе:
-// список модов, загрузка машины, физика, камера, экранные кнопки и отрисовка GLES2.
-// Платформенный код (EGL, касания, папки) живёт в android_main.cpp.
+// game.h — мульти-спавн машин, карты RoR (.terrn2), редизайн HUD, настройки, анимации руля/педалей, FOV, Node Grabber.
 #pragma once
 #include "mods.h"
 #include "mini_rig.h"
+#include "tex_loader.h"
+#include "ogre_mesh.h"
+#include "terrain.h"
+#include <atomic>
 #include <functional>
 #include <map>
+#include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
-void PlatformLog(const char* msg);   // реализует платформенный код
+void PlatformLog(const char* msg);
 
 class Game
 {
 public:
+    ~Game();
     enum Action { TOUCH_DOWN = 0, TOUCH_MOVE = 1, TOUCH_UP = 2 };
 
-    // Папки, где ищем моды; первая — «основная» (показывается пользователю).
-    void setModDirs(const std::vector<std::string>& dirs) { dirs_ = dirs; }
-    // Вызывается кнопкой «ALLOW STORAGE»; storageOk сообщает платформа.
+    void setModDirs(const std::vector<std::string>& dirs);
     std::function<void()> requestStorage;
     bool storageOk = false;
 
-    void gfxInit();                      // после создания контекста GLES2
-    void gfxLost() { gfxReady_ = false; }// контекст потерян
+    void gfxInit();
+    void gfxLost();
     void resize(int w, int h);
     void rescan();
     void touch(int id, int action, float x, float y);
-    bool back();                         // true, если «назад» обработано внутри
-    void frame(double dt);               // обновить физику и нарисовать кадр
+    bool back();
+    void frame(double dt);
 
-    // Для тестов на компьютере
     bool loadEntry(size_t index);
-    bool inDrive() const { return state_ == DRIVE; }
-    mini::RigSim& sim() { return sim_; }
+    bool inDrive() const { return state_ == DRIVE && !actors_.empty(); }
+    mini::RigSim& sim()
+    {
+        if (actors_.empty()) return fallbackSim_;
+        return actors_[std::min(activeActor_, (int)actors_.size() - 1)].sim;
+    }
     const std::string& lastStatus() const { return status_; }
     size_t entryCount() const { return scan_.entries.size(); }
 
 private:
     enum State { MENU, DRIVE };
+    enum MenuTab { TAB_VEHICLES = 0, TAB_MAPS = 1, TAB_SETTINGS = 2 };
+    enum CamMode { CAM_CHASE = 0, CAM_CINE = 1, CAM_WHEEL = 2, CAM_TOP = 3, CAM_COUNT = 4 };
     struct Rect { float x, y, w, h; bool hit(float px, float py) const { return px >= x && px <= x + w && py >= y && py <= y + h; } };
-    struct Btn { Rect r; const char* label; int id; };
+    enum BtnStyle { ST_DEFAULT = 0, ST_GAS, ST_BRAKE, ST_HAND, ST_GEAR, ST_ACCENT, ST_DANGER };
+    struct Btn { Rect r; const char* label; int id; int style = ST_DEFAULT; };
     struct Touch { float x, y, sx, sy; int owner; bool moved; int btn; };
-    enum { B_GAS = 1, B_BRAKE, B_LEFT, B_RIGHT, B_REV, B_MENU, B_RESET, B_ZOOMIN, B_ZOOMOUT, B_RESCAN, B_PERM, B_HAND };
 
-    // --- интерфейс ---
+    enum {
+        B_GAS = 1, B_BRAKE, B_LEFT, B_RIGHT, B_GEAR, B_MENU, B_RESET, B_ZOOMIN, B_ZOOMOUT,
+        B_RESCAN, B_PERM, B_HAND, B_CAM, B_WIRE,
+        B_GRAB, B_GRAB_HOLD, B_GRAB_PIN, B_GRAB_CLR, B_GRAB_PWR,
+        B_NEXT_CAR, B_ADD_CAR,
+        B_TAB_VEH, B_TAB_MAPS, B_TAB_SET,
+        B_SPAWN_MODE, B_CLEAR_CARS, B_RESUME_DRV,
+        B_SET_SZ_M, B_SET_SZ_P, B_SET_OP_M, B_SET_OP_P,
+        B_SET_FOV_M, B_SET_FOV_P, B_SET_OBS, B_SET_DRAG, B_SET_THEME
+    };
+
+    struct AppSettings
+    {
+        float btnScale = 1.0f;    // 0.60 .. 1.40
+        float btnOpacity = 0.78f; // 0.20 .. 1.00
+        float fov1stDeg = 66.0f;  // 35 .. 95
+        float fov3rdDeg = 60.0f;  // 40 .. 85
+        bool enableCourse = true;
+        bool rorDrag = false;
+        bool vividTheme = false;
+    };
+
+    struct Actor
+    {
+        ModEntry entry;
+        std::string name;
+        mini::RigModel model;
+        mini::RigSim sim;
+        std::map<std::string, tex::MaterialInfo> materials;
+        std::map<std::string, tex::LoadedTex> texCache;
+        std::vector<ogremesh::FlexRuntime> flexes;
+        std::vector<ogremesh::PropRuntime> props;
+        std::vector<ogremesh::WheelMeshRuntime> wheelMeshes;
+        std::vector<bool> wheelHasMesh;
+        bool drawSubmesh = false;
+        unsigned submeshTex = 0;
+        bool submeshAlphaTest = false;
+        std::vector<float> submeshDynVerts;
+        std::vector<uint16_t> submeshIndices;
+        bool assetsDirty = false;
+        int gearMode = 1;
+        bool unstable = false;
+    };
+
+    void loadSettings();
+    void saveSettings() const;
+
     void layout();
     void drawMenu();
+    void drawSettingsTab(float listTop, float listBottom, float m);
     void drawDrive(double dt);
     void drawButton(const Btn& b, bool pressed, bool active = false);
+    void drawOutlineRect(float x, float y, float w, float h, float th, float r, float g, float b, float a);
     void rect(float x, float y, float w, float h, float r, float g, float b, float a);
     void text(float x, float y, const std::string& s, float scale, float r, float g, float b, float a = 1.0f);
     float textWidth(const std::string& s, float scale);
@@ -57,43 +113,95 @@ private:
     void buttonPressed(int id);
     void updateControls();
 
-    // --- 3D ---
+    void clearActorAssets(Actor& a);
+    void loadActorAssets(Actor& a);
+    unsigned loadTexByName(Actor& a, const std::string& texName, bool& outAlpha);
+    unsigned resolveMaterial(Actor& a, const std::string& matName, bool& outTransp, bool& outAlphaTest, bool& outDbl);
+    bool spawnVehicle(size_t index, bool addToScene);
+    bool selectMap(int mapIdx);
+    void startMapLoadAsync(int mapIdx);
+    void pollMapLoad();
+    void rebuildPairCaches();
+
+    void drawTexturedBatch(const float* verts, const uint16_t* idx, int idxCount, unsigned texId,
+                           float r, float g, float b, float a, bool alphaTest);
+    void drawTerrain();
     void flushLines();
     void flushTris();
     void tri3(const float* a, const float* b, const float* c, float r, float g, float bl);
-    void drawObstacles();
+    void diamond3(float x, float y, float z, float rad, float r, float g, float b);
+    void drawObstacles(const Actor& a);
+    void drawWheels3D(const Actor& a);
+    void drawSubmesh3D(Actor& a);
+    void drawGrab3D(const Actor& a);
+    void drawGrabCursorUI(const Actor& a);
     void line3(float x0, float y0, float z0, float x1, float y1, float z1, float r, float g, float b);
     void drawScene(double dt);
     void stepPhysics(double dt);
 
+    bool projectWorld(float wx, float wy, float wz, float& sx, float& sy, float& dist) const;
+    int pickNode(const Actor& a, float px, float py, float maxRad, float& outSX, float& outSY, float& outDist) const;
+    mini::V3 cursorToWorld(float sx, float sy, float dist) const;
+    float grabPowerVal() const;
+
     State state_ = MENU;
+    MenuTab menuTab_ = TAB_VEHICLES;
+    bool spawnAddMode_ = false;
+    int selectedMapIdx_ = -1; // -1 = Flat Arena, >=0 = index in scan_.terrains
+    rorterr::LoadedTerrain terrain_;
+    bool terrainDirty_ = false;
+    std::atomic<bool> mapLoading_{false};
+    std::atomic<bool> mapLoadDone_{false};
+    std::atomic<int> mapLoadPct_{0};
+    std::thread mapThread_;
+    int loadingMapIdx_ = -1;
+    std::unique_ptr<rorterr::PreparedTerrain> pendingMap_;
+    bool pendingMapOk_ = false;
+    std::string pendingMapErr_;
+
+    AppSettings cfg_;
     int W_ = 800, H_ = 480;
-    float sc_ = 1.0f;     // масштаб интерфейса
+    float sc_ = 1.0f;
     std::vector<std::string> dirs_;
     ScanResult scan_;
-    std::string status_;          // сообщение внизу меню
+    std::string status_;
     std::string gfxError_;
     float scroll_ = 0;
     std::vector<Btn> btns_;
     std::map<int, Touch> touches_;
 
-    // графика
     bool gfxReady_ = false;
-    unsigned prog3d_ = 0, progUI_ = 0;
-    int loc3Pos_ = 0, loc3Col_ = 0, loc3Mvp_ = 0, locUIPos_ = 0, locUICol_ = 0, locUIScr_ = 0;
-    std::vector<float> uiVerts_;    // x,y,r,g,b,a
-    std::vector<float> lineVerts_;  // x,y,z,r,g,b
-    std::vector<float> triVerts_;   // x,y,z,r,g,b
-    float mvp_[16];
+    unsigned prog3d_ = 0, progUI_ = 0, progTex_ = 0;
+    int loc3Pos_ = 0, loc3Col_ = 0, loc3Mvp_ = 0;
+    int locUIPos_ = 0, locUICol_ = 0, locUIScr_ = 0;
+    int locTexPos_ = 0, locTexNorm_ = 0, locTexUV_ = 0, locTexMvp_ = 0, locTexSamp_ = 0, locTexCol_ = 0, locTexAlpha_ = 0;
+    unsigned whiteTex_ = 0, renderdashTex_ = 0;
+    std::vector<float> uiVerts_;
+    std::vector<float> lineVerts_;
+    std::vector<float> triVerts_;
+    float mvp_[16] = {0};
+    float camEye_[3] = {0, 2, 8}, camRight_[3] = {1, 0, 0}, camUp_[3] = {0, 1, 0}, camFwd_[3] = {0, 0, -1};
 
-    // игра
-    std::string rigName_;
-    mini::RigModel model_;
-    mini::RigSim sim_;
-    mini::Controls ctl_;
-    bool reverse_ = false;
-    bool hand_ = false;
-    bool unstable_ = false;
+    std::vector<Actor> actors_;
+    std::vector<mini::ActorPairCache> pairCaches_;
+    int activeActor_ = 0;
+    long physicsTicks_ = 0;
+    mini::RigSim fallbackSim_;
+
+    int camMode_ = CAM_CHASE;
+    size_t cineIdx_ = 0;
+    bool showWire_ = false;
+
+    bool grabMode_ = false;
+    bool holdGrab_ = false;
+    int grabTouchId_ = -1;
+    int hoverNode_ = -1;
+    int grabNode_ = -1;
+    float hoverSX_ = 0, hoverSY_ = 0, hoverDist_ = 6.0f;
+    float cursorX_ = 400.0f, cursorY_ = 240.0f;
+    float grabDist_ = 6.0f;
+    int grabPwrIdx_ = 0;
+
     double accum_ = 0;
     double rtFactor_ = 1.0;
     float chaseYaw_ = 0, camYaw_ = 0, camPitch_ = 0.35f, camDist_ = 8.0f;

@@ -213,8 +213,8 @@ void android_main(android_app* app)
     app->activity->vm->AttachCurrentThread(&g.env, nullptr);
 
     // Папки модов: общая (удобно закидывать из файлового менеджера) и папка приложения.
-    g.dirs.push_back("/sdcard/RoR-Android/mods");
-    if (app->activity->externalDataPath) g.dirs.push_back(std::string(app->activity->externalDataPath) + "/mods");
+    g.dirs.push_back("/sdcard/RoR-Android/mods"); g.dirs.push_back("/sdcard/RoR-Android/terrains");
+    if (app->activity->externalDataPath) g.dirs.push_back(std::string(app->activity->externalDataPath) + "/mods"); g.dirs.push_back(std::string(app->activity->externalDataPath) + "/terrains");
     g.game.setModDirs(g.dirs);
     g.game.requestStorage = requestStorage;
     refreshFolders();

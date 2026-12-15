@@ -6,13 +6,15 @@
 #include <cstring>
 #include <dirent.h>
 #include <fstream>
+#include <mutex>
 #include <sstream>
+#include <unordered_map>
 #include <sys/stat.h>
 #include <sys/types.h>
 
 static std::string Lower(std::string s)
 {
-    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+    for (char& c : s) { if (c == '\\') c = '/'; else c = (char)std::tolower((unsigned char)c); }
     return s;
 }
 static bool EndsWith(const std::string& s, const std::string& suf)
@@ -24,6 +26,59 @@ static std::string BaseName(const std::string& p)
     size_t i = p.find_last_of("/\\");
     return i == std::string::npos ? p : p.substr(i + 1);
 }
+static std::string DirName(const std::string& p)
+{
+    size_t i = p.find_last_of("/\\");
+    return i == std::string::npos ? "" : p.substr(0, i);
+}
+
+struct ZipCache
+{
+    std::mutex mtx;
+    bool active = false;
+    std::string path;
+    mz_zip_archive zip{};
+    std::unordered_map<std::string, mz_uint> byPath;
+    std::unordered_map<std::string, mz_uint> byBase;
+
+    void close()
+    {
+        if (active) { mz_zip_reader_end(&zip); active = false; }
+        path.clear();
+        byPath.clear();
+        byBase.clear();
+        std::memset(&zip, 0, sizeof(zip));
+    }
+
+    bool ensureOpen(const std::string& p)
+    {
+        if (active && path == p) return true;
+        close();
+        if (!mz_zip_reader_init_file(&zip, p.c_str(), 0)) return false;
+        active = true;
+        path = p;
+        mz_uint n = mz_zip_reader_get_num_files(&zip);
+        byPath.reserve(n);
+        byBase.reserve(n);
+        for (mz_uint i = 0; i < n; i++)
+        {
+            if (mz_zip_reader_is_file_a_directory(&zip, i)) continue;
+            char name[512];
+            if (!mz_zip_reader_get_filename(&zip, i, name, sizeof(name))) continue;
+            std::string ln = Lower(name);
+            byPath[ln] = i;
+            byBase[Lower(BaseName(ln))] = i;
+        }
+        return true;
+    }
+};
+static ZipCache g_zipCache;
+
+void CloseModZipCache()
+{
+    std::lock_guard<std::mutex> lk(g_zipCache.mtx);
+    g_zipCache.close();
+}
 
 bool IsVehicleFile(const std::string& name)
 {
@@ -31,6 +86,11 @@ bool IsVehicleFile(const std::string& name)
     static const char* ext[] = {".truck", ".car", ".trailer", ".load", ".machine", ".fixed"};
     for (const char* e : ext) if (EndsWith(l, e)) return true;
     return false;
+}
+
+bool IsTerrainFile(const std::string& name)
+{
+    return EndsWith(Lower(name), ".terrn2");
 }
 
 bool MakeDirs(const std::string& path)
@@ -66,12 +126,20 @@ static void ScanZip(const std::string& path, ScanResult& out)
         if (mz_zip_reader_is_file_a_directory(&zip, i)) continue;
         char name[512];
         if (!mz_zip_reader_get_filename(&zip, i, name, sizeof(name))) continue;
-        if (!IsVehicleFile(name)) continue;
-        ModEntry e;
-        e.source = path; e.inner = name;
-        e.label = BaseName(path) + " / " + name;
-        out.entries.push_back(e);
-        found++;
+        if (IsVehicleFile(name))
+        {
+            ModEntry e; e.source = path; e.inner = name;
+            e.label = BaseName(path) + " / " + name;
+            out.entries.push_back(e);
+            found++;
+        }
+        else if (IsTerrainFile(name))
+        {
+            ModEntry e; e.source = path; e.inner = name;
+            e.label = BaseName(path) + " / " + name;
+            out.terrains.push_back(e);
+            found++;
+        }
     }
     if (!found) out.zips_without_cars++;
     mz_zip_reader_end(&zip);
@@ -103,11 +171,17 @@ static void ScanDir(const std::string& dir, int depth, ScanResult& out)
             ModEntry e; e.source = full; e.label = n;
             out.entries.push_back(e);
         }
+        else if (IsTerrainFile(n))
+        {
+            ModEntry e; e.source = full; e.label = n;
+            out.terrains.push_back(e);
+        }
     }
 }
 
 ScanResult ScanMods(const std::vector<std::string>& dirs)
 {
+    CloseModZipCache();
     ScanResult r;
     for (const std::string& d : dirs) ScanDir(d, 0, r);
     return r;
@@ -122,13 +196,97 @@ bool ReadModEntry(const ModEntry& e, std::string& data, std::string& error)
         std::stringstream ss; ss << f.rdbuf(); data = ss.str();
         return true;
     }
-    mz_zip_archive zip; std::memset(&zip, 0, sizeof(zip));
-    if (!mz_zip_reader_init_file(&zip, e.source.c_str(), 0)) { error = "cannot open zip"; return false; }
+    std::lock_guard<std::mutex> lk(g_zipCache.mtx);
+    if (!g_zipCache.ensureOpen(e.source)) { error = "cannot open zip"; return false; }
+    auto it = g_zipCache.byPath.find(Lower(e.inner));
     size_t sz = 0;
-    void* p = mz_zip_reader_extract_file_to_heap(&zip, e.inner.c_str(), &sz, 0);
-    if (!p) { error = "cannot extract " + e.inner; mz_zip_reader_end(&zip); return false; }
+    void* p = (it != g_zipCache.byPath.end())
+        ? mz_zip_reader_extract_to_heap(&g_zipCache.zip, it->second, &sz, 0)
+        : mz_zip_reader_extract_file_to_heap(&g_zipCache.zip, e.inner.c_str(), &sz, 0);
+    if (!p) { error = "cannot extract " + e.inner; return false; }
     data.assign((const char*)p, sz);
     mz_free(p);
-    mz_zip_reader_end(&zip);
     return true;
+}
+
+bool ReadModAsset(const ModEntry& e, const std::string& assetName, std::string& outData)
+{
+    if (assetName.empty()) return false;
+    std::string targetBase = Lower(BaseName(assetName));
+    std::string targetPath = Lower(assetName);
+
+    if (e.inner.empty())
+    {
+        std::string dir = DirName(e.source);
+        std::string cand = dir.empty() ? assetName : (dir + "/" + assetName);
+        std::ifstream f(cand, std::ios::binary);
+        if (!f && !dir.empty())
+        {
+            DIR* d = opendir(dir.c_str());
+            if (d)
+            {
+                while (dirent* de = readdir(d))
+                {
+                    if (Lower(de->d_name) == targetBase)
+                    {
+                        f.open(dir + "/" + de->d_name, std::ios::binary);
+                        break;
+                    }
+                }
+                closedir(d);
+            }
+        }
+        if (!f) return false;
+        std::stringstream ss; ss << f.rdbuf(); outData = ss.str();
+        return !outData.empty();
+    }
+
+    std::lock_guard<std::mutex> lk(g_zipCache.mtx);
+    if (!g_zipCache.ensureOpen(e.source)) return false;
+    int bestIdx = -1;
+    auto it = g_zipCache.byPath.find(targetPath);
+    if (it != g_zipCache.byPath.end()) bestIdx = (int)it->second;
+    else
+    {
+        auto it2 = g_zipCache.byBase.find(targetBase);
+        if (it2 != g_zipCache.byBase.end()) bestIdx = (int)it2->second;
+    }
+    bool ok = false;
+    if (bestIdx >= 0)
+    {
+        size_t sz = 0;
+        void* p = mz_zip_reader_extract_to_heap(&g_zipCache.zip, (mz_uint)bestIdx, &sz, 0);
+        if (p) { outData.assign((const char*)p, sz); mz_free(p); ok = !outData.empty(); }
+    }
+    return ok;
+}
+
+void ReadModMaterials(const ModEntry& e, std::vector<std::string>& outScripts)
+{
+    outScripts.clear();
+    if (e.inner.empty())
+    {
+        std::string dir = DirName(e.source);
+        if (dir.empty()) dir = ".";
+        DIR* d = opendir(dir.c_str());
+        if (!d) return;
+        while (dirent* de = readdir(d))
+        {
+            if (!EndsWith(Lower(de->d_name), ".material")) continue;
+            std::ifstream f(dir + "/" + de->d_name, std::ios::binary);
+            if (f) { std::stringstream ss; ss << f.rdbuf(); outScripts.push_back(ss.str()); }
+        }
+        closedir(d);
+        return;
+    }
+
+    std::lock_guard<std::mutex> lk(g_zipCache.mtx);
+    if (!g_zipCache.ensureOpen(e.source)) return;
+    for (const auto& kv : g_zipCache.byPath)
+    {
+        if (!EndsWith(kv.first, ".material")) continue;
+        size_t sz = 0;
+        void* p = mz_zip_reader_extract_to_heap(&g_zipCache.zip, kv.second, &sz, 0);
+        if (p) { outScripts.emplace_back((const char*)p, sz); mz_free(p); }
+    }
 }

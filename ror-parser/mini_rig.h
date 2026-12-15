@@ -1,91 +1,24 @@
 // mini_rig.h
-//
-// Модель машины (узлы и балки) и ядро физики, повторяющее CalcNodes/CalcBeams
-// из Rigs of Rods (source/main/physics/ActorForcesEuler.cpp).
-// Не зависит ни от OGRE, ни от парсера: её можно собирать и под Android.
-//
-// Лицензия: GPLv3 (алгоритмы упрощённо повторяют исходники Rigs of Rods).
+// Ядро физики Rigs of Rods: узлы/балки, колёса, трансмиссия, граббер, рельеф+вода, столкновения машин и анимации.
+// Лицензия: GPLv3.
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <cstdint>
 #include <cstring>
 #include <string>
+#include <utility>
 #include <vector>
 #include "mini_drive.h"
 
 namespace mini {
 
-static const float kPhysicsDt = 0.0005f;   // как в RoR: 2000 шагов в секунду
+static const float kPhysicsDt = 0.0005f;
 static const float GRAVITY = -9.807f;
 static const float DEFAULT_DRAG = 0.05f;
 
-struct SimNode
-{
-    float x = 0, y = 0, z = 0;   // начальное положение
-    float mass = 0;
-    bool tyre = false;           // узел шины (масса задаётся колесом)
-    bool loaded = false;         // узел несёт груз (опция l в файле)
-    bool override_mass = false;  // масса узла задана явно
-    float friction = 1.0f;       // friction_coef узла (set_node_defaults, 2-е число)
-    float override_weight = 0;
-    float minimass = 50.0f;      // нижний предел массы (DEFAULT_MINIMASS)
-    std::string name;
-};
-
-struct SimBeam
-{
-    int n1 = 0, n2 = 0;
-    float k = 0, d = 0, L = 0, strength = 1e9f;
-    // пластическая деформация и поломка (только обычные балки секции beams, как BEAM_NORMAL в RoR)
-    bool deformable = false;
-    float deform = 1e30f;        // порог деформации, Н
-    float plastic = 0.0f;        // plastic_deform_coef
-    bool is_virtual = false;     // служебные балки (жёсткость колеса), в физике не участвуют
-    // гидравлика (руление): длина = L * (1 - состояние * hydro_speed)
-    bool hydro = false;
-    bool hydro_dir = false;      // реагирует на руль
-    bool hydro_speed_coupled = false; // опция s: ослабляется с ростом скорости
-    float hydro_speed = 0;       // lenghtening_factor из файла
-};
-
-struct SimWheel
-{
-    int axis1 = 0, axis2 = 0;    // узлы оси
-    int base = 0, rays = 0;      // первое кольцевое узел и число лучей (узлов 2 * rays)
-    float radius = 0, mass = 0;
-    int propulsion = 0;          // 0 нет, 1 вперёд, -1 назад
-    bool braked = false;
-    int braking = 0;             // 0 нет, 1 ножной, 2 ножной+ручной, 3/4 ещё и «бортовой» тормоз (влево/вправо)
-    int arm = -1;                // reference_arm_node: узел, на который уходит реакция момента
-};
-
-struct RigModel
-{
-    std::string name;
-    std::vector<SimNode> nodes;
-    std::vector<SimBeam> beams;
-    float dry_mass = 0;
-    float cargo_mass = 0;
-    bool minimass_skip_loaded = false;
-    int wheels = 0;
-    std::vector<SimWheel> wheel_list;
-    int skipped_beams = 0;       // балки, у которых не нашлись узлы
-    // направление «вперёд» и «влево» (по узлам cameras: центр, зад, лево); если нет, берётся -x
-    int cam_center = -1, cam_back = -1, cam_left = -1;
-    // трансмиссия из файла (секции engine, engoption, torquecurve, axles, brakes)
-    EngineDef engine;
-    std::vector<DiffDef> wheel_diffs;   // секция axles: пары колёс (индексы wheel_list)
-    bool has_axles = false;
-    float brake_force = 30000.0f;       // секция brakes (по умолчанию как в RoR)
-    float handbrake_force = 60000.0f;   // ручной тормоз: по умолчанию 2 * brake_force
-    // помощники водителя: TractionControl и AntiLockBrakes
-    bool tc_on = false; float tc_ratio = 1.0f, tc_pulse_time = 1.0f / 2000.0f;
-    bool alb_on = false; float alb_ratio = 1.0f, alb_minspeed = 0.5f, alb_pulse_time = 1.0f / 2000.0f;
-};
-
-// ---------------------------------------------------------------- математика
 struct V3 { float x, y, z; };
 static inline V3 operator+(V3 a, V3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
 static inline V3 operator-(V3 a, V3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
@@ -93,6 +26,285 @@ static inline V3 operator*(V3 a, float s) { return {a.x * s, a.y * s, a.z * s}; 
 static inline V3& operator+=(V3& a, V3 b) { a.x += b.x; a.y += b.y; a.z += b.z; return a; }
 static inline V3& operator-=(V3& a, V3 b) { a.x -= b.x; a.y -= b.y; a.z -= b.z; return a; }
 static inline float dot(V3 a, V3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+static inline V3 cross(V3 a, V3 b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
+static inline V3 norm(V3 a) { float l = std::sqrt(dot(a, a)); return l > 1e-6f ? a * (1.0f / l) : V3{0, 0, 0}; }
+
+struct ColTri
+{
+    V3 a, b, c, n;
+    float minX, maxX, minY, maxY, minZ, maxZ;
+};
+
+static inline V3 closestPointTri(V3 p, V3 a, V3 b, V3 c)
+{
+    V3 ab = b - a, ac = c - a, ap = p - a;
+    float d1 = dot(ab, ap), d2 = dot(ac, ap);
+    if (d1 <= 0.0f && d2 <= 0.0f) return a;
+    V3 bp = p - b;
+    float d3 = dot(ab, bp), d4 = dot(ac, bp);
+    if (d3 >= 0.0f && d4 <= d3) return b;
+    float vc = d1 * d4 - d3 * d2;
+    if (vc <= 0.0f && d1 >= 0.0f && d3 <= 0.0f) return a + ab * (d1 / (d1 - d3));
+    V3 cp = p - c;
+    float d5 = dot(ab, cp), d6 = dot(ac, cp);
+    if (d6 >= 0.0f && d5 <= d6) return c;
+    float vb = d5 * d2 - d1 * d6;
+    if (vb <= 0.0f && d2 >= 0.0f && d6 <= 0.0f) return a + ac * (d2 / (d2 - d6));
+    float va = d3 * d6 - d5 * d4;
+    if (va <= 0.0f && (d4 - d3) >= 0.0f && (d5 - d6) >= 0.0f)
+        return b + (c - b) * ((d4 - d3) / ((d4 - d3) + (d5 - d6)));
+    float denom = 1.0f / (va + vb + vc);
+    float v = vb * denom, w = vc * denom;
+    return a + ab * v + ac * w;
+}
+
+struct TerrainField
+{
+    bool active = false;
+    int gridW = 0, gridH = 0;
+    float worldX = 2000.0f, worldZ = 2000.0f;
+    bool hasWater = false;
+    float waterY = 0.0f;
+    std::vector<float> heights;
+
+    // 2D-сетка статических коллизий (.odef меши и боксы)
+    std::vector<ColTri> colTris;
+    float colMinX = 0, colMinZ = 0, colCell = 10.0f;
+    int colW = 0, colH = 0;
+    std::vector<int> colStart, colItems;
+
+    void buildColGrid()
+    {
+        colStart.clear(); colItems.clear(); colW = colH = 0;
+        if (colTris.empty()) return;
+        float x0 = 1e9f, z0 = 1e9f, x1 = -1e9f, z1 = -1e9f;
+        for (const ColTri& t : colTris)
+        {
+            x0 = std::fmin(x0, t.minX); z0 = std::fmin(z0, t.minZ);
+            x1 = std::fmax(x1, t.maxX); z1 = std::fmax(z1, t.maxZ);
+        }
+        colMinX = x0 - 1.0f; colMinZ = z0 - 1.0f;
+        float span = std::fmax(x1 - colMinX, z1 - colMinZ) + 2.0f;
+        colCell = std::fmax(8.0f, span / 256.0f);
+        colW = std::max(1, (int)std::ceil((x1 - colMinX + 2.0f) / colCell));
+        colH = std::max(1, (int)std::ceil((z1 - colMinZ + 2.0f) / colCell));
+        int totalCells = colW * colH;
+        colStart.assign((size_t)totalCells + 1, 0);
+        for (const ColTri& t : colTris)
+        {
+            int cx0 = std::max(0, std::min(colW - 1, (int)std::floor((t.minX - colMinX) / colCell)));
+            int cx1 = std::max(0, std::min(colW - 1, (int)std::floor((t.maxX - colMinX) / colCell)));
+            int cz0 = std::max(0, std::min(colH - 1, (int)std::floor((t.minZ - colMinZ) / colCell)));
+            int cz1 = std::max(0, std::min(colH - 1, (int)std::floor((t.maxZ - colMinZ) / colCell)));
+            for (int z = cz0; z <= cz1; z++)
+                for (int x = cx0; x <= cx1; x++)
+                    colStart[(size_t)z * colW + x + 1]++;
+        }
+        for (int i = 1; i <= totalCells; i++) colStart[i] += colStart[i - 1];
+        colItems.assign((size_t)colStart[totalCells], 0);
+        std::vector<int> cur = colStart;
+        for (int ti = 0; ti < (int)colTris.size(); ti++)
+        {
+            const ColTri& t = colTris[ti];
+            int cx0 = std::max(0, std::min(colW - 1, (int)std::floor((t.minX - colMinX) / colCell)));
+            int cx1 = std::max(0, std::min(colW - 1, (int)std::floor((t.maxX - colMinX) / colCell)));
+            int cz0 = std::max(0, std::min(colH - 1, (int)std::floor((t.minZ - colMinZ) / colCell)));
+            int cz1 = std::max(0, std::min(colH - 1, (int)std::floor((t.maxZ - colMinZ) / colCell)));
+            for (int z = cz0; z <= cz1; z++)
+                for (int x = cx0; x <= cx1; x++)
+                    colItems[cur[(size_t)z * colW + x]++] = ti;
+        }
+    }
+
+    float sampleTop(float x, float z, float maxAboveTerrain) const
+    {
+        float y = 0.0f; V3 n{0, 1, 0};
+        sample(x, z, y, n);
+        if (hasWater && y < waterY) y = waterY;
+        float topLimit = y + maxAboveTerrain;
+        if (colW > 0 && colH > 0)
+        {
+            int cx = (int)std::floor((x - colMinX) / colCell);
+            int cz = (int)std::floor((z - colMinZ) / colCell);
+            if (cx >= 0 && cx < colW && cz >= 0 && cz < colH)
+            {
+                int c = cz * colW + cx;
+                for (int i = colStart[c]; i < colStart[c + 1]; i++)
+                {
+                    const ColTri& t = colTris[colItems[i]];
+                    if (t.maxY > topLimit || t.n.y < 0.25f) continue;
+                    if (x < t.minX || x > t.maxX || z < t.minZ || z > t.maxZ) continue;
+                    if (t.maxY > y) y = t.maxY;
+                }
+            }
+        }
+        return y;
+    }
+
+    void sample(float x, float z, float& outY, V3& outNorm) const
+    {
+        if (!active || gridW < 2 || gridH < 2 || heights.empty())
+        {
+            outY = 0.0f; outNorm = {0, 1, 0}; return;
+        }
+        float gx = std::fmin(std::fmax(x / worldX, 0.0f), 1.0f) * (float)(gridW - 1);
+        float gz = std::fmin(std::fmax(z / worldZ, 0.0f), 1.0f) * (float)(gridH - 1);
+        int ix = std::min((int)gx, gridW - 2);
+        int iz = std::min((int)gz, gridH - 2);
+        float fx = gx - (float)ix;
+        float fz = gz - (float)iz;
+
+        float h00 = heights[(size_t)iz * (size_t)gridW + (size_t)ix];
+        float h10 = heights[(size_t)iz * (size_t)gridW + (size_t)(ix + 1)];
+        float h01 = heights[(size_t)(iz + 1) * (size_t)gridW + (size_t)ix];
+        float h11 = heights[(size_t)(iz + 1) * (size_t)gridW + (size_t)(ix + 1)];
+
+        float h0 = h00 + (h10 - h00) * fx;
+        float h1 = h01 + (h11 - h01) * fx;
+        outY = h0 + (h1 - h0) * fz;
+
+        float dx = worldX / (float)(gridW - 1);
+        float dz = worldZ / (float)(gridH - 1);
+        float dhdx = ((h10 - h00) * (1.0f - fz) + (h11 - h01) * fz) / std::fmax(dx, 1e-4f);
+        float dhdz = ((h01 - h00) * (1.0f - fx) + (h11 - h10) * fx) / std::fmax(dz, 1e-4f);
+        outNorm = norm(V3{-dhdx, 1.0f, -dhdz});
+    }
+};
+
+struct SimNode
+{
+    float x = 0, y = 0, z = 0;
+    float mass = 0;
+    bool tyre = false;
+    bool loaded = false;
+    bool override_mass = false;
+    float friction = 1.0f;
+    float override_weight = 0;
+    float minimass = 50.0f;
+    std::string name;
+};
+
+struct SimBeam
+{
+    int n1 = 0, n2 = 0;
+    float k = 0, d = 0, L = 0, strength = 1e9f;
+    bool deformable = false;
+    float deform = 1e30f;
+    float plastic = 0.0f;
+    bool is_virtual = false;
+    bool hydro = false;
+    bool hydro_dir = false;
+    bool hydro_speed_coupled = false;
+    float hydro_speed = 0;
+};
+
+struct SimTri
+{
+    int n0 = 0, n1 = 0, n2 = 0;
+    float u0 = 0, v0 = 0, u1 = 0, v1 = 0, u2 = 0, v2 = 0;
+    bool backmesh = false;
+};
+
+struct SimWheel
+{
+    int axis1 = 0, axis2 = 0;
+    int base = 0, rays = 0;
+    float radius = 0, mass = 0;
+    int propulsion = 0;
+    bool braked = false;
+    int braking = 0;
+    int arm = -1;
+    float rim_radius = 0;
+    bool side_left = true;
+    std::string mesh_name;
+    std::string material_name;
+};
+
+struct ManagedMat
+{
+    std::string name;
+    std::string diffuse;
+    std::string damaged;
+    std::string spec;
+    bool double_sided = false;
+    bool transparent = false;
+};
+
+struct SimAnim
+{
+    enum Src {
+        NONE = 0, STEERING_WHEEL, ACCEL, BRAKES, CLUTCH, PARKING,
+        SPEEDO, TACHO, SHIFT_LR, SHIFT_BF, SEQ_SHIFT,
+        GEAR_NEUTRAL, GEAR_REVERSE, ROLL, PITCH
+    };
+    enum Mode {
+        ROT_X = 1, ROT_Y = 2, ROT_Z = 4,
+        OFF_X = 8, OFF_Y = 16, OFF_Z = 32
+    };
+    Src src = NONE;
+    int mode = 0;
+    float ratio = 1.0f;
+    float lower = -1e9f, upper = 1e9f;
+};
+
+struct SimProp
+{
+    int ref = -1, nx = -1, ny = -1;
+    float ox = 0, oy = 0, oz = 0;
+    float rx = 0, ry = 0, rz = 0;
+    std::string mesh_name;
+    bool has_dashboard = false;
+    std::string wheel_mesh;
+    float wox = 0, woy = 0, woz = 0;
+    bool wheel_off_set = false;
+    float wheel_rot_deg = 160.0f;
+    std::vector<SimAnim> anims;
+};
+
+struct SimFlexbody
+{
+    int ref = -1, nx = -1, ny = -1;
+    float ox = 0, oy = 0, oz = 0;
+    float rx = 0, ry = 0, rz = 0;
+    std::string mesh_name;
+    std::vector<int> forset;
+    std::vector<SimAnim> anims;
+};
+
+struct SimCinecam
+{
+    float x = 0, y = 0, z = 0;
+    int nodes[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
+};
+
+struct RigModel
+{
+    std::string name;
+    std::vector<SimNode> nodes;
+    std::vector<SimBeam> beams;
+    std::vector<SimTri> submesh_tris;
+    std::string submesh_material;
+    std::vector<ManagedMat> managed_materials;
+    std::vector<SimFlexbody> flexbodies;
+    std::vector<SimProp> props;
+    std::vector<SimCinecam> cinecams;
+    float dry_mass = 0;
+    float cargo_mass = 0;
+    bool minimass_skip_loaded = false;
+    int wheels = 0;
+    std::vector<SimWheel> wheel_list;
+    int skipped_beams = 0;
+    int cam_center = -1, cam_back = -1, cam_left = -1;
+    bool has_cinecam = false;
+    float cinecam_x = 0, cinecam_y = 0, cinecam_z = 0;
+    EngineDef engine;
+    std::vector<DiffDef> wheel_diffs;
+    bool has_axles = false;
+    float brake_force = 30000.0f;
+    float handbrake_force = 60000.0f;
+    bool tc_on = false; float tc_ratio = 1.0f, tc_pulse_time = 1.0f / 2000.0f;
+    bool alb_on = false; float alb_ratio = 1.0f, alb_minspeed = 0.5f, alb_pulse_time = 1.0f / 2000.0f;
+};
 
 static inline float fast_invSqrt(float v)
 {
@@ -107,62 +319,72 @@ static inline float approx_sqrt(float y)
     float r; std::memcpy(&r, &i, 4); return r;
 }
 
-// ---------------------------------------------------------------- симуляция
 struct Stats
 {
     float min_y = 0, max_y = 0, min_chassis_y = 0, max_speed = 0, com_y = 0;
     float com_x = 0, com_z = 0, vel_x = 0, vel_z = 0;
+    float min_x = 0, max_x = 0, min_z = 0, max_z = 0;
     bool finite = true;
 };
 
 struct Controls
 {
-    float throttle = 0;   // 0..1
-    float brake = 0;      // 0..1
-    float steer = 0;      // команда руля -1..1
-    bool reverse = false; // передача назад
-    bool handbrake = false; // ручной тормоз (колёса не только с ножным тормозом)
+    float throttle = 0;
+    float brake = 0;
+    float steer = 0;
+    bool reverse = false;
+    bool neutral = false;
+    bool handbrake = false;
 };
 
-// Простой «двигатель»: НЕ из файла мода, а общий для любой машины.
 struct EngineParams
 {
-    float max_wheel_torque = 600.0f;     // Н·м на ведущее колесо
-    float wheel_power = 45000.0f;        // Вт на ведущее колесо (ограничивает момент на скорости)
-    float brake_torque = 6000.0f;        // Н·м на колесо (в RoR по умолчанию ar_brake_force = 30000)
-    float tyre_mu = 1.0f;                // (старое, не используется)
-    float body_mu = 0.5f;                // (старое, не используется)
+    float max_wheel_torque = 600.0f;
+    float wheel_power = 45000.0f;
+    float brake_torque = 6000.0f;
+    float tyre_mu = 1.0f;
+    float body_mu = 0.5f;
 };
 
-// Модель земли «concrete» из resources/config/ground_models.cfg (Rigs of Rods)
 struct GroundModel
 {
-    float va = 3.0f;      // скорость прилипания, м/с
-    float ms = 1.2f;      // коэффициент трения покоя
-    float mc = 0.75f;     // коэффициент трения скольжения
-    float t2 = 0.01f;     // гидродинамическое трение, с/м
-    float vs = 6.0f;      // скорость Стрибека, м/с
+    float va = 3.0f;
+    float ms = 1.2f;
+    float mc = 0.75f;
+    float t2 = 0.01f;
+    float vs = 6.0f;
     float alpha = 2.0f;
     float strength = 1.0f;
 };
 
-// Статичное препятствие на карте: коробка (стена, ящик, блок) или вертикальный цилиндр (столб).
 struct Obstacle
 {
-    enum Kind { BOX, CYL } kind = BOX;
-    float cx = 0, cz = 0;        // центр на земле
-    float ux = 1, uz = 0;        // единичное направление оси u коробки; ось v = (-uz, ux)
-    float hu = 1, hv = 1;        // половины размеров вдоль u и v
-    float radius = 0.5f;         // для цилиндра
-    float height = 1.0f;         // от земли вверх
-    float r = 0.7f, g = 0.7f, b = 0.7f;   // цвет для отрисовки
+    enum Kind { BOX, CYL, RAMP } kind = BOX;
+    float cx = 0, cz = 0;
+    float ux = 1, uz = 0;
+    float hu = 1, hv = 1;
+    float radius = 0.5f;
+    float height = 1.0f;
+    float r = 0.7f, g = 0.7f, b = 0.7f;
+    bool dynamic = false;
+    float cy = 0.0f;
+    float vx = 0.0f, vy = 0.0f, vz = 0.0f;
+    float mass = 120.0f;
+    float fx = 0.0f, fy = 0.0f, fz = 0.0f;
+};
+
+struct GrabPin
+{
+    int node = -1;
+    V3 target{0, 0, 0};
+    float power = 1.0f;
 };
 
 class RigSim
 {
 public:
     enum DragMode { DRAG_AREA, DRAG_ROR };
-    struct N { V3 pos, vel, force; float mass; bool tyre; float friction; };
+    struct N { V3 pos, vel, force; float mass; bool tyre; float friction; std::string name; };
     struct B { int n1, n2; float k, d, L, ref; bool hydro, dir, speed; float hspeed;
               bool deformable = false, broken = false; float maxpos = 1e30f, maxneg = -1e30f, minmax = 1e30f, strength = 1e30f, plastic = 0; };
     struct W { int a1, a2, base, rays; float radius, mass; int prop; bool braked; float speed;
@@ -172,16 +394,37 @@ public:
     EngineParams engine;
     GroundModel ground;
     Controls controls;
-    // Параметры мира (задаются до init)
-    DragMode drag_mode = DRAG_AREA;   // сопротивление воздуха: по площади или «как в RoR» (0.05 на каждый узел)
-    bool course = true;               // расставить стартовые препятствия перед машиной
+    DragMode drag_mode = DRAG_AREA;
+    bool course = true;
+    const TerrainField* terrain = nullptr;
     std::vector<Obstacle> obstacles;
 
-    void init(const RigModel& m)
+    GrabPin active_grab;
+    std::vector<GrabPin> pinned_grabs;
+
+    float minX = 0, maxX = 0, minY = 0, maxY = 0, minZ = 0, maxZ = 0;
+
+    void init(const RigModel& m, const TerrainField* terr = nullptr, float spawnX = 0.0f, float spawnZ = 0.0f)
     {
-        nodes_.clear(); beams_.clear(); wheels_.clear();
+        terrain = terr;
+        nodes_.clear(); beams_.clear(); wheels_.clear(); submesh_tris_.clear();
+        cine_tracks_.clear();
+        active_grab = GrabPin(); pinned_grabs.clear(); last_grab_force_ = 0.0f;
+        total_mass_ = 0.0f;
+
+        float shiftY = 0.0f;
+        if (terrain && terrain->active)
+        {
+            float gy = terrain->sampleTop(spawnX, spawnZ, 40.0f);
+            shiftY = gy + 0.08f;
+        }
+
         for (const SimNode& s : m.nodes)
-            nodes_.push_back(N{{s.x, s.y, s.z}, {0, 0, 0}, {0, 0, 0}, s.mass, s.tyre, s.friction});
+        {
+            nodes_.push_back(N{{s.x + spawnX, s.y + shiftY, s.z + spawnZ}, {0, 0, 0}, {0, 0, 0}, s.mass, s.tyre, s.friction, s.name});
+            total_mass_ += s.mass;
+        }
+        if (total_mass_ < 100.0f) total_mass_ = 1000.0f;
         for (const SimBeam& b : m.beams)
             if (!b.is_virtual)
             {
@@ -195,15 +438,14 @@ public:
                 }
                 beams_.push_back(nb);
             }
+        submesh_tris_ = m.submesh_tris;
         bool any_driven = false;
         for (const SimWheel& w : m.wheel_list) if (w.propulsion != 0) any_driven = true;
         for (const SimWheel& w : m.wheel_list)
         {
-            // у мода приводных колёс нет: тогда ведущими считаем все
             W nw{w.axis1, w.axis2, w.base, w.rays, w.radius, w.mass,
                  any_driven ? w.propulsion : 1, w.braked, 0.0f};
             nw.braking = w.braking; nw.arm = w.arm;
-            // near attach node: ближайший к узлу arm узел оси (как в RoR)
             if (w.arm >= 0)
             {
                 V3 d1 = nodes_[w.axis1].pos - nodes_[w.arm].pos, d2 = nodes_[w.axis2].pos - nodes_[w.arm].pos;
@@ -211,7 +453,7 @@ public:
             }
             wheels_.push_back(nw);
         }
-        // --- трансмиссия ---
+
         has_eng_ = m.engine.present;
         has_axles_ = m.has_axles;
         brake_force_ = m.brake_force; handbrake_force_ = m.handbrake_force;
@@ -219,7 +461,7 @@ public:
         alb_on_ = m.alb_on; alb_ratio_ = m.alb_ratio; alb_minspeed_ = m.alb_minspeed; alb_pulse_time_ = m.alb_pulse_time;
         tc_timer_ = alb_timer_ = 0.0f; tc_pulse_ = alb_pulse_ = false;
         proped_.clear(); wdiffs_.clear(); adiffs_.clear();
-        step_counter_ = 0; acc_ = 0; brake_in_ = 0; last_reverse_ = false;
+        step_counter_ = 0; acc_ = 0; brake_in_ = 0; last_mode_ = 1; broken_ = 0;
         if (has_eng_)
         {
             eng_ = DriveEngine(); eng_.init(m.engine);
@@ -234,35 +476,173 @@ public:
         steer_state_ = 0.0f;
         wheel_speed_ = 0.0f;
         cam_center_ = m.cam_center; cam_back_ = m.cam_back; cam_left_ = m.cam_left;
+
+        fback_front_ = -1; fback_back_ = -1;
+        if (!nodes_.empty())
+        {
+            float minx = 1e9f, maxx = -1e9f;
+            for (size_t i = 0; i < nodes_.size(); i++)
+            {
+                if (nodes_[i].tyre) continue;
+                if (nodes_[i].pos.x < minx) { minx = nodes_[i].pos.x; fback_front_ = (int)i; }
+                if (nodes_[i].pos.x > maxx) { maxx = nodes_[i].pos.x; fback_back_ = (int)i; }
+            }
+            if (fback_front_ < 0 || fback_back_ < 0 || fback_front_ == fback_back_)
+                fback_front_ = fback_back_ = -1;
+        }
+
+        left_sign_ = 1.0f;
+        if (cam_center_ >= 0 && cam_back_ >= 0 && cam_left_ >= 0)
+        {
+            V3 f = norm(nodes_[cam_center_].pos - nodes_[cam_back_].pos);
+            V3 l = nodes_[cam_left_].pos - nodes_[cam_center_].pos;
+            V3 u = cross(f, l);
+            if (u.y < 0.0f) left_sign_ = -1.0f;
+        }
+
+        has_cinecam_ = m.has_cinecam || !m.cinecams.empty();
+        cine_lf_ = cine_lu_ = cine_lr_ = 0.0f;
+        if (!nodes_.empty())
+        {
+            float ox, oy, oz, fx, fy, fz, ux, uy, uz, rx, ry, rz;
+            chassisFrame(ox, oy, oz, fx, fy, fz, ux, uy, uz, rx, ry, rz);
+            V3 F{fx, fy, fz}, U{ux, uy, uz}, R{rx, ry, rz};
+            for (const SimCinecam& sc : m.cinecams)
+            {
+                CineTrack ct;
+                V3 ctr{0, 0, 0}; int cnt = 0;
+                for (int k = 0; k < 8; k++)
+                {
+                    ct.nodes[k] = sc.nodes[k];
+                    if (sc.nodes[k] >= 0 && sc.nodes[k] < (int)nodes_.size())
+                    {
+                        ctr += nodes_[sc.nodes[k]].pos;
+                        cnt++;
+                    }
+                }
+                if (cnt > 0) ctr = ctr * (1.0f / (float)cnt);
+                else ctr = {ox, oy, oz};
+                V3 d = V3{sc.x + spawnX, sc.y + shiftY, sc.z + spawnZ} - ctr;
+                ct.lf = dot(d, F); ct.lu = dot(d, U); ct.lr = dot(d, R);
+                V3 dc = V3{sc.x + spawnX, sc.y + shiftY, sc.z + spawnZ} - V3{ox, oy, oz};
+                float carLr = dot(dc, R), carLf = dot(dc, F);
+                ct.prio = (std::fabs(carLf) < 1.8f) ? ((std::fabs(carLr) > 0.12f && std::fabs(carLr) < 0.78f) ? 2 : (std::fabs(carLr) <= 0.12f ? 1 : 0)) : 0;
+                cine_tracks_.push_back(ct);
+            }
+            std::stable_sort(cine_tracks_.begin(), cine_tracks_.end(),
+                             [](const CineTrack& a, const CineTrack& b) { return a.prio > b.prio; });
+            if (m.has_cinecam)
+            {
+                V3 d{m.cinecam_x + spawnX - ox, m.cinecam_y + shiftY - oy, m.cinecam_z + spawnZ - oz};
+                cine_lf_ = dot(d, F); cine_lu_ = dot(d, U); cine_lr_ = dot(d, R);
+            }
+        }
+
         computeDrag();
-        if (course) buildCourse();
+        obstacles.clear();
+        if (course && (!terrain || !terrain->active)) buildCourse();
         obst_max_h_ = 0.0f;
-        for (const Obstacle& o : obstacles) obst_max_h_ = std::fmax(obst_max_h_, o.height);
+        for (const Obstacle& o : obstacles) obst_max_h_ = std::fmax(obst_max_h_, o.cy + o.height);
+        updateBounds();
+    }
+
+    void updateBounds()
+    {
+        minX = minY = minZ = 1e9f; maxX = maxY = maxZ = -1e9f;
+        for (const N& n : nodes_)
+        {
+            minX = std::fmin(minX, n.pos.x); maxX = std::fmax(maxX, n.pos.x);
+            minY = std::fmin(minY, n.pos.y); maxY = std::fmax(maxY, n.pos.y);
+            minZ = std::fmin(minZ, n.pos.z); maxZ = std::fmax(maxZ, n.pos.z);
+        }
     }
 
     void step()
     {
         const float dt = kPhysicsDt;
 
-        // состояние руля (сглаживание как в RoR: ar_hydro_dir_state)
         {
             float diff = controls.steer - steer_state_;
             float rate = std::exp(-std::fmin(std::fabs(diff), 1.0f)) * diff;
             steer_state_ += 10.0f * dt * rate;
         }
 
+        const bool useTerr = (terrain && terrain->active);
+        const bool useWater = (useTerr && terrain->hasWater);
+        const float waterY = useWater ? terrain->waterY : -1e9f;
+
+        float bx0 = 1e9f, by0 = 1e9f, bz0 = 1e9f, bx1 = -1e9f, by1 = -1e9f, bz1 = -1e9f;
         for (N& n : nodes_)
         {
-            if (n.pos.y <= 0.0f) contact(n, V3{0.0f, 1.0f, 0.0f}, -n.pos.y, dt);
+            if (useTerr)
+            {
+                float gy = 0.0f; V3 gn{0, 1, 0};
+                terrain->sample(n.pos.x, n.pos.z, gy, gn);
+                if (n.pos.y <= gy) contact(n, gn, gy - n.pos.y, dt);
+                if (terrain->colW > 0) staticMeshContact(n, dt);
+            }
+            else
+            {
+                if (n.pos.y <= 0.0f) contact(n, V3{0.0f, 1.0f, 0.0f}, -n.pos.y, dt);
+            }
             if (n.pos.y < obst_max_h_) obstacleForce(n, dt);
+
             n.vel += n.force * (1.0f / n.mass) * dt;
             n.pos += n.vel * dt;
+            bx0 = std::fmin(bx0, n.pos.x); by0 = std::fmin(by0, n.pos.y); bz0 = std::fmin(bz0, n.pos.z);
+            bx1 = std::fmax(bx1, n.pos.x); by1 = std::fmax(by1, n.pos.y); bz1 = std::fmax(bz1, n.pos.z);
+
             n.force = V3{0.0f, n.mass * GRAVITY, 0.0f};
             float speed = approx_sqrt(dot(n.vel, n.vel));
             n.force += n.vel * (-drag_k_ * speed);
-        }
 
-        // гидравлика: руль меняет длину балок
+            if (useWater && n.pos.y < waterY)
+            {
+                float sub = std::fmin(waterY - n.pos.y, 1.5f);
+                n.force.y += n.mass * 13.5f * sub;
+                n.force -= n.vel * (n.mass * 2.2f + 1.8f * speed);
+            }
+        }
+        minX = bx0; minY = by0; minZ = bz0; maxX = bx1; maxY = by1; maxZ = bz1;
+
+        last_grab_force_ = applyGrab(active_grab);
+        for (const GrabPin& g : pinned_grabs) applyGrab(g);
+
+        float new_max_h = 0.0f;
+        for (Obstacle& o : obstacles)
+        {
+            if (o.dynamic)
+            {
+                o.fy += o.mass * GRAVITY;
+                if (o.cy <= 0.0f)
+                {
+                    float fn = std::fmax(0.0f, -o.fy);
+                    o.fy += fn;
+                    if (o.vy < 0.0f) o.vy = 0.0f;
+                    o.cy = 0.0f;
+                    float sp = std::sqrt(o.vx * o.vx + o.vz * o.vz);
+                    if (sp > 1e-4f)
+                    {
+                        float fric = std::fmin(sp * o.mass / dt, fn * 0.70f);
+                        o.vx -= (o.vx / sp) * (fric / o.mass) * dt;
+                        o.vz -= (o.vz / sp) * (fric / o.mass) * dt;
+                    }
+                    else { o.vx = 0.0f; o.vz = 0.0f; }
+                }
+                o.vx += (o.fx / o.mass) * dt;
+                o.vy += (o.fy / o.mass) * dt;
+                o.vz += (o.fz / o.mass) * dt;
+                o.vx *= 0.9998f; o.vy *= 0.9998f; o.vz *= 0.9998f;
+                o.cx += o.vx * dt;
+                o.cy += o.vy * dt;
+                o.cz += o.vz * dt;
+                if (o.cy < 0.0f) { o.cy = 0.0f; if (o.vy < 0.0f) o.vy = 0.0f; }
+                o.fx = o.fy = o.fz = 0.0f;
+            }
+            new_max_h = std::fmax(new_max_h, o.cy + o.height);
+        }
+        obst_max_h_ = new_max_h;
+
         for (B& b : beams_)
         {
             if (!b.hydro) continue;
@@ -291,7 +671,6 @@ public:
             float v = dot(a.vel - c.vel, dis) * inv;
             float diff = dislen - b.L;
             float slen = -b.k * diff - b.d * v;
-            // деформация и поломка (порт Actor::CalcBeams)
             if (b.deformable)
             {
                 float len = std::fabs(slen);
@@ -299,7 +678,7 @@ public:
                 {
                     if (b.k != 0.0f)
                     {
-                        if (slen > b.maxpos && diff < 0.0f)          // сжатие
+                        if (slen > b.maxpos && diff < 0.0f)
                         {
                             float yield_length = b.maxpos / b.k;
                             float deform = diff + yield_length * (1.0f - b.plastic);
@@ -313,7 +692,7 @@ public:
                                 b.minmax = std::fmin(std::fmin(b.maxpos, -b.maxneg), b.strength);
                             }
                         }
-                        else if (slen < b.maxneg && diff > 0.0f)     // растяжение
+                        else if (slen < b.maxneg && diff > 0.0f)
                         {
                             float yield_length = b.maxneg / b.k;
                             float deform = diff + yield_length * (1.0f - b.plastic);
@@ -344,6 +723,7 @@ public:
     Stats stats() const
     {
         Stats s; s.min_y = 1e9f; s.max_y = -1e9f; s.min_chassis_y = 1e9f;
+        s.min_x = minX; s.max_x = maxX; s.min_z = minZ; s.max_z = maxZ;
         double msum = 0, mx = 0, my = 0, mz = 0, vx = 0, vz = 0;
         for (const N& n : nodes_)
         {
@@ -358,20 +738,90 @@ public:
         return s;
     }
 
-    // Направление «вперёд» в плоскости земли (единичный вектор x, z).
     void forward(float& fx, float& fz) const
     {
-        fx = -1.0f; fz = 0.0f;   // по умолчанию RoR-машины смотрят в -x
-        if (cam_center_ >= 0 && cam_back_ >= 0)
+        fx = -1.0f; fz = 0.0f;
+        int n_f = cam_center_, n_b = cam_back_;
+        if (n_f < 0 || n_b < 0) { n_f = fback_front_; n_b = fback_back_; }
+        if (n_f >= 0 && n_b >= 0)
         {
-            V3 d = nodes_[cam_center_].pos - nodes_[cam_back_].pos;
+            V3 d = nodes_[n_f].pos - nodes_[n_b].pos;
             float l = std::sqrt(d.x * d.x + d.z * d.z);
             if (l > 1e-4f) { fx = d.x / l; fz = d.z / l; }
         }
     }
 
+    void chassisFrame(float& ox, float& oy, float& oz,
+                      float& fx, float& fy, float& fz,
+                      float& ux, float& uy, float& uz,
+                      float& rx, float& ry, float& rz) const
+    {
+        Stats st = stats();
+        ox = st.com_x; oy = st.com_y; oz = st.com_z;
+        V3 fwd{-1.0f, 0.0f, 0.0f};
+        int n_f = cam_center_, n_b = cam_back_;
+        if (n_f < 0 || n_b < 0) { n_f = fback_front_; n_b = fback_back_; }
+        if (n_f >= 0 && n_b >= 0)
+        {
+            V3 d = norm(nodes_[n_f].pos - nodes_[n_b].pos);
+            if (dot(d, d) > 0.5f) fwd = d;
+        }
+        V3 up{0.0f, 1.0f, 0.0f};
+        if (cam_center_ >= 0 && cam_back_ >= 0 && cam_left_ >= 0)
+        {
+            V3 l = nodes_[cam_left_].pos - nodes_[cam_center_].pos;
+            V3 u = norm(cross(fwd, l) * left_sign_);
+            if (dot(u, u) > 0.5f) up = u;
+        }
+        V3 right = norm(cross(fwd, up));
+        if (dot(right, right) < 0.5f) right = {0.0f, 0.0f, -1.0f};
+        up = norm(cross(right, fwd));
+        fx = fwd.x; fy = fwd.y; fz = fwd.z;
+        ux = up.x; uy = up.y; uz = up.z;
+        rx = right.x; ry = right.y; rz = right.z;
+    }
+
+    size_t cinecamCount() const { return cine_tracks_.size(); }
+    bool hasCinecam() const { return has_cinecam_; }
+    void cinecamPosAt(size_t idx, float& cx, float& cy, float& cz) const
+    {
+        float ox, oy, oz, fx, fy, fz, ux, uy, uz, rx, ry, rz;
+        chassisFrame(ox, oy, oz, fx, fy, fz, ux, uy, uz, rx, ry, rz);
+        if (idx < cine_tracks_.size())
+        {
+            const auto& ct = cine_tracks_[idx];
+            V3 ctr{0, 0, 0}; int cnt = 0;
+            for (int k = 0; k < 8; k++)
+            {
+                if (ct.nodes[k] >= 0 && ct.nodes[k] < (int)nodes_.size())
+                {
+                    ctr += nodes_[ct.nodes[k]].pos;
+                    cnt++;
+                }
+            }
+            if (cnt > 0) ctr = ctr * (1.0f / (float)cnt);
+            else ctr = {ox, oy, oz};
+            cx = ctr.x + fx * ct.lf + ux * ct.lu + rx * ct.lr;
+            cy = ctr.y + fy * ct.lf + uy * ct.lu + ry * ct.lr;
+            cz = ctr.z + fz * ct.lf + uz * ct.lu + rz * ct.lr;
+            return;
+        }
+        cx = ox + fx * cine_lf_ + ux * cine_lu_ + rx * cine_lr_;
+        cy = oy + fy * cine_lf_ + uy * cine_lu_ + ry * cine_lr_;
+        cz = oz + fz * cine_lf_ + uz * cine_lu_ + rz * cine_lr_;
+    }
+    void cinecamPos(float& cx, float& cy, float& cz) const { cinecamPosAt(0, cx, cy, cz); }
+
+    float throttleInput() const { return acc_; }
+    float brakeInput() const { return brake_in_; }
+    float speedMs() const { return wheel_speed_; }
+    float clutchInput() const { return 1.0f - clutch(); }
+    float activeGrabForce() const { return last_grab_force_; }
+    float totalMass() const { return total_mass_; }
     float steerState() const { return steer_state_; }
     size_t wheelCount() const { return wheels_.size(); }
+    const std::vector<W>& wheels() const { return wheels_; }
+    const std::vector<SimTri>& submeshTris() const { return submesh_tris_; }
     float wheelSpeedOf(size_t i) const { return wheels_[i].speed; }
     float wheelLastTorque(size_t i) const { return wheels_[i].last_torque; }
     int wheelProp(size_t i) const { return wheels_[i].prop; }
@@ -382,14 +832,33 @@ public:
     float engineMaxRpm() const { return has_eng_ ? eng_.maxRpm() : 0.0f; }
     int gear() const { return has_eng_ ? eng_.gear() : 0; }
     float clutch() const { return has_eng_ ? eng_.clutch() : 0.0f; }
-    float wheelSpeed() const { return wheel_speed_; }   // м/с, по ободам
+    float wheelSpeed() const { return wheel_speed_; }
     size_t nodeCount() const { return nodes_.size(); }
     size_t beamCount() const { return beams_.size(); }
     const std::vector<N>& nodes() const { return nodes_; }
+    std::vector<N>& nodesMut() { return nodes_; }
     const std::vector<B>& beams() const { return beams_; }
 
 private:
-    // Порт блока колёс из ActorForcesEuler.cpp: тормоз и момент на узлы колеса.
+    struct CineTrack { int nodes[8]; float lf = 0, lu = 0, lr = 0; int prio = 0; };
+    std::vector<CineTrack> cine_tracks_;
+
+    float applyGrab(const GrabPin& g)
+    {
+        if (g.node < 0 || g.node >= (int)nodes_.size()) return 0.0f;
+        N& n = nodes_[g.node];
+        float k_want = std::fmax(18000.0f, total_mass_ * 18.0f) * g.power;
+        float k = std::fmin(k_want, 12000.0f * n.mass);
+        float c = 1.8f * std::sqrt(k * n.mass);
+        V3 diff = g.target - n.pos;
+        V3 f = diff * k - n.vel * c;
+        float maxF = std::fmax(2000.0f, total_mass_ * 28.0f * g.power);
+        float fl = std::sqrt(dot(f, f));
+        if (fl > maxF && fl > 1e-6f) { f = f * (maxF / fl); fl = maxF; }
+        n.force += f;
+        return fl;
+    }
+
     void applyWheels(float dt)
     {
         float speed_sum = 0.0f; int speed_cnt = 0;
@@ -400,22 +869,20 @@ private:
             if (al < 1e-6f) continue;
             axis = axis * (1.0f / al);
             const int num = w.rays * 2;
-
-            // скорость обода по предыдущему шагу
             float wheel_speed = w.speed;
 
             float torque = 0.0f;
-            if (controls.throttle > 0.0f && w.prop != 0)
+            if (!controls.neutral && controls.throttle > 0.0f && w.prop != 0)
             {
                 float omega = std::fabs(wheel_speed) / w.radius;
                 float t = engine.max_wheel_torque;
                 if (omega > 1.0f) t = std::fmin(t, engine.wheel_power / omega);
                 torque = t * controls.throttle * (controls.reverse ? -1.0f : 1.0f);
             }
-            if (controls.brake > 0.0f && w.braked)
+            if ((controls.brake > 0.0f || controls.handbrake) && w.braked)
             {
                 float force = -wheel_speed * w.radius * w.mass / dt;
-                float maxb = engine.brake_torque * controls.brake;
+                float maxb = engine.brake_torque * (controls.handbrake ? 1.5f : controls.brake);
                 if (wheel_speed > 0.0f) torque += std::fmax(force, -maxb) < 0 ? std::fmax(force, -maxb) : 0.0f;
                 else torque += std::fmin(force, maxb) > 0 ? std::fmin(force, maxb) : 0.0f;
             }
@@ -430,7 +897,6 @@ private:
                 float rl = std::sqrt(dot(radius, radius));
                 if (rl < 1e-6f) continue;
                 float inv = 1.0f / rl;
-                // dir = axis x radius / |radius|
                 V3 dir{axis.y * radius.z - axis.z * radius.y, axis.z * radius.x - axis.x * radius.z, axis.x * radius.y - axis.y * radius.x};
                 dir = dir * inv;
                 outer.force += dir * (axis_precalc * inv);
@@ -442,25 +908,21 @@ private:
         wheel_speed_ = speed_cnt ? speed_sum / (float)speed_cnt : 0.0f;
     }
 
-
-
-    // Порт RoR::primitiveCollision (Collisions.cpp): нормальная реакция + трение Стрибека / покоя.
-    // normal — единичная нормаль поверхности, penetration — глубина проникновения (>= 0).
-    // Используется и для земли (normal = вверх), и для препятствий.
-    void contact(N& n, V3 normal, float penetration, float dt)
+    void contact(N& n, V3 normal, float penetration, float dt, Obstacle* dyn = nullptr, V3 surf_vel = V3{0, 0, 0})
     {
         const GroundModel& gm = ground;
-        const float Vnormal = dot(n.vel, normal);
+        const V3 rvel = n.vel - surf_vel;
+        const float Vnormal = dot(rvel, normal);
         const float Fnormal = dot(n.force, normal);
         float Freaction = -Fnormal;
         if (Vnormal < 0.0f)
             Freaction -= (0.8f * Vnormal + 0.2f * (-penetration) / dt) * n.mass / dt;
         if (Freaction <= 0.0f) return;
         V3 slipf = n.force - normal * Fnormal;
-        V3 slip = n.vel - normal * Vnormal;
+        V3 slip = rvel - normal * Vnormal;
         float slipv = std::sqrt(dot(slip, slip));
         if (slipv > 1e-9f) slip = slip * (1.0f / slipv); else slip = V3{0, 0, 0};
-        const float G = Freaction * gm.strength * n.friction;   // «общая» реакция с учётом friction_coef узла
+        const float G = Freaction * gm.strength * n.friction;
         const float msG = gm.ms * G;
         V3 f = normal * Freaction;
         if (slipv < gm.va && G > 0.0f && dot(slipf, slipf) <= msG * msG)
@@ -475,23 +937,79 @@ private:
             f += slip * ff;
         }
         n.force += f;
+        if (dyn)
+        {
+            dyn->fx -= f.x;
+            dyn->fy -= f.y;
+            dyn->fz -= f.z;
+        }
     }
 
-    // Столкновение узла со статичными препятствиями: ближайшая грань = нормаль контакта.
+    void staticMeshContact(N& n, float dt)
+    {
+        const TerrainField& tf = *terrain;
+        int cx = (int)std::floor((n.pos.x - tf.colMinX) / tf.colCell);
+        int cz = (int)std::floor((n.pos.z - tf.colMinZ) / tf.colCell);
+        if (cx < 0 || cx >= tf.colW || cz < 0 || cz >= tf.colH) return;
+        int cell = cz * tf.colW + cx;
+        float bestPen = 0.0f;
+        V3 bestNorm{0, 1, 0};
+        bool hit = false;
+        for (int i = tf.colStart[cell]; i < tf.colStart[cell + 1]; i++)
+        {
+            const ColTri& t = tf.colTris[tf.colItems[i]];
+            if (n.pos.y < t.minY - 0.30f || n.pos.y > t.maxY + 0.08f) continue;
+            if (n.pos.x < t.minX - 0.30f || n.pos.x > t.maxX + 0.30f) continue;
+            if (n.pos.z < t.minZ - 0.30f || n.pos.z > t.maxZ + 0.30f) continue;
+            V3 q = closestPointTri(n.pos, t.a, t.b, t.c);
+            V3 diff = n.pos - q;
+            float d2 = dot(diff, diff);
+            if (d2 > 0.28f * 0.28f) continue;
+            float sd = dot(diff, t.n);
+            if (sd < 0.015f && sd > -0.28f)
+            {
+                float pen = 0.015f - sd;
+                if (!hit || pen < bestPen) { hit = true; bestPen = pen; bestNorm = t.n; }
+            }
+        }
+        if (hit) contact(n, bestNorm, bestPen, dt);
+    }
+
     void obstacleForce(N& n, float dt)
     {
-        for (const Obstacle& o : obstacles)
+        for (Obstacle& o : obstacles)
         {
-            if (n.pos.y >= o.height) continue;
+            if (n.pos.y >= o.cy + o.height || n.pos.y < o.cy) continue;
             const float dx = n.pos.x - o.cx, dz = n.pos.z - o.cz;
-            V3 nrm{0, 1, 0}; float pen;
+            V3 nrm{0, 1, 0}; float pen = 0;
             if (o.kind == Obstacle::BOX)
             {
                 const float u = dx * o.ux + dz * o.uz, v = -dx * o.uz + dz * o.ux;
-                const float pu = o.hu - std::fabs(u), pv = o.hv - std::fabs(v), pt = o.height - n.pos.y;
+                const float pu = o.hu - std::fabs(u), pv = o.hv - std::fabs(v), pt = (o.cy + o.height) - n.pos.y;
                 if (pu <= 0.0f || pv <= 0.0f) continue;
                 if (pt < pu && pt < pv) pen = pt;
                 else if (pu < pv) { float sg = u > 0 ? 1.0f : -1.0f; nrm = V3{o.ux * sg, 0, o.uz * sg}; pen = pu; }
+                else { float sg = v > 0 ? 1.0f : -1.0f; nrm = V3{-o.uz * sg, 0, o.ux * sg}; pen = pv; }
+                if (o.dynamic) contact(n, nrm, pen, dt, &o, V3{o.vx, o.vy, o.vz});
+                else contact(n, nrm, pen, dt);
+                continue;
+            }
+            else if (o.kind == Obstacle::RAMP)
+            {
+                const float u = dx * o.ux + dz * o.uz, v = -dx * o.uz + dz * o.ux;
+                if (std::fabs(u) >= o.hu || std::fabs(v) >= o.hv) continue;
+                const float ramp_y = ((u + o.hu) / (2.0f * o.hu)) * o.height;
+                if (n.pos.y >= ramp_y) continue;
+                const float len = std::sqrt(4.0f * o.hu * o.hu + o.height * o.height);
+                const float pen_top = (ramp_y - n.pos.y) * (2.0f * o.hu / len);
+                const float pu = o.hu - u;
+                const float pv = o.hv - std::fabs(v);
+                if (pen_top <= pu && pen_top <= pv)
+                {
+                    nrm = V3{-o.height / len * o.ux, (2.0f * o.hu) / len, -o.height / len * o.uz};
+                    pen = pen_top;
+                }
+                else if (pu <= pv) { nrm = V3{o.ux, 0, o.uz}; pen = pu; }
                 else { float sg = v > 0 ? 1.0f : -1.0f; nrm = V3{-o.uz * sg, 0, o.ux * sg}; pen = pv; }
             }
             else
@@ -510,11 +1028,6 @@ private:
         }
     }
 
-    // Сопротивление воздуха.
-    // DRAG_ROR: формула RoR как есть: на каждый узел F = -0.05 * |v| * v. Сумма растёт с числом узлов:
-    //   у Accord (393 узла) это ~20 Н/(м/с)², то есть потолок ~45 км/ч при двигателе 100 кВт.
-    // DRAG_AREA: тот же закон, но полное сопротивление берётся по лобовой площади кузова
-    //   (0.5 * 1.2 кг/м³ * Cd 0.4 * S, S = 0.8 * ширина * высота) и делится на число узлов.
     void computeDrag()
     {
         drag_k_ = DEFAULT_DRAG;
@@ -533,7 +1046,15 @@ private:
         drag_k_ = std::fmin(DEFAULT_DRAG, total / (float)nodes_.size());
     }
 
-    // Стартовая «полоса препятствий» впереди машины: ящики, столб и бетонная стена.
+    void addBoxObst(float cx, float cz, float fx, float fz, float rx, float rz, float ahead, float side, float hu, float hv, float h, float r, float g, float b, bool dyn, float m)
+    {
+        Obstacle o; o.kind = Obstacle::BOX;
+        o.cx = cx + fx * ahead + rx * side; o.cz = cz + fz * ahead + rz * side;
+        o.ux = fx; o.uz = fz; o.hu = hu; o.hv = hv; o.height = h; o.r = r; o.g = g; o.b = b;
+        o.dynamic = dyn; o.mass = m;
+        obstacles.push_back(o);
+    }
+
     void buildCourse()
     {
         float fx, fz; forward(fx, fz);
@@ -541,30 +1062,30 @@ private:
         for (const N& n : nodes_) { cx += n.mass * n.pos.x; cz += n.mass * n.pos.z; ms += n.mass; }
         if (ms > 0) { cx /= ms; cz /= ms; }
         const float rx = -fz, rz = fx;
-        auto place = [&](float ahead, float side) { return V3{cx + fx * ahead + rx * side, 0.0f, cz + fz * ahead + rz * side}; };
-        auto box = [&](float ahead, float side, float hu, float hv, float h, float r, float g, float b) {
-            Obstacle o; o.kind = Obstacle::BOX; V3 p = place(ahead, side);
-            o.cx = p.x; o.cz = p.z; o.ux = fx; o.uz = fz; o.hu = hu; o.hv = hv; o.height = h; o.r = r; o.g = g; o.b = b;
+        addBoxObst(cx, cz, fx, fz, rx, rz, 20.0f, -1.8f, 0.6f, 0.6f, 1.1f, 0.82f, 0.60f, 0.30f, true, 75.0f);
+        addBoxObst(cx, cz, fx, fz, rx, rz, 22.0f, -0.4f, 0.6f, 0.6f, 1.1f, 0.82f, 0.60f, 0.30f, true, 75.0f);
+        addBoxObst(cx, cz, fx, fz, rx, rz, 24.0f, -3.5f, 0.6f, 0.6f, 1.1f, 0.82f, 0.60f, 0.30f, true, 75.0f);
+        addBoxObst(cx, cz, fx, fz, rx, rz, 28.0f, -3.0f, 0.6f, 0.6f, 1.1f, 0.82f, 0.60f, 0.30f, true, 75.0f);
+        {
+            Obstacle o; o.kind = Obstacle::RAMP;
+            o.cx = cx + fx * 38.0f + rx * 4.5f; o.cz = cz + fz * 38.0f + rz * 4.5f;
+            o.ux = fx; o.uz = fz; o.hu = 4.0f; o.hv = 2.0f; o.height = 1.6f;
+            o.r = 0.92f; o.g = 0.56f; o.b = 0.14f;
             obstacles.push_back(o);
-        };
-        // три деревянных ящика слева по курсу, на разном расстоянии
-        box(22.0f, -4.5f, 0.6f, 0.6f, 1.2f, 0.78f, 0.58f, 0.32f);
-        box(28.0f, -3.0f, 0.6f, 0.6f, 1.2f, 0.78f, 0.58f, 0.32f);
-        box(34.0f, -4.5f, 0.6f, 0.6f, 1.2f, 0.78f, 0.58f, 0.32f);
-        // столб справа
-        { Obstacle o; o.kind = Obstacle::CYL; V3 p = place(30.0f, 4.0f); o.cx = p.x; o.cz = p.z;
-          o.radius = 0.35f; o.height = 5.0f; o.r = 0.85f; o.g = 0.8f; o.b = 0.2f; obstacles.push_back(o); }
-        // бетонный отбойник поперёк дороги, подальше
-        box(55.0f, 0.0f, 0.4f, 7.0f, 1.0f, 0.62f, 0.62f, 0.65f);
-        // невысокая стена-тупик с торцом к машине
-        box(80.0f, 0.0f, 0.6f, 9.0f, 2.4f, 0.75f, 0.35f, 0.3f);
+        }
+        {
+            Obstacle o; o.kind = Obstacle::CYL;
+            o.cx = cx + fx * 30.0f + rx * (-6.5f); o.cz = cz + fz * 30.0f + rz * (-6.5f);
+            o.radius = 0.35f; o.height = 5.0f; o.r = 0.85f; o.g = 0.8f; o.b = 0.2f;
+            obstacles.push_back(o);
+        }
+        addBoxObst(cx, cz, fx, fz, rx, rz, 58.0f, 0.0f, 0.4f, 7.0f, 1.0f, 0.62f, 0.62f, 0.65f, false, 120.0f);
+        addBoxObst(cx, cz, fx, fz, rx, rz, 85.0f, 0.0f, 0.6f, 9.0f, 2.4f, 0.75f, 0.35f, 0.3f, false, 120.0f);
     }
 
-    // ---------------------------------------------------------------- трансмиссия (порт RoR)
     struct DiffState { int a, b; float delta; std::vector<char> kinds; };
     static constexpr float kRadPerSecToRpm = 9.5492965f;
 
-    // Ввод: сглаживание педалей и выбор D/R (в RoR это делает InputEngine и Engine::UpdateInputEvents)
     void driveInputs(float dt)
     {
         auto ramp = [&](float& v, float target, float up, float down) {
@@ -573,22 +1094,22 @@ private:
         };
         ramp(acc_, controls.throttle, 4.0f, 8.0f);
         ramp(brake_in_, controls.brake, 6.0f, 10.0f);
-        if (controls.reverse != last_reverse_)
+        int mode = controls.neutral ? 0 : (controls.reverse ? -1 : 1);
+        if (mode != last_mode_)
         {
-            eng_.autoShiftSet(controls.reverse ? DriveEngine::REAR : DriveEngine::DRIVE);
-            last_reverse_ = controls.reverse;
+            eng_.autoShiftSet(mode == 0 ? DriveEngine::NEUTRAL : (mode < 0 ? DriveEngine::REAR : DriveEngine::DRIVE));
+            last_mode_ = mode;
         }
         eng_.setBrake(brake_in_);
         eng_.autoSetAcc(acc_);
     }
 
-    // Actor::CalcDifferentials
     void calcDifferentials(float dt)
     {
         if (!proped_.empty())
         {
             float torque = eng_.torque() / (float)proped_.size();
-            if (has_axles_) torque *= 2.0f;   // «для обратной совместимости», как в RoR
+            if (has_axles_) torque *= 2.0f;
             for (int i : proped_) wheels_[i].torque += torque;
         }
         for (DiffState& ad : adiffs_)
@@ -617,15 +1138,12 @@ private:
         }
     }
 
-    // Actor::CalcWheels: тормоза, момент на узлы колеса, реакция на кузов, обороты на двигатель
     void calcWheels(float dt)
     {
         float fx, fz; forward(fx, fz);
         V3 fdir{fx, 0.0f, fz};
         float relspeed = dot(nodes_[0].vel, fdir);
-        (void)relspeed;
         float wheel_speed_acc = 0.0f, wheel_spin = 0.0f;
-        // импульсы помощников (как tc_pulse_state / alb_pulse_state в RoR)
         tc_timer_ += dt; alb_timer_ += dt;
         if (alb_timer_ >= alb_pulse_time_) { alb_timer_ = 0.0f; alb_pulse_ = !alb_pulse_; }
         if (tc_timer_ >= tc_pulse_time_) { tc_timer_ = 0.0f; tc_pulse_ = !tc_pulse_; }
@@ -640,7 +1158,6 @@ private:
             axis = axis * (1.0f / al);
             const int num = w.rays * 2;
 
-            // контроль тяги
             float wheel_slip = std::fabs(w.speed - relspeed) / std::fmax(1.0f, curspeed);
             if (tc_on_ && std::fabs(w.torque) > 0.0f && std::fabs(w.speed) > curspeed && wheel_slip > 0.25f)
             {
@@ -656,9 +1173,7 @@ private:
                 if (w.speed < 20.0f && ((w.braking == 3 && steer_state_ > 0.0f) || (w.braking == 4 && steer_state_ < 0.0f)))
                     dbrake = brake_force_ * std::fabs(steer_state_);
                 float adbrake = abrake + dbrake;
-                // ручной тормоз: на колёсах, у которых тормоз не только ножной (в RoR: hbrake = m_handbrake_force)
                 const float hbrake = (controls.handbrake && w.braking != 1) ? handbrake_force_ : 0.0f;
-                // антиблокировка
                 if (alb_on_ && curspeed > alb_minspeed_ && curspeed > std::fabs(w.speed) && adbrake > 0.0f && wheel_slip > 0.25f)
                 {
                     if (alb_pulse_) w.alb_coef = std::pow(std::fabs(w.speed) / curspeed, alb_ratio_);
@@ -702,7 +1217,6 @@ private:
             expected += ((w.last_torque / w.radius) / w.mass) * dt;
             w.last_retorque = w.mass * (w.speed - expected) / dt;
 
-            // реакция момента на кузов (как «reaction torque» в RoR)
             if (w.arm >= 0 && w.near_node >= 0)
             {
                 V3 rradius = nodes_[w.arm].pos - nodes_[w.near_node].pos;
@@ -724,18 +1238,19 @@ private:
         }
         wheel_speed_ = speed_cnt ? speed_sum / (float)speed_cnt : 0.0f;
         eng_.setWheelSpin(wheel_spin * kRadPerSecToRpm);
-        // скорость вдоль кузова (для коробки: «ref_wheel_revolutions»)
         if (!wheels_.empty() && wheels_[0].radius > 0.0f)
             eng_.setRefWheelRevs(dot(nodes_[0].vel, fdir) / wheels_[0].radius * kRadPerSecToRpm);
         (void)wheel_speed_acc;
     }
 
-    bool has_eng_ = false, has_axles_ = false, last_reverse_ = false;
+    bool has_eng_ = false, has_axles_ = false;
+    int last_mode_ = 1;
     DriveEngine eng_;
     std::vector<int> proped_;
     std::vector<DiffState> wdiffs_, adiffs_;
     float brake_force_ = 30000.0f, handbrake_force_ = 60000.0f, acc_ = 0.0f, brake_in_ = 0.0f;
     float drag_k_ = DEFAULT_DRAG, obst_max_h_ = 0.0f;
+    float total_mass_ = 1000.0f, last_grab_force_ = 0.0f;
     int broken_ = 0;
     long step_counter_ = 0;
     bool tc_on_ = false, alb_on_ = false, tc_pulse_ = false, alb_pulse_ = false;
@@ -744,9 +1259,86 @@ private:
     std::vector<N> nodes_;
     std::vector<B> beams_;
     std::vector<W> wheels_;
+    std::vector<SimTri> submesh_tris_;
     float steer_state_ = 0.0f;
     float wheel_speed_ = 0.0f;
     int cam_center_ = -1, cam_back_ = -1, cam_left_ = -1;
+    int fback_front_ = -1, fback_back_ = -1;
+    float left_sign_ = 1.0f;
+    bool has_cinecam_ = false;
+    float cine_lf_ = 0, cine_lu_ = 0, cine_lr_ = 0;
 };
+
+struct ActorPairCache
+{
+    std::vector<std::pair<int, int>> pairs;
+};
+
+inline void CollideVehicles(RigSim& A, RigSim& B, ActorPairCache& cache, bool rebuild)
+{
+    const float rad = 0.36f;
+    const float margin = 0.65f;
+    if (A.maxX + margin < B.minX || B.maxX + margin < A.minX ||
+        A.maxY + margin < B.minY || B.maxY + margin < A.minY ||
+        A.maxZ + margin < B.minZ || B.maxZ + margin < A.minZ)
+    {
+        cache.pairs.clear();
+        return;
+    }
+
+    auto& nA = A.nodesMut();
+    auto& nB = B.nodesMut();
+    if (rebuild)
+    {
+        cache.pairs.clear();
+        const float r2 = (rad + 0.25f) * (rad + 0.25f);
+        for (size_t i = 0; i < nA.size(); i++)
+        {
+            const V3& p = nA[i].pos;
+            if (p.x + margin < B.minX || p.x - margin > B.maxX ||
+                p.y + margin < B.minY || p.y - margin > B.maxY ||
+                p.z + margin < B.minZ || p.z - margin > B.maxZ) continue;
+            for (size_t j = 0; j < nB.size(); j++)
+            {
+                V3 d = p - nB[j].pos;
+                if (dot(d, d) < r2)
+                {
+                    cache.pairs.push_back({(int)i, (int)j});
+                    if (cache.pairs.size() >= 384) break;
+                }
+            }
+            if (cache.pairs.size() >= 384) break;
+        }
+    }
+
+    for (const auto& pr : cache.pairs)
+    {
+        auto& a = nA[pr.first];
+        auto& b = nB[pr.second];
+        V3 d = a.pos - b.pos;
+        float d2 = dot(d, d);
+        if (d2 >= rad * rad || d2 < 1e-10f) continue;
+        float dist = std::sqrt(d2);
+        V3 nrm = d * (1.0f / dist);
+        float pen = rad - dist;
+        float mEff = (a.mass * b.mass) / std::fmax(1.0f, a.mass + b.mass);
+        V3 relV = a.vel - b.vel;
+        float vn = dot(relV, nrm);
+        float fn = pen * 2400.0f * mEff - vn * 16.0f * mEff;
+        if (fn <= 0.0f) continue;
+        float maxF = mEff * 1800.0f;
+        if (fn > maxF) fn = maxF;
+        V3 vt = relV - nrm * vn;
+        float vtl = std::sqrt(dot(vt, vt));
+        V3 f = nrm * fn;
+        if (vtl > 1e-5f)
+        {
+            float ff = std::fmin(vtl * mEff * 35.0f, fn * 0.65f);
+            f -= vt * (ff / vtl);
+        }
+        a.force += f;
+        b.force -= f;
+    }
+}
 
 } // namespace mini
