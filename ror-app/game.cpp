@@ -320,6 +320,7 @@ unsigned Game::resolveMaterial(Actor& a, const std::string& matName, bool& outTr
     if (matName.empty()) return 0;
     std::string key = tex::LowerStr(matName);
     if (key.find("renderdash") != std::string::npos) return renderdashTex_;
+    if (key == "invisible" || key.find("gavrilinvis") != std::string::npos) { outTransp = true; return 0; }
     std::string texFile;
     auto it = a.materials.find(key);
     if (it != a.materials.end())
@@ -430,7 +431,7 @@ void Game::loadActorAssets(Actor& a)
     {
         const auto& sw = a.model.wheel_list[wi];
         const ogremesh::RawMesh* rm = getMesh(sw.mesh_name);
-        if (!rm && sw.material_name.empty()) continue;
+        if (!sw.is_flexwheel && !rm && sw.material_name.empty()) continue;
         std::vector<unsigned> rimTids;
         if (rm)
         {
@@ -442,9 +443,32 @@ void Game::loadActorAssets(Actor& a)
             }
         }
         bool tr = false, at = false, db = false;
-        unsigned tireTid = resolveMaterial(a, sw.material_name, tr, at, db);
-        a.wheelMeshes[wi].build((int)wi, a.sim.wheels()[wi], sw.side_left, sw.rim_radius, rm, rimTids, tireTid);
+        unsigned tireTid = sw.is_flexwheel ? 0 : resolveMaterial(a, sw.material_name, tr, at, db);
+        a.wheelMeshes[wi].build((int)wi, a.sim.wheels()[wi], sw.side_left, sw.rim_radius, rm, rimTids, tireTid, !sw.is_flexwheel);
         a.wheelHasMesh[wi] = true;
+
+        if (sw.is_flexwheel && !sw.tyre_mesh_name.empty())
+        {
+            std::string lt = tex::LowerStr(sw.tyre_mesh_name);
+            if (lt != "blank.mesh" && lt != "none" && lt != "-")
+            {
+                const ogremesh::RawMesh* trm = getMesh(sw.tyre_mesh_name);
+                if (trm)
+                {
+                    std::vector<unsigned> tids(trm->subs.size(), 0);
+                    std::vector<bool> trs(trm->subs.size(), false), dbls(trm->subs.size(), false);
+                    for (size_t si = 0; si < trm->subs.size(); si++)
+                    {
+                        bool at2 = false, tr2 = false, db2 = false;
+                        tids[si] = resolveMaterial(a, trm->subs[si].material, tr2, at2, db2);
+                        trs[si] = tr2; dbls[si] = db2;
+                    }
+                    ogremesh::FlexRuntime tfr;
+                    tfr.buildWheelTyre(*trm, sw, nodes, tids, trs, dbls);
+                    a.flexes.push_back(std::move(tfr));
+                }
+            }
+        }
     }
 
     std::string lsub = tex::LowerStr(a.model.submesh_material);
@@ -2019,7 +2043,8 @@ void Game::drawScene(double dt)
             const auto& wm = a.wheelMeshes[wi];
             for (const auto& rs : wm.rimSubs)
                 drawTexturedBatch(rs.dynVerts.data(), rs.indices.data(), (int)rs.indices.size(), rs.texId, 1, 1, 1, 1, false);
-            drawTexturedBatch(wm.tireVerts.data(), wm.tireIndices.data(), (int)wm.tireIndices.size(), wm.tireTexId, 1, 1, 1, 1, false);
+            if (wm.hasProcTire && !wm.tireIndices.empty())
+                drawTexturedBatch(wm.tireVerts.data(), wm.tireIndices.data(), (int)wm.tireIndices.size(), wm.tireTexId, 1, 1, 1, 1, false);
         }
         for (const auto& fl : a.flexes)
             for (const auto& fs : fl.subs)

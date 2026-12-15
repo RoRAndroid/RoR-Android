@@ -218,6 +218,9 @@ struct SimWheel
     bool side_left = true;
     std::string mesh_name;
     std::string material_name;
+    int rim_base = -1;
+    bool is_flexwheel = false;
+    std::string tyre_mesh_name;
 };
 
 struct ManagedMat

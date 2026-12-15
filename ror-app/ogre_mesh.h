@@ -572,6 +572,95 @@ struct FlexRuntime
         }
     }
 
+    void buildWheelTyre(const RawMesh& rm, const mini::SimWheel& sw, const std::vector<mini::RigSim::N>& nodes,
+                        const std::vector<unsigned>& subTexIds, const std::vector<bool>& subTransp, const std::vector<bool>& subDbl)
+    {
+        subs.clear();
+        if (nodes.empty() || sw.rays <= 0 || sw.base + sw.rays * 2 > (int)nodes.size()) return;
+        const auto& p0 = nodes[sw.axis1].pos;
+        const auto& p1 = nodes[sw.axis2].pos;
+        mini::V3 pos = (p0 + p1) * 0.5f;
+        mini::V3 axis = mini::norm(p0 - p1);
+        mini::V3 rAxis = sw.side_left ? (axis * -1.0f) : axis;
+        mini::V3 ray0 = nodes[sw.base].pos - p0;
+        mini::V3 onorm = mini::norm(mini::cross(rAxis, ray0));
+        mini::V3 rRay = mini::cross(rAxis, onorm);
+        M3 orient{rAxis, onorm, rRay};
+
+        std::vector<int> forset;
+        int startIdx = (sw.rim_base >= 0) ? sw.rim_base : sw.base;
+        int endIdx = std::min((int)nodes.size(), sw.base + sw.rays * 2);
+        for (int ni = startIdx; ni < endIdx; ni++) forset.push_back(ni);
+        if (forset.empty()) return;
+
+        for (size_t si = 0; si < rm.subs.size(); si++)
+        {
+            const RawSubMesh& src = rm.subs[si];
+            FlexSubRuntime fs;
+            fs.texId = (si < subTexIds.size()) ? subTexIds[si] : 0;
+            fs.transparent = (si < subTransp.size()) ? subTransp[si] : false;
+            fs.doubleSided = (si < subDbl.size()) ? subDbl[si] : false;
+            fs.indices = src.indices;
+            fs.locs.resize(src.verts.size());
+            fs.dynVerts.resize(src.verts.size() * 8);
+
+            for (size_t vi = 0; vi < src.verts.size(); vi++)
+            {
+                const MeshVert& mv = src.verts[vi];
+                mini::V3 wp = orient.mul({mv.x, mv.y, mv.z}) + pos;
+                mini::V3 wn = mini::norm(orient.mul({mv.nx, mv.ny, mv.nz}));
+                fs.dynVerts[vi * 8 + 6] = mv.u;
+                fs.dynVerts[vi * 8 + 7] = mv.v;
+
+                auto& loc = fs.locs[vi];
+                int n0 = forset[0]; float d0 = 1e30f;
+                for (int ni : forset)
+                {
+                    float d2 = mini::dot(wp - nodes[ni].pos, wp - nodes[ni].pos);
+                    if (d2 < d0) { d0 = d2; n0 = ni; }
+                }
+                int n1 = n0; float d1 = 1e30f;
+                for (int ni : forset)
+                {
+                    if (ni == n0) continue;
+                    float d2 = mini::dot(wp - nodes[ni].pos, wp - nodes[ni].pos);
+                    if (d2 < d1) { d1 = d2; n1 = ni; }
+                }
+                int n2 = -1; float d2m = 1e30f;
+                mini::V3 vx = mini::norm(nodes[n1].pos - nodes[n0].pos);
+                for (int ni : forset)
+                {
+                    if (ni == n0 || ni == n1) continue;
+                    float d2 = mini::dot(wp - nodes[ni].pos, wp - nodes[ni].pos);
+                    if (d2 < d2m)
+                    {
+                        mini::V3 vt = mini::norm(nodes[ni].pos - nodes[n0].pos);
+                        if (std::fabs(mini::dot(vx, vt)) > 0.70710678f) continue;
+                        d2m = d2; n2 = ni;
+                    }
+                }
+                loc.ref = n0; loc.nx = n1; loc.ny = (n2 >= 0 ? n2 : n1);
+                M3 mat{nodes[loc.nx].pos - nodes[loc.ref].pos,
+                       nodes[loc.ny].pos - nodes[loc.ref].pos,
+                       mini::norm(mini::cross(nodes[loc.nx].pos - nodes[loc.ref].pos, nodes[loc.ny].pos - nodes[loc.ref].pos))};
+                M3 inv;
+                if (n2 >= 0 && mat.invert(inv))
+                {
+                    loc.rigid = false;
+                    loc.lc = inv.mul(wp - nodes[loc.ref].pos);
+                    loc.ln = inv.mul(wn);
+                }
+                else
+                {
+                    loc.rigid = true;
+                    loc.lc = wp - nodes[loc.ref].pos;
+                    loc.ln = wn;
+                }
+            }
+            subs.push_back(std::move(fs));
+        }
+    }
+
     void update(const std::vector<mini::RigSim::N>& nodes)
     {
         for (FlexSubRuntime& fs : subs)
@@ -615,16 +704,20 @@ struct WheelMeshRuntime
     std::vector<RimSub> rimSubs;
 
     unsigned tireTexId = 0;
+    bool hasProcTire = true;
     float rimRadius = 0.2f;
     std::vector<uint16_t> tireIndices;
     std::vector<float> tireVerts;
 
     void build(int wIdx, const mini::RigSim::W& w, bool revRim, float rimR,
-               const RawMesh* rimMesh, const std::vector<unsigned>& rimTexIds, unsigned tTexId)
+               const RawMesh* rimMesh, const std::vector<unsigned>& rimTexIds, unsigned tTexId, bool procTire = true)
     {
         wheelIdx = wIdx; reverseRim = revRim; rimRadius = rimR > 0.01f ? rimR : w.radius * 0.6f;
         tireTexId = tTexId;
+        hasProcTire = procTire;
         rimSubs.clear();
+        tireVerts.clear();
+        tireIndices.clear();
         if (rimMesh)
         {
             for (size_t si = 0; si < rimMesh->subs.size(); si++)
@@ -643,6 +736,7 @@ struct WheelMeshRuntime
             }
         }
 
+        if (!hasProcTire) return;
         int nr = w.rays;
         tireVerts.assign((size_t)(6 * (nr + 1)) * 8, 0.0f);
         static const float vs[6] = {0.00f, 0.23f, 0.27f, 0.73f, 0.77f, 1.00f};
@@ -694,6 +788,7 @@ struct WheelMeshRuntime
             }
         }
 
+        if (!hasProcTire) return;
         int nr = w.rays;
         for (int i = 0; i < nr; i++)
         {
