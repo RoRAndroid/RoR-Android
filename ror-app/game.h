@@ -5,6 +5,7 @@
 #include "tex_loader.h"
 #include "ogre_mesh.h"
 #include "terrain.h"
+#include "sound_engine.h"
 #include <atomic>
 #include <functional>
 #include <map>
@@ -22,6 +23,8 @@ public:
     enum Action { TOUCH_DOWN = 0, TOUCH_MOVE = 1, TOUCH_UP = 2 };
 
     void setModDirs(const std::vector<std::string>& dirs);
+    void setAssetManager(AAssetManager* mgr);
+    void setAudioPaused(bool p);
     std::function<void()> requestStorage;
     bool storageOk = false;
 
@@ -60,7 +63,7 @@ private:
         B_TAB_VEH, B_TAB_MAPS, B_TAB_SET,
         B_SPAWN_MODE, B_CLEAR_CARS, B_RESUME_DRV,
         B_SET_SZ_M, B_SET_SZ_P, B_SET_OP_M, B_SET_OP_P,
-        B_SET_FOV_M, B_SET_FOV_P, B_SET_OBS, B_SET_DRAG, B_SET_THEME
+        B_HORN, B_SET_FOV_M, B_SET_FOV_P, B_SET_OBS, B_SET_DRAG, B_SET_THEME, B_SET_SOUND
     };
 
     struct AppSettings
@@ -72,6 +75,7 @@ private:
         bool enableCourse = true;
         bool rorDrag = false;
         bool vividTheme = false;
+        bool enableSound = true;
     };
 
     struct Actor
@@ -94,6 +98,11 @@ private:
         bool assetsDirty = false;
         int gearMode = 1;
         bool unstable = false;
+        int audioId = -1;
+        int prevGear = 1;
+        bool prevHandbrake = false;
+        bool prevBrake = false;
+        float starterTimer = 0.0f;
     };
 
     void loadSettings();
@@ -112,6 +121,7 @@ private:
     void flushUI();
     void buttonPressed(int id);
     void updateControls();
+    void updateAudio(double dt);
 
     void clearActorAssets(Actor& a);
     void loadActorAssets(Actor& a);
@@ -148,6 +158,7 @@ private:
     MenuTab menuTab_ = TAB_VEHICLES;
     bool spawnAddMode_ = false;
     int selectedMapIdx_ = -1; // -1 = Flat Arena, >=0 = index in scan_.terrains
+    sound::SoundEngine sound_;
     rorterr::LoadedTerrain terrain_;
     bool terrainDirty_ = false;
     std::atomic<bool> mapLoading_{false};
@@ -155,6 +166,9 @@ private:
     std::atomic<int> mapLoadPct_{0};
     std::thread mapThread_;
     int loadingMapIdx_ = -1;
+    int pendingSpawnIdx_ = -1;
+    bool pendingSpawnAdd_ = false;
+    int pendingSpawnWait_ = 0;
     std::unique_ptr<rorterr::PreparedTerrain> pendingMap_;
     bool pendingMapOk_ = false;
     std::string pendingMapErr_;

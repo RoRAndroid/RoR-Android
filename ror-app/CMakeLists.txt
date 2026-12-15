@@ -40,4 +40,4 @@ target_compile_definitions(ror_drive PRIVATE FMT_HEADER_ONLY=1)
 target_compile_options(ror_drive PRIVATE -w -O2)
 # android_native_app_glue ждёт, что ANativeActivity_onCreate не выбросят при линковке
 set_target_properties(ror_drive PROPERTIES LINK_FLAGS "-u ANativeActivity_onCreate")
-target_link_libraries(ror_drive native_app_glue miniz android log EGL GLESv2)
+target_link_libraries(ror_drive native_app_glue miniz android log EGL GLESv2 OpenSLES)

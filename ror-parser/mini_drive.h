@@ -172,6 +172,8 @@ public:
     AutoSelect autoselect() const { return autoselect_; }
     float maxRpm() const { return max_rpm_; }
     float idleRpm() const { return idle_rpm_; }
+    float injectorRatio() const { return running_ ? std::max(idleMixture(), cur_acc_) : 0.0f; }
+    bool isShifting() const { return shifting_ != 0; }
 
     // Один шаг двигателя (Engine::UpdateEngine). do_update — раз за кадр, как в RoR.
     void update(float dt, bool do_update)

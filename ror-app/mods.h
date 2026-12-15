@@ -25,5 +25,6 @@ ScanResult ScanMods(const std::vector<std::string>& dirs);
 bool ReadModEntry(const ModEntry& e, std::string& data, std::string& error);
 bool ReadModAsset(const ModEntry& e, const std::string& assetName, std::string& outData);
 void ReadModMaterials(const ModEntry& e, std::vector<std::string>& outScripts);
+void ReadModSoundScripts(const ModEntry& e, std::vector<std::string>& outScripts);
 void CloseModZipCache();
 bool MakeDirs(const std::string& path);

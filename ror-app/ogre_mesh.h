@@ -764,7 +764,8 @@ struct WheelMeshRuntime
 
     void update(const mini::RigSim::W& w, const std::vector<mini::RigSim::N>& nodes)
     {
-        if (w.rays <= 0 || w.base + w.rays * 2 > (int)nodes.size()) return;
+        if (w.rays <= 0 || w.a1 < 0 || w.a2 < 0 || w.a1 >= (int)nodes.size() || w.a2 >= (int)nodes.size() ||
+            w.base < 0 || w.base + w.rays * 2 > (int)nodes.size()) return;
         const auto& p0 = nodes[w.a1].pos;
         const auto& p1 = nodes[w.a2].pos;
         mini::V3 center = (p0 + p1) * 0.5f;

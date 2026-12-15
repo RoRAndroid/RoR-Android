@@ -7,12 +7,33 @@
 #include <android/native_activity.h>
 #include <android_native_app_glue.h>
 #include <jni.h>
+#include <signal.h>
+#include <stdio.h>
 #include <time.h>
 #include <unistd.h>
 
 #define PKG "org.rorandroid.drive"
 
-void PlatformLog(const char* m) { __android_log_print(ANDROID_LOG_INFO, "RoRDrive", "%s", m); }
+static const char* g_lastStep = "init";
+void PlatformLog(const char* m)
+{
+    g_lastStep = m;
+    __android_log_print(ANDROID_LOG_INFO, "RoRDrive", "%s", m);
+    if (FILE* f = fopen("/sdcard/RoR-Android/last_run.log", "a"))
+    {
+        fprintf(f, "%s\n", m);
+        fclose(f);
+    }
+}
+static void crashHandler(int sig)
+{
+    if (FILE* f = fopen("/sdcard/RoR-Android/last_run.log", "a"))
+    {
+        fprintf(f, "CRASH signal=%d step=%s\n", sig, g_lastStep ? g_lastStep : "?");
+        fclose(f);
+    }
+    _exit(128 + sig);
+}
 
 namespace {
 
@@ -157,11 +178,11 @@ void onCmd(android_app* app, int32_t cmd)
     switch (cmd)
     {
     case APP_CMD_INIT_WINDOW:
-        if (app->window) { g.hasWindow = initEgl(); if (!g.hasWindow) PlatformLog("EGL init failed"); }
+        if (app->window) { g.hasWindow = initEgl(); if (!g.hasWindow) PlatformLog("EGL init failed"); g.game.setAudioPaused(!g.resumed); }
         break;
-    case APP_CMD_TERM_WINDOW: g.hasWindow = false; termEgl(); break;
-    case APP_CMD_RESUME: g.resumed = true; refreshFolders(); break;
-    case APP_CMD_PAUSE: g.resumed = false; break;
+    case APP_CMD_TERM_WINDOW: g.hasWindow = false; g.game.setAudioPaused(true); termEgl(); break;
+    case APP_CMD_RESUME: g.resumed = true; refreshFolders(); g.game.setAudioPaused(false); break;
+    case APP_CMD_PAUSE: g.resumed = false; g.game.setAudioPaused(true); break;
     default: break;
     }
 }
@@ -207,6 +228,10 @@ int32_t onInput(android_app*, AInputEvent* e)
 
 void android_main(android_app* app)
 {
+    remove("/sdcard/RoR-Android/last_run.log");
+    signal(SIGSEGV, crashHandler);
+    signal(SIGABRT, crashHandler);
+    PlatformLog("android_main start");
     g.app = app;
     app->onAppCmd = onCmd;
     app->onInputEvent = onInput;
@@ -215,6 +240,7 @@ void android_main(android_app* app)
     // Папки модов: общая (удобно закидывать из файлового менеджера) и папка приложения.
     g.dirs.push_back("/sdcard/RoR-Android/mods"); g.dirs.push_back("/sdcard/RoR-Android/terrains");
     if (app->activity->externalDataPath) g.dirs.push_back(std::string(app->activity->externalDataPath) + "/mods"); g.dirs.push_back(std::string(app->activity->externalDataPath) + "/terrains");
+    g.game.setAssetManager(app->activity->assetManager);
     g.game.setModDirs(g.dirs);
     g.game.requestStorage = requestStorage;
     refreshFolders();

@@ -52,7 +52,16 @@ SO="$WORK/build/libror_drive.so"
 [ -f "$SO" ] || die "libror_drive.so не собралась"
 cp "$SO" "$WORK/stage/lib/$ABI/"
 
-# 5. Упаковка
+# 5. Упаковка + дефолтные звуки RoR в assets/sounds
+mkdir -p "$WORK/assets/sounds"
+cp "$ROR_SRC/resources/sounds/defaults.soundscript" "$WORK/assets/sounds/" 2>/dev/null || true
+for f in "$ROR_SRC/resources/sounds"/default_*.wav; do
+  bn="$(basename "$f")"
+  case "$bn" in
+    default_GPWS*|default_chatter*|default_AOA*|default_pistonprop*|default_turbojet*) continue ;;
+    *) cp "$f" "$WORK/assets/sounds/" ;;
+  esac
+done
 BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
 JAR="$(ls "$ANDROID_HOME"/platforms/android-*/android.jar | sort -V | tail -n 1)"
 cat > "$WORK/AndroidManifest.xml" <<'XML'
@@ -77,7 +86,7 @@ cat > "$WORK/AndroidManifest.xml" <<'XML'
     </application>
 </manifest>
 XML
-"$BT/aapt2" link -o "$WORK/base.apk" -I "$JAR" --manifest "$WORK/AndroidManifest.xml" \
+"$BT/aapt2" link -o "$WORK/base.apk" -I "$JAR" --manifest "$WORK/AndroidManifest.xml" -A "$WORK/assets" \
   --min-sdk-version "$API" --target-sdk-version "$TARGET_SDK" --version-code 1 --version-name 0.1
 ( cd "$WORK/stage" && zip -q -r "$WORK/base.apk" lib )
 "$BT/zipalign" -f -p 4 "$WORK/base.apk" "$WORK/aligned.apk"

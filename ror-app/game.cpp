@@ -150,6 +150,17 @@ void Game::setModDirs(const std::vector<std::string>& dirs)
 {
     dirs_ = dirs;
     loadSettings();
+    sound_.setEnabled(cfg_.enableSound);
+}
+
+void Game::setAssetManager(AAssetManager* mgr)
+{
+    sound_.init(mgr);
+}
+
+void Game::setAudioPaused(bool p)
+{
+    sound_.setPaused(p);
 }
 
 void Game::loadSettings()
@@ -171,6 +182,7 @@ void Game::loadSettings()
             else if (k == "course") cfg_.enableCourse = (std::atoi(v.c_str()) != 0);
             else if (k == "rorDrag") cfg_.rorDrag = (std::atoi(v.c_str()) != 0);
             else if (k == "vividTheme") cfg_.vividTheme = (std::atoi(v.c_str()) != 0);
+            else if (k == "enableSound") cfg_.enableSound = (std::atoi(v.c_str()) != 0);
         }
         return;
     }
@@ -188,7 +200,8 @@ void Game::saveSettings() const
           << "fov3rd=" << cfg_.fov3rdDeg << "\n"
           << "course=" << (cfg_.enableCourse ? 1 : 0) << "\n"
           << "rorDrag=" << (cfg_.rorDrag ? 1 : 0) << "\n"
-          << "vividTheme=" << (cfg_.vividTheme ? 1 : 0) << "\n";
+          << "vividTheme=" << (cfg_.vividTheme ? 1 : 0) << "\n"
+          << "enableSound=" << (cfg_.enableSound ? 1 : 0) << "\n";
         if (f.good()) return;
     }
 }
@@ -267,6 +280,7 @@ void Game::resize(int w, int h)
 
 void Game::clearActorAssets(Actor& a)
 {
+    if (a.audioId >= 0) { sound_.unregisterActor(a.audioId); a.audioId = -1; }
     if (gfxReady_)
     {
         for (auto& kv : a.texCache)
@@ -1229,6 +1243,9 @@ bool Game::spawnVehicle(size_t index, bool addToScene)
     a.sim.drag_mode = cfg_.rorDrag ? mini::RigSim::DRAG_ROR : mini::RigSim::DRAG_AREA;
     a.sim.init(a.model, terrain_.loaded ? &terrain_.field : nullptr, spawnX, spawnZ);
     loadActorAssets(a);
+    a.audioId = sound_.registerActor(a.entry, a.model);
+    a.prevGear = a.sim.gear();
+    a.starterTimer = 0.55f;
 
     actors_.push_back(std::move(a));
     activeActor_ = (int)actors_.size() - 1;
@@ -1282,6 +1299,7 @@ void Game::layout()
                            : ((!actors_.empty() && actors_[activeActor_].gearMode == 0) ? "N" : "R");
         btns_.push_back({{W_ - m - gw - pad - bw, H_ - m - bh - pad * 0.8f - S * 0.68f, bw, S * 0.68f}, gLabel, B_GEAR, ST_GEAR});
         btns_.push_back({{W_ - m - gw - pad * 2 - bw - hw, H_ - m - hh, hw, hh}, "HAND", B_HAND, ST_HAND});
+        btns_.push_back({{W_ - m - gw - pad * 2 - bw - hw, H_ - m - hh * 1.88f - pad * 0.6f, hw, hh * 0.78f}, "HORN", B_HORN, ST_DEFAULT});
 
         // Компактные верхние пилюли
         float topH = std::max(26.0f * sc_, 34.0f * sc_ * std::min(1.1f, bs));
@@ -1363,21 +1381,22 @@ void Game::layout()
         else if (menuTab_ == TAB_SETTINGS)
         {
             float listTop = tabY + bh + 12 * sc_;
-            float rowH = 36 * sc_;
-            float bw = 44 * sc_, bh2 = 30 * sc_;
+            float rowH = 32 * sc_;
+            float bw = 44 * sc_, bh2 = 27 * sc_;
             float rx = W_ - m - bw * 2 - 12 * sc_;
-            btns_.push_back({{rx, listTop + 0 * rowH + 6 * sc_, bw, bh2}, "-", B_SET_SZ_M, ST_DEFAULT});
-            btns_.push_back({{rx + bw + 8 * sc_, listTop + 0 * rowH + 6 * sc_, bw, bh2}, "+", B_SET_SZ_P, ST_DEFAULT});
+            btns_.push_back({{rx, listTop + 0 * rowH + 4 * sc_, bw, bh2}, "-", B_SET_SZ_M, ST_DEFAULT});
+            btns_.push_back({{rx + bw + 8 * sc_, listTop + 0 * rowH + 4 * sc_, bw, bh2}, "+", B_SET_SZ_P, ST_DEFAULT});
 
-            btns_.push_back({{rx, listTop + 1 * rowH + 6 * sc_, bw, bh2}, "-", B_SET_OP_M, ST_DEFAULT});
-            btns_.push_back({{rx + bw + 8 * sc_, listTop + 1 * rowH + 6 * sc_, bw, bh2}, "+", B_SET_OP_P, ST_DEFAULT});
+            btns_.push_back({{rx, listTop + 1 * rowH + 4 * sc_, bw, bh2}, "-", B_SET_OP_M, ST_DEFAULT});
+            btns_.push_back({{rx + bw + 8 * sc_, listTop + 1 * rowH + 4 * sc_, bw, bh2}, "+", B_SET_OP_P, ST_DEFAULT});
 
-            btns_.push_back({{rx, listTop + 2 * rowH + 6 * sc_, bw, bh2}, "-", B_SET_FOV_M, ST_DEFAULT});
-            btns_.push_back({{rx + bw + 8 * sc_, listTop + 2 * rowH + 6 * sc_, bw, bh2}, "+", B_SET_FOV_P, ST_DEFAULT});
+            btns_.push_back({{rx, listTop + 2 * rowH + 4 * sc_, bw, bh2}, "-", B_SET_FOV_M, ST_DEFAULT});
+            btns_.push_back({{rx + bw + 8 * sc_, listTop + 2 * rowH + 4 * sc_, bw, bh2}, "+", B_SET_FOV_P, ST_DEFAULT});
 
-            btns_.push_back({{rx, listTop + 3 * rowH + 6 * sc_, bw * 2 + 8 * sc_, bh2}, cfg_.enableCourse ? "ON" : "OFF", B_SET_OBS, ST_ACCENT});
-            btns_.push_back({{rx, listTop + 4 * rowH + 4 * sc_, bw * 2 + 8 * sc_, bh2}, cfg_.rorDrag ? "ROR" : "AREA", B_SET_DRAG, ST_ACCENT});
-            btns_.push_back({{rx, listTop + 5 * rowH + 4 * sc_, bw * 2 + 8 * sc_, bh2}, cfg_.vividTheme ? "VIVID" : "CALM", B_SET_THEME, ST_ACCENT});
+            btns_.push_back({{rx, listTop + 3 * rowH + 3 * sc_, bw * 2 + 8 * sc_, bh2}, cfg_.enableCourse ? "ON" : "OFF", B_SET_OBS, ST_ACCENT});
+            btns_.push_back({{rx, listTop + 4 * rowH + 3 * sc_, bw * 2 + 8 * sc_, bh2}, cfg_.rorDrag ? "ROR" : "AREA", B_SET_DRAG, ST_ACCENT});
+            btns_.push_back({{rx, listTop + 5 * rowH + 3 * sc_, bw * 2 + 8 * sc_, bh2}, cfg_.vividTheme ? "VIVID" : "CALM", B_SET_THEME, ST_ACCENT});
+            btns_.push_back({{rx, listTop + 6 * rowH + 3 * sc_, bw * 2 + 8 * sc_, bh2}, cfg_.enableSound ? "ON" : "MUTED", B_SET_SOUND, ST_ACCENT});
         }
     }
 }
@@ -1483,6 +1502,8 @@ void Game::buttonPressed(int id)
             act.sim.drag_mode = cfg_.rorDrag ? mini::RigSim::DRAG_ROR : mini::RigSim::DRAG_AREA;
             act.sim.init(act.model, terrain_.loaded ? &terrain_.field : nullptr, sx, sz);
             act.unstable = false; accum_ = 0;
+            act.prevGear = act.sim.gear();
+            act.starterTimer = 0.55f;
             grabNode_ = -1; hoverNode_ = -1; grabTouchId_ = -1; holdGrab_ = false;
         }
         break;
@@ -1517,6 +1538,7 @@ void Game::buttonPressed(int id)
     case B_SET_OBS: cfg_.enableCourse = !cfg_.enableCourse; saveSettings(); break;
     case B_SET_DRAG: cfg_.rorDrag = !cfg_.rorDrag; saveSettings(); break;
     case B_SET_THEME: cfg_.vividTheme = !cfg_.vividTheme; saveSettings(); break;
+    case B_SET_SOUND: cfg_.enableSound = !cfg_.enableSound; sound_.setEnabled(cfg_.enableSound); saveSettings(); break;
     default: break;
     }
 }
@@ -1603,8 +1625,13 @@ void Game::touch(int id, int action, float x, float y)
                 float listTop = 136 * sc_;
                 float rowH = 52 * sc_;
                 int row = (int)((y - listTop + scroll_) / rowH);
-                if (y >= listTop && row >= 0 && (size_t)row < scan_.entries.size())
-                    spawnVehicle((size_t)row, spawnAddMode_);
+                if (y >= listTop && row >= 0 && (size_t)row < scan_.entries.size() && pendingSpawnIdx_ < 0)
+                {
+                    pendingSpawnIdx_ = row;
+                    pendingSpawnAdd_ = spawnAddMode_;
+                    pendingSpawnWait_ = 1;
+                    status_ = "Spawning " + scan_.entries[row].label + " ...";
+                }
             }
             else if (menuTab_ == TAB_MAPS)
             {
@@ -1760,14 +1787,14 @@ void Game::drawButton(const Btn& b, bool pressed, bool active)
 
 void Game::drawSettingsTab(float listTop, float listBottom, float m)
 {
-    float rowH = 36 * sc_;
+    float rowH = 32 * sc_;
     auto row = [&](int idx, const char* title, const char* val) {
         float y = listTop + (float)idx * rowH;
         if (y + rowH > listBottom) return;
-        rect(m, y, W_ - 2 * m, rowH - 5 * sc_, 0.12f, 0.16f, 0.23f, 0.92f);
-        drawOutlineRect(m, y, W_ - 2 * m, rowH - 5 * sc_, 1.2f * sc_, 0.24f, 0.34f, 0.48f, 0.7f);
-        text(m + 12 * sc_, y + 9 * sc_, title, 1.55f * sc_, 0.92f, 0.95f, 1.0f);
-        text(W_ - m - 235 * sc_, y + 9 * sc_, val, 1.55f * sc_, 0.35f, 0.88f, 0.96f);
+        rect(m, y, W_ - 2 * m, rowH - 4 * sc_, 0.12f, 0.16f, 0.23f, 0.92f);
+        drawOutlineRect(m, y, W_ - 2 * m, rowH - 4 * sc_, 1.2f * sc_, 0.24f, 0.34f, 0.48f, 0.7f);
+        text(m + 12 * sc_, y + 7 * sc_, title, 1.45f * sc_, 0.92f, 0.95f, 1.0f);
+        text(W_ - m - 235 * sc_, y + 7 * sc_, val, 1.45f * sc_, 0.35f, 0.88f, 0.96f);
     };
 
     char v1[32], v2[32], v3[32];
@@ -1780,8 +1807,9 @@ void Game::drawSettingsTab(float listTop, float listBottom, float m)
     row(3, "Arena Crates & Ramp", cfg_.enableCourse ? "Enabled" : "Disabled");
     row(4, "Air Drag Model", cfg_.rorDrag ? "RoR Classic" : "Area Realistic");
     row(5, "Button Colors", cfg_.vividTheme ? "Vivid" : "Calm Classic");
+    row(6, "Engine & Car Audio", cfg_.enableSound ? "Enabled" : "Muted");
 
-    float py = listTop + 6 * rowH + 6 * sc_;
+    float py = listTop + 7 * rowH + 6 * sc_;
     if (py + 54 * sc_ < listBottom)
     {
         text(m, py, "Button Preview:", 1.4f * sc_, 0.75f, 0.85f, 0.95f);
@@ -2111,12 +2139,69 @@ void Game::drawScene(double dt)
     glDisable(GL_DEPTH_TEST);
 }
 
+void Game::updateAudio(double dt)
+{
+    bool active = (state_ == DRIVE && cfg_.enableSound && !actors_.empty());
+    sound_.setDriveActive(active);
+    if (!active) return;
+
+    bool hornHeld = false;
+    for (const auto& kv : touches_)
+        for (const Btn& b : btns_)
+            if (b.id == B_HORN && b.r.hit(kv.second.x, kv.second.y)) hornHeld = true;
+
+    for (size_t i = 0; i < actors_.size(); i++)
+    {
+        Actor& a = actors_[i];
+        if (a.audioId < 0) continue;
+
+        mini::Stats st = a.sim.stats();
+        float dx = st.com_x - camEye_[0], dy = st.com_y - camEye_[1], dz = st.com_z - camEye_[2];
+        float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+        float pan = (dist > 0.5f) ? ((dx * camRight_[0] + dy * camRight_[1] + dz * camRight_[2]) / dist) : 0.0f;
+
+        sound::SoundEngine::FrameAudioCmd c;
+        c.dist = (i == (size_t)activeActor_) ? 0.0f : dist;
+        c.pan = pan;
+        if (a.starterTimer > 0.0f) { a.starterTimer -= (float)dt; c.starter = true; }
+        c.engine = a.sim.engineRunning();
+        c.hasEng = a.sim.hasEngine();
+        if (c.hasEng)
+        {
+            c.rpm = a.sim.engineRpm();
+            c.inj = a.sim.injectorRatio();
+            c.torque = std::fabs(a.sim.engineTorque());
+            c.turbo = c.rpm * (0.4f + 0.6f * c.inj) * 15.0f;
+            int g = a.sim.gear();
+            if (g != a.prevGear) { c.shiftOnce = true; a.prevGear = g; }
+            c.rev = (g < 0 && c.engine);
+        }
+        c.airKts = std::hypot(st.vel_x, st.vel_z) * 1.94384f;
+        c.wheelKmh = std::fabs(a.sim.wheelSpeed()) * 3.6f;
+
+        bool hb = a.sim.controls.handbrake;
+        if (hb != a.prevHandbrake) { c.hasParkEvt = true; c.park = hb; a.prevHandbrake = hb; }
+        bool brkIn = (a.sim.controls.brake > 0.1f);
+        if (brkIn != a.prevBrake) { c.hasBrakeEvt = true; c.brake = brkIn; a.prevBrake = brkIn; }
+
+        c.alb = a.sim.albActive();
+        c.tc = a.sim.tcActive();
+        c.horn = (i == (size_t)activeActor_ && hornHeld);
+        float sc = a.sim.tyreSlipAvg() - 4.2f;
+        if (sc > 0.0f) c.screechVal = sc / 4.2f;
+        a.sim.consumeDamageAudio(c.creakVal, c.breakVal);
+
+        sound_.applyActorFrame(a.audioId, c);
+    }
+}
+
 void Game::drawDrive(double dt)
 {
-    if (actors_.empty()) { state_ = MENU; return; }
+    if (actors_.empty()) { state_ = MENU; sound_.setDriveActive(false); return; }
     updateControls();
     stepPhysics(dt);
     drawScene(dt);
+    updateAudio(dt);
 
     const Actor& cur = actors_[activeActor_];
     float m = 12 * sc_;
@@ -2182,12 +2267,37 @@ void Game::frame(double dt)
         glClear(GL_COLOR_BUFFER_BIT);
         return;
     }
+    dt = std::min(dt, 0.05);
+    static int dbgDriveFrames = 0;
+    if (state_ == DRIVE && dbgDriveFrames < 5)
+    {
+        char db[96];
+        std::snprintf(db, sizeof(db), "drive_frame_%d begin", dbgDriveFrames);
+        PlatformLog(db);
+    }
     pollMapLoad();
+    if (pendingSpawnIdx_ >= 0)
+    {
+        if (pendingSpawnWait_ > 0) pendingSpawnWait_--;
+        else
+        {
+            int idx = pendingSpawnIdx_;
+            bool add = pendingSpawnAdd_;
+            pendingSpawnIdx_ = -1;
+            spawnVehicle((size_t)idx, add);
+        }
+    }
     glViewport(0, 0, W_, H_);
     layout();
     if (state_ == DRIVE) glClearColor(0.55f, 0.74f, 0.92f, 1);
     else glClearColor(0.06f, 0.09f, 0.14f, 1);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-    if (state_ == DRIVE) drawDrive(dt); else drawMenu();
+    if (state_ == DRIVE) drawDrive(dt); else { sound_.setDriveActive(false); drawMenu(); }
     flushUI();
+    if (state_ == DRIVE && dbgDriveFrames < 5)
+    {
+        char db[96];
+        std::snprintf(db, sizeof(db), "drive_frame_%d end", dbgDriveFrames++);
+        PlatformLog(db);
+    }
 }

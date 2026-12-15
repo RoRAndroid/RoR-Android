@@ -290,3 +290,34 @@ void ReadModMaterials(const ModEntry& e, std::vector<std::string>& outScripts)
         if (p) { outScripts.emplace_back((const char*)p, sz); mz_free(p); }
     }
 }
+
+
+void ReadModSoundScripts(const ModEntry& e, std::vector<std::string>& outScripts)
+{
+    outScripts.clear();
+    if (e.inner.empty())
+    {
+        std::string dir = DirName(e.source);
+        if (dir.empty()) dir = ".";
+        DIR* d = opendir(dir.c_str());
+        if (!d) return;
+        while (dirent* de = readdir(d))
+        {
+            if (!EndsWith(Lower(de->d_name), ".soundscript")) continue;
+            std::ifstream f(dir + "/" + de->d_name, std::ios::binary);
+            if (f) { std::stringstream ss; ss << f.rdbuf(); outScripts.push_back(ss.str()); }
+        }
+        closedir(d);
+        return;
+    }
+
+    std::lock_guard<std::mutex> lk(g_zipCache.mtx);
+    if (!g_zipCache.ensureOpen(e.source)) return;
+    for (const auto& kv : g_zipCache.byPath)
+    {
+        if (!EndsWith(kv.first, ".soundscript")) continue;
+        size_t sz = 0;
+        void* p = mz_zip_reader_extract_to_heap(&g_zipCache.zip, kv.second, &sz, 0);
+        if (p) { outScripts.emplace_back((const char*)p, sz); mz_free(p); }
+    }
+}

@@ -412,6 +412,7 @@ mini::RigModel SpawnMini(Document& doc, int* out_warnings)
 {
     mini::RigModel R;
     R.name = doc.name;
+    R.disable_default_sounds = doc.disable_default_sounds;
     Ctx c; c.R = &R;
 
     // Выбираем root_module + первую секцию из sectionconfig (user_modules), как в RoR по умолчанию
@@ -701,6 +702,22 @@ mini::RigModel SpawnMini(Document& doc, int* out_warnings)
             sc.x = cc.position.x; sc.y = cc.position.y; sc.z = cc.position.z;
             for (int k = 0; k < 8; k++) sc.nodes[k] = resolveNode(c, cc.nodes[k]);
             R.cinecams.push_back(sc);
+        }
+        for (SoundSource const& ss : mp->soundsources)
+        {
+            if (!ss.sound_script_name.empty())
+            {
+                int ni = resolveNode(c, ss.node);
+                R.soundsources.push_back({ni >= 0 ? ni : 0, ss.sound_script_name});
+            }
+        }
+        for (SoundSource2 const& ss : mp->soundsources2)
+        {
+            if (!ss.sound_script_name.empty())
+            {
+                int ni = resolveNode(c, ss.node);
+                R.soundsources.push_back({ni >= 0 ? ni : 0, ss.sound_script_name});
+            }
         }
         if (!mp->globals.empty())
         {

@@ -307,6 +307,9 @@ struct RigModel
     float handbrake_force = 60000.0f;
     bool tc_on = false; float tc_ratio = 1.0f, tc_pulse_time = 1.0f / 2000.0f;
     bool alb_on = false; float alb_ratio = 1.0f, alb_minspeed = 0.5f, alb_pulse_time = 1.0f / 2000.0f;
+    struct SimSoundSource { int node = 0; std::string template_name; };
+    std::vector<SimSoundSource> soundsources;
+    bool disable_default_sounds = false;
 };
 
 static inline float fast_invSqrt(float v)
@@ -465,6 +468,7 @@ public:
         tc_timer_ = alb_timer_ = 0.0f; tc_pulse_ = alb_pulse_ = false;
         proped_.clear(); wdiffs_.clear(); adiffs_.clear();
         step_counter_ = 0; acc_ = 0; brake_in_ = 0; last_mode_ = 1; broken_ = 0;
+        step_tyre_slip_ = tyre_slip_avg_ = pending_creak_ = pending_break_ = 0.0f;
         if (has_eng_)
         {
             eng_ = DriveEngine(); eng_.init(m.engine);
@@ -718,6 +722,8 @@ public:
             a.force += f; c.force -= f;
         }
 
+        tyre_slip_avg_ = tyre_slip_avg_ * 0.992f + step_tyre_slip_ * 0.008f;
+        step_tyre_slip_ = 0.0f;
         step_counter_++;
         if (has_eng_) { driveInputs(dt); calcDifferentials(dt); calcWheels(dt); eng_.update(dt, (step_counter_ % 33) == 0); }
         else applyWheels(dt);
@@ -832,6 +838,14 @@ public:
     bool hasEngine() const { return has_eng_; }
     float dragPerNode() const { return drag_k_; }
     float engineRpm() const { return has_eng_ ? eng_.rpm() : 0.0f; }
+    float injectorRatio() const { return has_eng_ ? eng_.injectorRatio() : 0.0f; }
+    bool engineRunning() const { return has_eng_ ? eng_.running() : false; }
+    float engineTorque() const { return has_eng_ ? eng_.torque() : 0.0f; }
+    bool isShifting() const { return has_eng_ ? eng_.isShifting() : false; }
+    float tyreSlipAvg() const { return tyre_slip_avg_; }
+    bool albActive() const { for (const W& w : wheels_) if (w.alb_coef < 0.99f) return true; return false; }
+    bool tcActive() const { for (const W& w : wheels_) if (w.tc_coef < 0.99f) return true; return false; }
+    void consumeDamageAudio(float& outCreak, float& outBreak) { outCreak = pending_creak_; outBreak = pending_break_; pending_creak_ = 0.0f; pending_break_ = 0.0f; }
     float engineMaxRpm() const { return has_eng_ ? eng_.maxRpm() : 0.0f; }
     int gear() const { return has_eng_ ? eng_.gear() : 0; }
     float clutch() const { return has_eng_ ? eng_.clutch() : 0.0f; }
@@ -843,6 +857,7 @@ public:
     const std::vector<B>& beams() const { return beams_; }
 
 private:
+    float step_tyre_slip_ = 0.0f, tyre_slip_avg_ = 0.0f, pending_creak_ = 0.0f, pending_break_ = 0.0f;
     struct CineTrack { int nodes[8]; float lf = 0, lu = 0, lr = 0; int prio = 0; };
     std::vector<CineTrack> cine_tracks_;
 
