@@ -129,7 +129,7 @@ inline bool ParseGeometry(const uint8_t* data, size_t start, size_t end, std::ve
             {
                 out[i].u = F32(data + vp); out[i].v = 0.0f;
             }
-            else if (e.sem == 7 && (e.type == 1 || e.type == 2) && vp + 8 <= end)
+            else if (e.sem == 7 && (e.type == 1 || e.type == 2 || e.type == 3) && vp + 8 <= end)
             {
                 out[i].u = F32(data + vp); out[i].v = F32(data + vp + 4);
             }
@@ -307,59 +307,61 @@ inline M3 EulerDegXYZ(float rxDeg, float ryDeg, float rzDeg)
     return MulM3(MulM3(Rx, Ry), Rz);
 }
 
+struct SubMatInfo
+{
+    unsigned texId = 0;
+    unsigned texIdOn = 0;
+    float cr = 1.0f, cg = 1.0f, cb = 1.0f, ca = 1.0f;
+    bool hasEmissive = false;
+    bool alphaTest = false;
+    bool transparent = false;
+    bool doubleSided = false;
+    int flareIdx = -1;
+};
+
 inline float EvalAnimValue(const mini::SimAnim& a, const mini::RigSim& sim)
 {
     float v = 0.0f;
     switch (a.src)
     {
     case mini::SimAnim::STEERING_WHEEL: v = sim.steerState(); break;
-    case mini::SimAnim::ACCEL:          v = sim.throttleInput(); break;
-    case mini::SimAnim::BRAKES:         v = sim.brakeInput(); break;
-    case mini::SimAnim::CLUTCH:         v = sim.clutchInput(); break;
-    case mini::SimAnim::PARKING:        v = sim.controls.handbrake ? 1.0f : 0.0f; break;
-    case mini::SimAnim::SPEEDO:         v = sim.speedMs() * 3.6f; break;
-    case mini::SimAnim::TACHO:          v = sim.engineRpm(); break;
+    case mini::SimAnim::ACCEL:          v = -(sim.throttleInput() + 0.06f); break;
+    case mini::SimAnim::BRAKES:         v = -sim.brakeInput(); break;
+    case mini::SimAnim::CLUTCH:         v = -std::fabs(1.0f - sim.clutch()); break;
+    case mini::SimAnim::PARKING:        v = sim.controls.handbrake ? -1.0f : 0.0f; break;
+    case mini::SimAnim::SPEEDO:         v = -(sim.speedMs() * 3.6f / std::fmax(10.0f, sim.speedoMaxKph())) * 3.0f; break;
+    case mini::SimAnim::TACHO:          v = -(sim.engineRpm() / std::fmax(100.0f, sim.engineMaxRpm())); break;
     case mini::SimAnim::GEAR_NEUTRAL:   v = (sim.gear() == 0) ? 1.0f : 0.0f; break;
     case mini::SimAnim::GEAR_REVERSE:   v = (sim.gear() < 0) ? 1.0f : 0.0f; break;
     case mini::SimAnim::GEAR_FORWARD:   v = (sim.gear() == a.param) ? 1.0f : 0.0f; break;
     case mini::SimAnim::IGNITION:       v = sim.engineContact() ? 1.0f : 0.0f; break;
     case mini::SimAnim::DIFFLOCK:       v = sim.anyDiffLocked() ? 1.0f : 0.0f; break;
-    case mini::SimAnim::TORQUE:         v = sim.engineTorque(); break;
+    case mini::SimAnim::TORQUE:         v = -std::fmin(1.0f, std::fabs(sim.engineTorque()) / 2000.0f); break;
     case mini::SimAnim::SHIFT_BF:
-    case mini::SimAnim::SEQ_SHIFT:
-        v = (float)sim.gear();
+    {
+        int g = sim.gear();
+        v = (g < 0) ? 1.0f : (g == 0 ? 0.5f : (float)(g % 2));
         break;
+    }
     case mini::SimAnim::SHIFT_LR:
-        v = (sim.gear() < 0) ? -1.0f : (sim.gear() == 0 ? 0.0f : 1.0f);
+    {
+        int g = sim.gear();
+        v = (g == 0) ? -0.5f : (g < 0 ? 1.0f : (float)(-((g - 1) / 2)));
+        break;
+    }
+    case mini::SimAnim::SEQ_SHIFT:
+        v = -(float)(sim.gear() + 2) / 7.0f;
         break;
     default: break;
     }
-    if (a.lower <= a.upper && a.lower > -1e8f && a.upper < 1e8f)
-        v = std::fmin(std::fmax(v, a.lower), a.upper);
     return v * a.ratio;
-}
-
-inline void ApplyAnimsToTransform(const std::vector<mini::SimAnim>& anims, const mini::RigSim& sim,
-                                  mini::V3& localOff, M3& localRot)
-{
-    for (const mini::SimAnim& a : anims)
-    {
-        float val = EvalAnimValue(a, sim);
-        if (a.mode & mini::SimAnim::ROT_X) localRot = MulM3(localRot, EulerDegZYX(val, 0, 0));
-        if (a.mode & mini::SimAnim::ROT_Y) localRot = MulM3(localRot, EulerDegZYX(0, val, 0));
-        if (a.mode & mini::SimAnim::ROT_Z) localRot = MulM3(localRot, EulerDegZYX(0, 0, val));
-        if (a.mode & mini::SimAnim::OFF_X) localOff.x += val;
-        if (a.mode & mini::SimAnim::OFF_Y) localOff.y += val;
-        if (a.mode & mini::SimAnim::OFF_Z) localOff.z += val;
-    }
 }
 
 struct PropSub
 {
-    unsigned texId = 0;
+    SubMatInfo mat;
     unsigned vbo = 0, ibo = 0;
     int idxCount = 0;
-    bool transparent = false;
     std::vector<MeshVert> localVerts;
     std::vector<uint16_t> indices;
 };
@@ -370,39 +372,80 @@ struct PropRuntime
     std::vector<PropSub> subs;
     bool isWheel = false;
     std::vector<PropSub> wheelSubs;
+    float animRx = 0.0f, animRy = 0.0f, animRz = 0.0f;
+    float animOx = 0.0f, animOy = 0.0f, animOz = 0.0f;
+    std::vector<float> animDir;
     float modelMat[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
     float wheelModelMat[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
 
-    void build(const mini::SimProp& p, const RawMesh* rm, const std::vector<unsigned>& tids, const std::vector<bool>& trs,
-               const RawMesh* wrm, const std::vector<unsigned>& wtids, const std::vector<bool>& wtrs)
+    void build(const mini::SimProp& p, const RawMesh* rm, const std::vector<SubMatInfo>& smats,
+               const RawMesh* wrm, const std::vector<SubMatInfo>& wmats)
     {
         def = p;
+        animRx = p.rx; animRy = p.ry; animRz = p.rz;
+        animOx = p.ox; animOy = p.oy; animOz = p.oz;
+        animDir.assign(p.anims.size(), 1.0f);
         subs.clear(); wheelSubs.clear();
-        auto fill = [](const RawMesh* m, const std::vector<unsigned>& ts, const std::vector<bool>& tr, std::vector<PropSub>& out) {
+        auto fill = [](const RawMesh* m, const std::vector<SubMatInfo>& ms, std::vector<PropSub>& out) {
             if (!m) return;
             for (size_t si = 0; si < m->subs.size(); si++)
             {
                 PropSub ps;
-                ps.texId = (si < ts.size()) ? ts[si] : 0;
-                ps.transparent = (si < tr.size()) ? tr[si] : false;
+                if (si < ms.size()) ps.mat = ms[si];
                 ps.localVerts = m->subs[si].verts;
                 ps.indices = m->subs[si].indices;
                 ps.idxCount = (int)ps.indices.size();
                 out.push_back(std::move(ps));
             }
         };
-        fill(rm, tids, trs, subs);
+        fill(rm, smats, subs);
         isWheel = (p.has_dashboard && wrm != nullptr);
-        if (isWheel) fill(wrm, wtids, wtrs, wheelSubs);
+        if (isWheel) fill(wrm, wmats, wheelSubs);
     }
 
-    void update(const mini::RigSim& sim)
+    void update(const mini::RigSim& sim, float dt = 0.016f)
     {
         const auto& nodes = sim.nodes();
         if (nodes.empty()) return;
-        M3 baseRot = EulerDegZYX(def.rx, def.ry, def.rz);
-        mini::V3 pos{nodes[0].pos.x + def.ox, nodes[0].pos.y + def.oy, nodes[0].pos.z + def.oz};
-        M3 orient = baseRot;
+        float rx = animRx, ry = animRy, rz = animRz;
+        float ox = animOx, oy = animOy, oz = animOz;
+
+        for (size_t ai = 0; ai < def.anims.size(); ai++)
+        {
+            const mini::SimAnim& a = def.anims[ai];
+            float val = EvalAnimValue(a, sim) * (ai < animDir.size() ? animDir[ai] : 1.0f);
+            if (a.auto_animate)
+            {
+                float step = val * (dt * 2000.0f);
+                float lo = (a.lower == 0.0f) ? ((a.mode & (mini::SimAnim::ROT_X|mini::SimAnim::ROT_Y|mini::SimAnim::ROT_Z)) ? -180.0f : -10.0f) : a.lower;
+                float hi = (a.upper == 0.0f) ? ((a.mode & (mini::SimAnim::ROT_X|mini::SimAnim::ROT_Y|mini::SimAnim::ROT_Z)) ?  180.0f :  10.0f) : a.upper;
+                auto adv = [&](float& base, float cur) {
+                    float v = cur + step;
+                    if (v > hi) { if (a.no_flip) { v = hi; if (a.bounce) animDir[ai] *= -1.0f; } else v = lo; }
+                    if (v < lo) { if (a.no_flip) { v = lo; if (a.bounce) animDir[ai] *= -1.0f; } else v = hi; }
+                    base = v;
+                };
+                if (a.mode & mini::SimAnim::ROT_X) { adv(animRx, animRx); rx = animRx; }
+                if (a.mode & mini::SimAnim::ROT_Y) { adv(animRy, animRy); ry = animRy; }
+                if (a.mode & mini::SimAnim::ROT_Z) { adv(animRz, animRz); rz = animRz; }
+                if (a.mode & mini::SimAnim::OFF_X) { adv(animOx, animOx); ox = animOx; }
+                if (a.mode & mini::SimAnim::OFF_Y) { adv(animOy, animOy); oy = animOy; }
+                if (a.mode & mini::SimAnim::OFF_Z) { adv(animOz, animOz); oz = animOz; }
+            }
+            else
+            {
+                if (a.mode & mini::SimAnim::ROT_X) rx += val;
+                if (a.mode & mini::SimAnim::ROT_Y) ry += val;
+                if (a.mode & mini::SimAnim::ROT_Z) rz += val;
+                if (a.mode & mini::SimAnim::OFF_X) ox += val;
+                if (a.mode & mini::SimAnim::OFF_Y) oy += val;
+                if (a.mode & mini::SimAnim::OFF_Z) oz += val;
+            }
+        }
+
+        M3 rotM = EulerDegZYX(rx, ry, rz);
+        mini::V3 pos{nodes[0].pos.x + ox, nodes[0].pos.y + oy, nodes[0].pos.z + oz};
+        M3 orient = rotM;
 
         if (def.ref >= 0 && def.nx >= 0 && def.ny >= 0 &&
             def.ref < (int)nodes.size() && def.nx < (int)nodes.size() && def.ny < (int)nodes.size())
@@ -410,19 +453,10 @@ struct PropRuntime
             mini::V3 diffX = nodes[def.nx].pos - nodes[def.ref].pos;
             mini::V3 diffY = nodes[def.ny].pos - nodes[def.ref].pos;
             mini::V3 normal = mini::norm(mini::cross(diffY, diffX));
-            pos = nodes[def.ref].pos + diffX * def.ox + diffY * def.oy + normal * def.oz;
+            pos = nodes[def.ref].pos + diffX * ox + diffY * oy + normal * oz;
             mini::V3 refX = mini::norm(diffX);
             mini::V3 refY = mini::cross(refX, normal);
-            orient = MulM3(M3{refX, normal, refY}, baseRot);
-        }
-
-        if (!def.anims.empty())
-        {
-            mini::V3 aOff{0, 0, 0};
-            M3 aRot{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
-            ApplyAnimsToTransform(def.anims, sim, aOff, aRot);
-            pos += orient.mul(aOff);
-            orient = MulM3(orient, aRot);
+            orient = MulM3(M3{refX, normal, refY}, rotM);
         }
 
         MatFromM3Pos(orient, pos, modelMat);
@@ -448,11 +482,9 @@ struct FlexSubRuntime
         mini::V3 lc{0, 0, 0};
         mini::V3 ln{0, 1, 0};
     };
-    unsigned texId = 0;
+    SubMatInfo mat;
     unsigned vbo = 0, ibo = 0;
     bool gpuInited = false;
-    bool transparent = false;
-    bool doubleSided = false;
     std::vector<Locator> locs;
     std::vector<uint16_t> indices;
     std::vector<float> dynVerts;
@@ -463,7 +495,7 @@ struct FlexRuntime
     std::vector<FlexSubRuntime> subs;
 
     void build(const RawMesh& rm, const mini::SimFlexbody& def, const std::vector<mini::RigSim::N>& nodes,
-               const std::vector<unsigned>& subTexIds, const std::vector<bool>& subTransp, const std::vector<bool>& subDbl)
+               const std::vector<SubMatInfo>& subMats)
     {
         subs.clear();
         if (nodes.empty()) return;
@@ -494,9 +526,7 @@ struct FlexRuntime
         {
             const RawSubMesh& src = rm.subs[si];
             FlexSubRuntime fs;
-            fs.texId = (si < subTexIds.size()) ? subTexIds[si] : 0;
-            fs.transparent = (si < subTransp.size()) ? subTransp[si] : false;
-            fs.doubleSided = (si < subDbl.size()) ? subDbl[si] : false;
+            if (si < subMats.size()) fs.mat = subMats[si];
             fs.indices = src.indices;
             fs.locs.resize(src.verts.size());
             fs.dynVerts.resize(src.verts.size() * 8);
@@ -562,7 +592,7 @@ struct FlexRuntime
     }
 
     void buildWheelTyre(const RawMesh& rm, const mini::SimWheel& sw, const std::vector<mini::RigSim::N>& nodes,
-                        const std::vector<unsigned>& subTexIds, const std::vector<bool>& subTransp, const std::vector<bool>& subDbl)
+                        const std::vector<SubMatInfo>& subMats)
     {
         subs.clear();
         if (nodes.empty() || sw.rays <= 0 || sw.base + sw.rays * 2 > (int)nodes.size()) return;
@@ -586,9 +616,7 @@ struct FlexRuntime
         {
             const RawSubMesh& src = rm.subs[si];
             FlexSubRuntime fs;
-            fs.texId = (si < subTexIds.size()) ? subTexIds[si] : 0;
-            fs.transparent = (si < subTransp.size()) ? subTransp[si] : false;
-            fs.doubleSided = (si < subDbl.size()) ? subDbl[si] : false;
+            if (si < subMats.size()) fs.mat = subMats[si];
             fs.indices = src.indices;
             fs.locs.resize(src.verts.size());
             fs.dynVerts.resize(src.verts.size() * 8);
@@ -685,7 +713,7 @@ struct WheelMeshRuntime
     bool reverseRim = false;
     struct RimSub
     {
-        unsigned texId = 0;
+        SubMatInfo mat;
         unsigned vbo = 0, ibo = 0;
         int idxCount = 0;
         std::vector<MeshVert> localVerts;
@@ -703,7 +731,7 @@ struct WheelMeshRuntime
     std::vector<float> tireVerts;
 
     void build(int wIdx, const mini::RigSim::W& w, bool revRim, float rimR,
-               const RawMesh* rimMesh, const std::vector<unsigned>& rimTexIds, unsigned tTexId, bool procTire = true)
+               const RawMesh* rimMesh, const std::vector<SubMatInfo>& rimMats, unsigned tTexId, bool procTire = true)
     {
         wheelIdx = wIdx; reverseRim = revRim; rimRadius = rimR > 0.01f ? rimR : w.radius * 0.6f;
         tireTexId = tTexId;
@@ -717,7 +745,7 @@ struct WheelMeshRuntime
             for (size_t si = 0; si < rimMesh->subs.size(); si++)
             {
                 RimSub rs;
-                rs.texId = (si < rimTexIds.size()) ? rimTexIds[si] : 0;
+                if (si < rimMats.size()) rs.mat = rimMats[si];
                 rs.localVerts = rimMesh->subs[si].verts;
                 rs.indices = rimMesh->subs[si].indices;
                 rs.idxCount = (int)rs.indices.size();

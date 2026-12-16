@@ -279,6 +279,7 @@ void Game::setModDirs(const std::vector<std::string>& dirs)
 
 void Game::setAssetManager(AAssetManager* mgr)
 {
+    SetModAssetManager(mgr);
     sound_.init(mgr);
 }
 
@@ -528,32 +529,94 @@ unsigned Game::loadTexByName(Actor& a, const std::string& texName, bool& outAlph
     return lt.glTex;
 }
 
-unsigned Game::resolveMaterial(Actor& a, const std::string& matName, bool& outTransp, bool& outAlphaTest, bool& outDbl)
+bool Game::isFlareActive(const mini::RigSim& sim, int flareIdx) const
 {
-    outTransp = false; outAlphaTest = false; outDbl = false;
-    if (matName.empty()) return 0;
+    const auto& fls = sim.flares();
+    if (flareIdx < 0 || flareIdx >= (int)fls.size()) return false;
+    const auto& fl = fls[flareIdx];
+    int hl = sim.headlightMode(), bl = sim.blinkMode();
+    bool brk = (sim.brakeInput() > 0.05f || sim.controls.brake > 0.05f);
+    bool rev = (sim.hasEngine() && sim.gear() < 0 && sim.engineRunning());
+    bool on = false;
+    switch (fl.type)
+    {
+    case mini::SimFlare::HEADLIGHT:     on = (hl >= 1); break;
+    case mini::SimFlare::HIGH_BEAM:     on = (hl >= 2); break;
+    case mini::SimFlare::FOG_LIGHT:     on = sim.foglights(); break;
+    case mini::SimFlare::SIDELIGHT:     on = (hl >= 1); break;
+    case mini::SimFlare::TAIL_LIGHT:    on = (hl >= 1); break;
+    case mini::SimFlare::BRAKE_LIGHT:   on = brk; break;
+    case mini::SimFlare::REVERSE_LIGHT: on = rev; break;
+    case mini::SimFlare::BLINKER_LEFT:  on = (bl == 1 || bl == 3); break;
+    case mini::SimFlare::BLINKER_RIGHT: on = (bl == 2 || bl == 3); break;
+    case mini::SimFlare::USER:          on = (hl >= 1); break;
+    case mini::SimFlare::DASHBOARD:     on = (hl >= 1); break;
+    }
+    if (!on) return false;
+    if (fl.blink_delay > 0.01f && std::fmod(lightAnimSec_, (double)fl.blink_delay * 2.0) >= (double)fl.blink_delay) return false;
+    return true;
+}
+
+ogremesh::SubMatInfo Game::resolveMaterial(Actor& a, const std::string& matName,
+                                           const std::vector<std::pair<std::string, std::string>>& texAliases)
+{
+    ogremesh::SubMatInfo sm;
+    if (matName.empty()) return sm;
     std::string key = tex::LowerStr(matName);
-    if (key.find("renderdash") != std::string::npos) return renderdashTex_;
-    if (key == "invisible" || key.find("gavrilinvis") != std::string::npos) { outTransp = true; return 0; }
-    std::string texFile;
+    if (key.find("renderdash") != std::string::npos) { sm.texId = renderdashTex_; return sm; }
+    if (key == "invisible" || key.find("gavrilinvis") != std::string::npos || key.find("tracks/trans") != std::string::npos)
+    { sm.transparent = true; sm.ca = 0.0f; return sm; }
+
+    for (const auto& mf : a.model.material_flares)
+        if (tex::LowerStr(mf.material_name) == key) { sm.flareIdx = mf.flare_idx; break; }
+
+    std::string texFile, texFileOn;
     auto it = a.materials.find(key);
     if (it != a.materials.end())
     {
         texFile = it->second.diffuseTex;
-        outTransp = it->second.transparent;
-        outAlphaTest = it->second.alphaTest;
-        outDbl = it->second.doubleSided;
+        texFileOn = it->second.diffuseTexOn;
+        sm.transparent = it->second.transparent;
+        sm.alphaTest = it->second.alphaTest;
+        sm.doubleSided = it->second.doubleSided;
+        if (it->second.hasDiffuse) { sm.cr = it->second.dr; sm.cg = it->second.dg; sm.cb = it->second.db; sm.ca = it->second.da; }
+        sm.hasEmissive = it->second.hasEmissive;
     }
     else
     {
         texFile = matName;
     }
+
+    if (!texAliases.empty())
+    {
+        std::string lt = tex::LowerStr(texFile);
+        for (const auto& al : texAliases)
+        {
+            if (texFile.empty() || tex::LowerStr(al.first) == lt ||
+                tex::LowerStr(al.first).find("diff") != std::string::npos ||
+                tex::LowerStr(al.first).find("base") != std::string::npos)
+            { texFile = al.second; break; }
+        }
+    }
+
     bool texAlpha = false;
-    unsigned tid = loadTexByName(a, texFile, texAlpha);
-    if (!outTransp && !outAlphaTest && texAlpha &&
-        (key.find("glass") != std::string::npos || key.find("window") != std::string::npos))
-        outTransp = true;
-    return tid;
+    sm.texId = loadTexByName(a, texFile, texAlpha);
+    if (!texFileOn.empty())
+    {
+        bool ta2 = false;
+        sm.texIdOn = loadTexByName(a, texFileOn, ta2);
+    }
+    if (sm.texId == 0 && !texFile.empty() && texFileOn.empty())
+    {
+        // Если anim_texture _0 не нашёлся, пробуем базовое имя без _0
+        size_t p0 = texFile.rfind("_0.");
+        if (p0 != std::string::npos)
+            sm.texId = loadTexByName(a, texFile.substr(0, p0) + texFile.substr(p0 + 2), texAlpha);
+    }
+    if (!sm.transparent && !sm.alphaTest && texAlpha &&
+        (key.find("glass") != std::string::npos || key.find("window") != std::string::npos || key.find("wind") != std::string::npos))
+        sm.transparent = true;
+    return sm;
 }
 
 void Game::loadActorAssets(Actor& a)
@@ -594,16 +657,11 @@ void Game::loadActorAssets(Actor& a)
     {
         const ogremesh::RawMesh* rm = getMesh(fb.mesh_name);
         if (!rm) continue;
-        std::vector<unsigned> tids(rm->subs.size(), 0);
-        std::vector<bool> trs(rm->subs.size(), false), dbls(rm->subs.size(), false);
+        std::vector<ogremesh::SubMatInfo> smats(rm->subs.size());
         for (size_t si = 0; si < rm->subs.size(); si++)
-        {
-            bool at = false, tr = false, db = false;
-            tids[si] = resolveMaterial(a, rm->subs[si].material, tr, at, db);
-            trs[si] = tr; dbls[si] = db;
-        }
+            smats[si] = resolveMaterial(a, rm->subs[si].material, rm->subs[si].texAliases);
         ogremesh::FlexRuntime fr;
-        fr.build(*rm, fb, nodes, tids, trs, dbls);
+        fr.build(*rm, fb, nodes, smats);
         a.flexes.push_back(std::move(fr));
     }
 
@@ -612,30 +670,21 @@ void Game::loadActorAssets(Actor& a)
         const ogremesh::RawMesh* rm = getMesh(pr.mesh_name);
         const ogremesh::RawMesh* wrm = pr.has_dashboard ? getMesh(pr.wheel_mesh) : nullptr;
         if (!rm && !wrm) continue;
-        std::vector<unsigned> tids, wtids;
-        std::vector<bool> trs, wtrs;
+        std::vector<ogremesh::SubMatInfo> smats, wmats;
         if (rm)
         {
-            tids.resize(rm->subs.size(), 0); trs.resize(rm->subs.size(), false);
+            smats.resize(rm->subs.size());
             for (size_t si = 0; si < rm->subs.size(); si++)
-            {
-                bool at = false, tr = false, db = false;
-                tids[si] = resolveMaterial(a, rm->subs[si].material, tr, at, db);
-                trs[si] = tr;
-            }
+                smats[si] = resolveMaterial(a, rm->subs[si].material, rm->subs[si].texAliases);
         }
         if (wrm)
         {
-            wtids.resize(wrm->subs.size(), 0); wtrs.resize(wrm->subs.size(), false);
+            wmats.resize(wrm->subs.size());
             for (size_t si = 0; si < wrm->subs.size(); si++)
-            {
-                bool at = false, tr = false, db = false;
-                wtids[si] = resolveMaterial(a, wrm->subs[si].material, tr, at, db);
-                wtrs[si] = tr;
-            }
+                wmats[si] = resolveMaterial(a, wrm->subs[si].material, wrm->subs[si].texAliases);
         }
         ogremesh::PropRuntime prt;
-        prt.build(pr, rm, tids, trs, wrm, wtids, wtrs);
+        prt.build(pr, rm, smats, wrm, wmats);
         a.props.push_back(std::move(prt));
     }
 
@@ -646,19 +695,15 @@ void Game::loadActorAssets(Actor& a)
         const auto& sw = a.model.wheel_list[wi];
         const ogremesh::RawMesh* rm = getMesh(sw.mesh_name);
         if (!sw.is_flexwheel && !rm && sw.material_name.empty()) continue;
-        std::vector<unsigned> rimTids;
+        std::vector<ogremesh::SubMatInfo> rimMats;
         if (rm)
         {
-            rimTids.resize(rm->subs.size(), 0);
+            rimMats.resize(rm->subs.size());
             for (size_t si = 0; si < rm->subs.size(); si++)
-            {
-                bool tr = false, at = false, db = false;
-                rimTids[si] = resolveMaterial(a, rm->subs[si].material, tr, at, db);
-            }
+                rimMats[si] = resolveMaterial(a, rm->subs[si].material, rm->subs[si].texAliases);
         }
-        bool tr = false, at = false, db = false;
-        unsigned tireTid = sw.is_flexwheel ? 0 : resolveMaterial(a, sw.material_name, tr, at, db);
-        a.wheelMeshes[wi].build((int)wi, a.sim.wheels()[wi], sw.side_left, sw.rim_radius, rm, rimTids, tireTid, !sw.is_flexwheel);
+        unsigned tireTid = sw.is_flexwheel ? 0 : resolveMaterial(a, sw.material_name).texId;
+        a.wheelMeshes[wi].build((int)wi, a.sim.wheels()[wi], sw.side_left, sw.rim_radius, rm, rimMats, tireTid, !sw.is_flexwheel);
         a.wheelHasMesh[wi] = true;
 
         if (sw.is_flexwheel && !sw.tyre_mesh_name.empty())
@@ -669,16 +714,11 @@ void Game::loadActorAssets(Actor& a)
                 const ogremesh::RawMesh* trm = getMesh(sw.tyre_mesh_name);
                 if (trm)
                 {
-                    std::vector<unsigned> tids(trm->subs.size(), 0);
-                    std::vector<bool> trs(trm->subs.size(), false), dbls(trm->subs.size(), false);
+                    std::vector<ogremesh::SubMatInfo> tmats(trm->subs.size());
                     for (size_t si = 0; si < trm->subs.size(); si++)
-                    {
-                        bool at2 = false, tr2 = false, db2 = false;
-                        tids[si] = resolveMaterial(a, trm->subs[si].material, tr2, at2, db2);
-                        trs[si] = tr2; dbls[si] = db2;
-                    }
+                        tmats[si] = resolveMaterial(a, trm->subs[si].material, trm->subs[si].texAliases);
                     ogremesh::FlexRuntime tfr;
-                    tfr.buildWheelTyre(*trm, sw, nodes, tids, trs, dbls);
+                    tfr.buildWheelTyre(*trm, sw, nodes, tmats);
                     a.flexes.push_back(std::move(tfr));
                 }
             }
@@ -686,10 +726,12 @@ void Game::loadActorAssets(Actor& a)
     }
 
     std::string lsub = tex::LowerStr(a.model.submesh_material);
-    bool subTr = false, subDbl = false;
-    a.submeshTex = resolveMaterial(a, a.model.submesh_material, subTr, a.submeshAlphaTest, subDbl);
+    ogremesh::SubMatInfo subM = resolveMaterial(a, a.model.submesh_material);
+    a.submeshTex = subM.texId;
+    a.submeshAlphaTest = subM.alphaTest;
     bool isHiddenMat = lsub.empty() || lsub.find("tracks/semi") != std::string::npos ||
-                       lsub.find("tracks/trans") != std::string::npos || lsub.find("invisible") != std::string::npos;
+                       lsub.find("tracks/trans") != std::string::npos || lsub.find("invisible") != std::string::npos ||
+                       lsub.find("gavrilinvis") != std::string::npos;
     a.drawSubmesh = !a.sim.submeshTris().empty() && (a.flexes.empty() || (!isHiddenMat && a.submeshTex != 0));
 
     if (!a.sim.submeshTris().empty())
@@ -3070,7 +3112,7 @@ bool Game::spawnRemoteActor(const rornet::NetEvent& ev)
     const ModEntry& e = scan_.entries[foundIdx];
     std::string data, err;
     if (!ReadModEntry(e, data, err)) return false;
-    LoadedRig r = LoadRigFromMemory(e.inner.empty() ? e.source : e.inner, data);
+    LoadedRig r = LoadRigFromMemory(e.inner.empty() ? e.source : e.inner, data, ev.sectionconfig);
     if (!r.ok) return false;
 
     Actor a;
@@ -3102,7 +3144,10 @@ void Game::syncLocalNetStreams()
         {
             size_t sl = a.entry.source.find_last_of("/\\");
             std::string bname = (sl == std::string::npos) ? a.entry.source : a.entry.source.substr(sl + 1);
-            std::string bq = a.entry.inner.empty() ? bname : (bname + ":" + a.entry.inner);
+            std::string inn = a.entry.inner;
+            size_t isl = inn.find_last_of("/\\");
+            if (isl != std::string::npos) inn = inn.substr(isl + 1);
+            std::string bq = inn.empty() ? bname : (bname + ":" + inn);
             a.netStreamId = net_.registerActorStream(bq, a.model.section_config);
         }
         if (a.netStreamId != 0 && (netClockSec_ - a.lastNetSendSec) >= 0.08)
@@ -3350,7 +3395,7 @@ void Game::drawScene(double dt)
             fl.update(nodes);
             for (auto& fs : fl.subs) syncDynMeshGPU(fs.dynVerts, fs.indices, fs.vbo, fs.ibo, fs.gpuInited);
         }
-        for (auto& pr : a.props) pr.update(a.sim);
+        for (auto& pr : a.props) pr.update(a.sim, (float)dt);
         for (size_t wi = 0; wi < a.wheelMeshes.size() && wi < a.sim.wheels().size(); wi++)
         {
             if (!a.wheelHasMesh[wi]) continue;
@@ -3360,6 +3405,17 @@ void Game::drawScene(double dt)
                 syncDynMeshGPU(wm.tireVerts, wm.tireIndices, wm.tireVbo, wm.tireIbo, wm.tireGpuInited);
         }
 
+        auto drawMatSub = [&](unsigned vbo, unsigned ibo, int idxCnt, const ogremesh::SubMatInfo& m, const float* matMvp, const float* modM, float alphaOv) {
+            if (m.ca <= 0.01f) return;
+            bool flOn = (m.flareIdx >= 0) && isFlareActive(a.sim, m.flareIdx);
+            unsigned tid = (flOn && m.texIdOn) ? m.texIdOn : m.texId;
+            bool em = flOn || (m.flareIdx < 0 && m.hasEmissive);
+            glUseProgram(progTex_);
+            glUniform1f(locTexEmissive_, em ? 1.0f : 0.0f);
+            drawStaticSub(vbo, ibo, idxCnt, tid, matMvp, m.cr, m.cg, m.cb, alphaOv < 1.0f ? std::min(m.ca, alphaOv) : m.ca, m.alphaTest, modM);
+            if (em) glUniform1f(locTexEmissive_, 0.0f);
+        };
+
         drawSubmesh3D(a);
         for (size_t wi = 0; wi < a.wheelMeshes.size(); wi++)
         {
@@ -3368,53 +3424,69 @@ void Game::drawScene(double dt)
             float rimMvp[16];
             mul4(mvp_, wm.rimModelMat, rimMvp);
             for (const auto& rs : wm.rimSubs)
-                drawStaticSub(rs.vbo, rs.ibo, rs.idxCount, rs.texId, rimMvp, 1, 1, 1, 1, false, wm.rimModelMat);
+                if (!rs.mat.transparent) drawMatSub(rs.vbo, rs.ibo, rs.idxCount, rs.mat, rimMvp, wm.rimModelMat, 1.0f);
             if (wm.hasProcTire && !wm.tireIndices.empty())
                 drawStaticSub(wm.tireVbo, wm.tireIbo, (int)wm.tireIndices.size(), wm.tireTexId, mvp_, 1, 1, 1, 1, false);
         }
         for (const auto& fl : a.flexes)
             for (const auto& fs : fl.subs)
-                if (!fs.transparent)
-                    drawStaticSub(fs.vbo, fs.ibo, (int)fs.indices.size(), fs.texId, mvp_, 1, 1, 1, 1, false);
+                if (!fs.mat.transparent)
+                    drawMatSub(fs.vbo, fs.ibo, (int)fs.indices.size(), fs.mat, mvp_, nullptr, 1.0f);
         for (const auto& pr : a.props)
         {
             float pMvp[16]; mul4(mvp_, pr.modelMat, pMvp);
             for (const auto& ps : pr.subs)
-                if (!ps.transparent)
-                    drawStaticSub(ps.vbo, ps.ibo, ps.idxCount, ps.texId, pMvp, 1, 1, 1, 1, false, pr.modelMat);
+                if (!ps.mat.transparent)
+                    drawMatSub(ps.vbo, ps.ibo, ps.idxCount, ps.mat, pMvp, pr.modelMat, 1.0f);
             if (pr.isWheel)
             {
                 float wMvp[16]; mul4(mvp_, pr.wheelModelMat, wMvp);
                 for (const auto& ws : pr.wheelSubs)
-                    if (!ws.transparent)
-                        drawStaticSub(ws.vbo, ws.ibo, ws.idxCount, ws.texId, wMvp, 1, 1, 1, 1, false, pr.wheelModelMat);
+                    if (!ws.mat.transparent)
+                        drawMatSub(ws.vbo, ws.ibo, ws.idxCount, ws.mat, wMvp, pr.wheelModelMat, 1.0f);
             }
         }
     }
 
-    // Прозрачные стёкла у всех машин
+    // Прозрачные стёкла, линзы и фары у всех машин
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glDepthMask(GL_FALSE);
     for (const Actor& a : actors_)
     {
         if (a.unstable) continue;
+        auto drawMatSubT = [&](unsigned vbo, unsigned ibo, int idxCnt, const ogremesh::SubMatInfo& m, const float* matMvp, const float* modM) {
+            if (m.ca <= 0.01f) return;
+            bool flOn = (m.flareIdx >= 0) && isFlareActive(a.sim, m.flareIdx);
+            unsigned tid = (flOn && m.texIdOn) ? m.texIdOn : m.texId;
+            bool em = flOn || (m.flareIdx < 0 && m.hasEmissive);
+            glUseProgram(progTex_);
+            glUniform1f(locTexEmissive_, em ? 1.0f : 0.0f);
+            drawStaticSub(vbo, ibo, idxCnt, tid, matMvp, m.cr, m.cg, m.cb, std::min(m.ca, 0.94f), m.alphaTest, modM);
+            if (em) glUniform1f(locTexEmissive_, 0.0f);
+        };
+        for (const auto& wm : a.wheelMeshes)
+        {
+            float rimMvp[16]; mul4(mvp_, wm.rimModelMat, rimMvp);
+            for (const auto& rs : wm.rimSubs)
+                if (rs.mat.transparent) drawMatSubT(rs.vbo, rs.ibo, rs.idxCount, rs.mat, rimMvp, wm.rimModelMat);
+        }
         for (const auto& fl : a.flexes)
             for (const auto& fs : fl.subs)
-                if (fs.transparent)
-                    drawStaticSub(fs.vbo, fs.ibo, (int)fs.indices.size(), fs.texId, mvp_, 1, 1, 1, 0.92f, false);
+                if (fs.mat.transparent)
+                    drawMatSubT(fs.vbo, fs.ibo, (int)fs.indices.size(), fs.mat, mvp_, nullptr);
         for (const auto& pr : a.props)
         {
             float pMvp[16]; mul4(mvp_, pr.modelMat, pMvp);
             for (const auto& ps : pr.subs)
-                if (ps.transparent)
-                    drawStaticSub(ps.vbo, ps.ibo, ps.idxCount, ps.texId, pMvp, 1, 1, 1, 0.92f, false, pr.modelMat);
+                if (ps.mat.transparent)
+                    drawMatSubT(ps.vbo, ps.ibo, ps.idxCount, ps.mat, pMvp, pr.modelMat);
             if (pr.isWheel)
             {
                 float wMvp[16]; mul4(mvp_, pr.wheelModelMat, wMvp);
                 for (const auto& ws : pr.wheelSubs)
-                    if (ws.transparent)
-                        drawStaticSub(ws.vbo, ws.ibo, ws.idxCount, ws.texId, wMvp, 1, 1, 1, 0.92f, false, pr.wheelModelMat);
+                    if (ws.mat.transparent)
+                        drawMatSubT(ws.vbo, ws.ibo, ws.idxCount, ws.mat, wMvp, pr.wheelModelMat);
             }
         }
     }

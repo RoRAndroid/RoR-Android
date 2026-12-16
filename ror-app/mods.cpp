@@ -11,6 +11,9 @@
 #include <unordered_map>
 #include <sys/stat.h>
 #include <sys/types.h>
+#ifdef __ANDROID__
+#include <android/asset_manager.h>
+#endif
 
 static std::string Lower(std::string s)
 {
@@ -73,6 +76,57 @@ struct ZipCache
     }
 };
 static ZipCache g_zipCache;
+#ifdef __ANDROID__
+static AAssetManager* g_assetMgr = nullptr;
+#endif
+
+void SetModAssetManager(void* mgr)
+{
+#ifdef __ANDROID__
+    g_assetMgr = static_cast<AAssetManager*>(mgr);
+#else
+    (void)mgr;
+#endif
+}
+
+static bool ReadBuiltinFile(const std::string& relPath, std::string& outData)
+{
+    outData.clear();
+#ifdef __ANDROID__
+    if (!g_assetMgr) return false;
+    AAsset* a = AAssetManager_open(g_assetMgr, relPath.c_str(), AASSET_MODE_BUFFER);
+    if (!a) return false;
+    off_t len = AAsset_getLength(a);
+    if (len > 0)
+    {
+        outData.resize((size_t)len);
+        AAsset_read(a, &outData[0], (size_t)len);
+    }
+    AAsset_close(a);
+    return !outData.empty();
+#else
+    std::string p = relPath;
+    if (p.rfind("ror_res/", 0) == 0) p = "ror-parser/rigs-of-rods/resources/" + p.substr(8);
+    std::ifstream f(p, std::ios::binary);
+    if (!f) f.open("../" + p, std::ios::binary);
+    if (!f) return false;
+    std::stringstream ss; ss << f.rdbuf(); outData = ss.str();
+    return !outData.empty();
+#endif
+}
+
+static bool ReadBuiltinAssetByName(const std::string& assetName, std::string& outData)
+{
+    std::string bn = BaseName(assetName);
+    std::string lbn = Lower(bn);
+    static const char* prefixes[] = {"ror_res/", "ror_res/meshes/", "ror_res/textures/", "ror_res/materials/"};
+    for (const char* p : prefixes)
+    {
+        if (ReadBuiltinFile(std::string(p) + bn, outData)) return true;
+        if (lbn != bn && ReadBuiltinFile(std::string(p) + lbn, outData)) return true;
+    }
+    return false;
+}
 
 void CloseModZipCache()
 {
@@ -236,9 +290,9 @@ bool ReadModAsset(const ModEntry& e, const std::string& assetName, std::string& 
                 closedir(d);
             }
         }
-        if (!f) return false;
+        if (!f) return ReadBuiltinAssetByName(assetName, outData);
         std::stringstream ss; ss << f.rdbuf(); outData = ss.str();
-        return !outData.empty();
+        return !outData.empty() || ReadBuiltinAssetByName(assetName, outData);
     }
 
     std::lock_guard<std::mutex> lk(g_zipCache.mtx);
@@ -258,12 +312,25 @@ bool ReadModAsset(const ModEntry& e, const std::string& assetName, std::string& 
         void* p = mz_zip_reader_extract_to_heap(&g_zipCache.zip, (mz_uint)bestIdx, &sz, 0);
         if (p) { outData.assign((const char*)p, sz); mz_free(p); ok = !outData.empty(); }
     }
+    if (!ok) ok = ReadBuiltinAssetByName(assetName, outData);
     return ok;
 }
 
 void ReadModMaterials(const ModEntry& e, std::vector<std::string>& outScripts)
 {
     outScripts.clear();
+    static const char* builtinMats[] = {
+        "ror_res/materials/ror.material",
+        "ror_res/materials/general.material",
+        "ror_res/materials/runway.material",
+        "ror_res/materials/eurosigns.material",
+        "ror_res/materials/trafficlights.material"
+    };
+    for (const char* bm : builtinMats)
+    {
+        std::string txt;
+        if (ReadBuiltinFile(bm, txt)) outScripts.push_back(std::move(txt));
+    }
     if (e.inner.empty())
     {
         std::string dir = DirName(e.source);

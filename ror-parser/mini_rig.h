@@ -176,6 +176,11 @@ struct SimNode
     float x = 0, y = 0, z = 0;
     float mass = 0;
     bool tyre = false;
+    bool rim = false;
+    bool immovable = false;
+    bool no_ground_contact = false;
+    bool is_cinecam = false;
+    float cinecam_mass = 20.0f;
     bool loaded = false;
     bool override_mass = false;
     float friction = 1.0f;
@@ -195,11 +200,49 @@ struct SimBeam
     bool is_virtual = false;
     bool is_rope = false;
     bool is_support = false;
+    int shock_kind = 0; // 0=none, 1=SHOCK1, 2=SHOCK2, 3=SHOCK3
+    int shock_idx = -1;
+    float shortbound = 0.0f;
     float longbound = 4.0f;
     bool hydro = false;
     bool hydro_dir = false;
     bool hydro_speed_coupled = false;
     float hydro_speed = 0;
+};
+
+struct SimShock
+{
+    float sbd_spring = 9000000.0f;
+    float sbd_damp = 12000.0f;
+    bool soft_bump = false;
+    float spring_in = 0.0f, damp_in = 0.0f, sprog_in = 0.0f, dprog_in = 0.0f;
+    float spring_out = 0.0f, damp_out = 0.0f, sprog_out = 0.0f, dprog_out = 0.0f;
+    float split_in = 0.0f, dslow_in = 1.0f, dfast_in = 1.0f;
+    float split_out = 0.0f, dslow_out = 1.0f, dfast_out = 1.0f;
+};
+
+struct SimRailGroup
+{
+    unsigned int id = 0;
+    std::vector<int> beam_indices;
+    bool is_loop = false;
+};
+
+struct SimSlideNode
+{
+    int slide_node = -1;
+    int rail_idx = -1;
+    float spring_rate = 9000000.0f;
+    float break_force = 1e30f;
+    float tolerance = 0.0f;
+    float attach_rate = 1.0f;
+    float attach_dist = 0.1f;
+};
+
+struct SimMaterialFlare
+{
+    int flare_idx = 0;
+    std::string material_name;
 };
 
 struct SimTri
@@ -254,6 +297,9 @@ struct SimAnim
     float ratio = 1.0f;
     float lower = -1e9f, upper = 1e9f;
     int param = 0;
+    bool auto_animate = false;
+    bool no_flip = false;
+    bool bounce = false;
 };
 
 struct SimProp
@@ -410,6 +456,11 @@ struct RigModel
     bool tc_on = false; float tc_ratio = 1.0f, tc_pulse_time = 1.0f / 2000.0f;
     bool alb_on = false; float alb_ratio = 1.0f, alb_minspeed = 0.5f, alb_pulse_time = 1.0f / 2000.0f;
     struct SimSoundSource { int node = 0; std::string template_name; };
+    std::vector<SimShock> shocks;
+    std::vector<SimRailGroup> rail_groups;
+    std::vector<SimSlideNode> slidenodes;
+    std::vector<SimMaterialFlare> material_flares;
+    float speedo_max_kph = 140.0f;
     std::vector<SimSoundSource> soundsources;
     bool disable_default_sounds = false;
 };
@@ -492,9 +543,9 @@ class RigSim
 {
 public:
     enum DragMode { DRAG_AREA, DRAG_ROR };
-    struct N { V3 pos, vel, force; float mass; bool tyre; float friction; int lockgroup; std::string name; };
+    struct N { V3 pos, vel, force; float mass; bool tyre; bool rim; bool immovable; bool no_ground_contact; bool cab_node; float friction; int lockgroup; std::string name; };
     struct B { int n1, n2; float k, d, L, ref; bool hydro, dir, speed; float hspeed;
-              bool is_rope = false, is_support = false; float longbound = 4.0f;
+              bool is_rope = false, is_support = false; int shock_kind = 0, shock_idx = -1; float shortbound = 0.0f, longbound = 4.0f;
               bool deformable = false, broken = false, disabled = false;
               float maxpos = 1e30f, maxneg = -1e30f, minmax = 1e30f, strength = 1e30f, plastic = 0, stress = 0; };
     struct W { int a1, a2, base, rays; float radius, mass; int prop; bool braked; float speed;
@@ -535,18 +586,22 @@ public:
 
         for (const SimNode& s : m.nodes)
         {
-            float nm = (std::isfinite(s.mass) && s.mass >= 0.5f) ? s.mass : 5.0f;
-            nodes_.push_back(N{{s.x + spawnX, s.y + shiftY, s.z + spawnZ}, {0, 0, 0}, {0, 0, 0}, nm, s.tyre, s.friction, s.lockgroup, s.name});
+            float nm = (std::isfinite(s.mass) && s.mass > 0.01f) ? s.mass : 0.05f;
+            nodes_.push_back(N{{s.x + spawnX, s.y + shiftY, s.z + spawnZ}, {0, 0, 0}, {0, 0, 0}, nm, s.tyre, s.rim, s.immovable, s.no_ground_contact, false, s.friction, s.lockgroup, s.name});
             total_mass_ += nm;
         }
         if (total_mass_ < 100.0f) total_mass_ = 1000.0f;
+        shocks_ = m.shocks;
+        speedo_max_kph_ = m.speedo_max_kph > 1.0f ? m.speedo_max_kph : 140.0f;
         std::vector<int> beamRemap(m.beams.size(), -1);
         for (size_t bi = 0; bi < m.beams.size(); bi++)
         {
             const SimBeam& b = m.beams[bi];
             if (b.is_virtual) continue;
             B nb{b.n1, b.n2, b.k, b.d, b.L, b.L, b.hydro, b.hydro_dir, b.hydro_speed_coupled, b.hydro_speed};
-            nb.is_rope = b.is_rope; nb.is_support = b.is_support; nb.longbound = b.longbound;
+            nb.is_rope = b.is_rope; nb.is_support = b.is_support;
+            nb.shock_kind = b.shock_kind; nb.shock_idx = b.shock_idx;
+            nb.shortbound = b.shortbound; nb.longbound = b.longbound;
             if (b.deformable)
             {
                 nb.deformable = true; nb.maxpos = b.deform; nb.maxneg = -b.deform;
@@ -556,6 +611,43 @@ public:
             beams_.push_back(nb);
         }
         submesh_tris_ = m.submesh_tris;
+        for (const SimTri& tr : submesh_tris_)
+        {
+            if (tr.n0 >= 0 && tr.n0 < (int)nodes_.size()) nodes_[tr.n0].cab_node = true;
+            if (tr.n1 >= 0 && tr.n1 < (int)nodes_.size()) nodes_[tr.n1].cab_node = true;
+            if (tr.n2 >= 0 && tr.n2 < (int)nodes_.size()) nodes_[tr.n2].cab_node = true;
+        }
+        node_active_beams_.assign(nodes_.size(), 0);
+        for (const B& b : beams_)
+            if (!b.disabled && !b.broken && !b.is_rope && !b.is_support && b.shock_kind == 0)
+            { node_active_beams_[b.n1]++; node_active_beams_[b.n2]++; }
+        rails_.clear(); slidenodes_.clear();
+        for (const SimRailGroup& rg : m.rail_groups)
+        {
+            RailRuntime rr; rr.is_loop = rg.is_loop;
+            for (int ob : rg.beam_indices)
+                if (ob >= 0 && ob < (int)beamRemap.size() && beamRemap[ob] >= 0) rr.beams.push_back(beamRemap[ob]);
+            rails_.push_back(std::move(rr));
+        }
+        for (const SimSlideNode& sn : m.slidenodes)
+        {
+            if (sn.slide_node < 0 || sn.slide_node >= (int)nodes_.size() || sn.rail_idx < 0 || sn.rail_idx >= (int)rails_.size()) continue;
+            if (rails_[sn.rail_idx].beams.empty()) continue;
+            SlideRuntime sr; sr.def = sn;
+            sr.cur_seg = 0;
+            float bestD2 = 1e30f;
+            const auto& rbs = rails_[sn.rail_idx].beams;
+            for (int si = 0; si < (int)rbs.size(); si++)
+            {
+                const B& sb = beams_[rbs[si]];
+                V3 a = nodes_[sb.n1].pos, c = nodes_[sb.n2].pos, p = nodes_[sn.slide_node].pos;
+                V3 ab = c - a; float l2 = dot(ab, ab);
+                float t = (l2 > 1e-10f) ? std::fmax(0.0f, std::fmin(1.0f, dot(p - a, ab) / l2)) : 0.0f;
+                V3 q = a + ab * t; float d2 = dot(p - q, p - q);
+                if (d2 < bestD2) { bestD2 = d2; sr.cur_seg = si; }
+            }
+            slidenodes_.push_back(sr);
+        }
         bool any_driven = false;
         for (const SimWheel& w : m.wheel_list) if (w.propulsion != 0) any_driven = true;
         for (const SimWheel& w : m.wheel_list)
@@ -753,21 +845,27 @@ public:
         float bx0 = 1e9f, by0 = 1e9f, bz0 = 1e9f, bx1 = -1e9f, by1 = -1e9f, bz1 = -1e9f;
         for (N& n : nodes_)
         {
-            if (useTerr)
+            if (!n.no_ground_contact)
             {
-                float gy = 0.0f; V3 gn{0, 1, 0};
-                terrain->sample(n.pos.x, n.pos.z, gy, gn);
-                if (n.pos.y <= gy) contact(n, gn, gy - n.pos.y, dt);
-                if (terrain->colW > 0) staticMeshContact(n, dt);
+                if (useTerr)
+                {
+                    float gy = 0.0f; V3 gn{0, 1, 0};
+                    terrain->sample(n.pos.x, n.pos.z, gy, gn);
+                    if (n.pos.y <= gy) contact(n, gn, gy - n.pos.y, dt);
+                    if (terrain->colW > 0) staticMeshContact(n, dt);
+                }
+                else
+                {
+                    if (n.pos.y <= 0.0f) contact(n, V3{0.0f, 1.0f, 0.0f}, -n.pos.y, dt);
+                }
+                if (n.pos.y < obst_max_h_) obstacleForce(n, dt);
             }
-            else
-            {
-                if (n.pos.y <= 0.0f) contact(n, V3{0.0f, 1.0f, 0.0f}, -n.pos.y, dt);
-            }
-            if (n.pos.y < obst_max_h_) obstacleForce(n, dt);
 
-            n.vel += n.force * (1.0f / n.mass) * dt;
-            n.pos += n.vel * dt;
+            if (!n.immovable)
+            {
+                n.vel += n.force * (1.0f / n.mass) * dt;
+                n.pos += n.vel * dt;
+            }
             bx0 = std::fmin(bx0, n.pos.x); by0 = std::fmin(by0, n.pos.y); bz0 = std::fmin(bz0, n.pos.z);
             bx1 = std::fmax(bx1, n.pos.x); by1 = std::fmax(by1, n.pos.y); bz1 = std::fmax(bz1, n.pos.z);
 
@@ -851,7 +949,93 @@ public:
             float v = dot(a.vel - c.vel, dis) * inv;
             float diff = dislen - b.L;
             float kk = b.k, dd = b.d;
-            if (b.is_support && diff > 0.0f)
+            if (b.shock_kind == 1)
+            {
+                float interp_ratio = 0.0f;
+                if (diff > b.longbound * b.L) interp_ratio = diff - b.longbound * b.L;
+                else if (diff < -b.shortbound * b.L) interp_ratio = -diff - b.shortbound * b.L;
+                if (interp_ratio != 0.0f)
+                {
+                    float ts = (b.shock_idx >= 0 && b.shock_idx < (int)shocks_.size()) ? shocks_[b.shock_idx].sbd_spring : 9000000.0f;
+                    float td = (b.shock_idx >= 0 && b.shock_idx < (int)shocks_.size()) ? shocks_[b.shock_idx].sbd_damp : 12000.0f;
+                    kk += (ts - kk) * interp_ratio;
+                    dd += (td - dd) * interp_ratio;
+                }
+            }
+            else if (b.shock_kind == 2 && b.shock_idx >= 0 && b.shock_idx < (int)shocks_.size())
+            {
+                const SimShock& sh = shocks_[b.shock_idx];
+                if (v > 0.0f)
+                {
+                    kk = sh.spring_out; dd = sh.damp_out;
+                    float lf = 1.0f;
+                    if (b.longbound != 0.0f) { lf = diff / (b.longbound * b.L); lf = std::fmin(lf * lf, 1.0f); }
+                    kk += sh.sprog_out * kk * lf; dd += sh.dprog_out * dd * lf;
+                }
+                else
+                {
+                    kk = sh.spring_in; dd = sh.damp_in;
+                    float lf = 1.0f;
+                    if (b.shortbound != 0.0f) { lf = diff / (b.shortbound * b.L); lf = std::fmin(lf * lf, 1.0f); }
+                    kk += sh.sprog_in * kk * lf; dd += sh.dprog_in * dd * lf;
+                }
+                if (sh.soft_bump)
+                {
+                    float blep = b.L * 0.8f;
+                    float lpre = b.longbound * blep, spre = -b.shortbound * blep;
+                    if (diff > lpre)
+                    {
+                        kk = sh.spring_out; dd = sh.damp_out;
+                        float lf = (b.longbound != 0.0f) ? std::fmin((diff / (b.longbound * b.L)) * (diff / (b.longbound * b.L)), 1.0f) : 1.0f;
+                        kk += sh.sprog_out * kk * lf; dd += sh.dprog_out * dd * lf;
+                        float lf2 = (b.longbound != 0.0f) ? std::fmin((((diff - lpre) * 5.0f) / (b.longbound * b.L)) * (((diff - lpre) * 5.0f) / (b.longbound * b.L)), 1.0f) : 1.0f;
+                        kk += (kk + 100.0f) * sh.sprog_out * lf2; dd += (dd + 100.0f) * sh.dprog_out * lf2;
+                        if (v < 0.0f) { kk = sh.spring_in; dd = sh.damp_in; }
+                    }
+                    else if (diff < spre)
+                    {
+                        kk = sh.spring_in; dd = sh.damp_in;
+                        float lf = (b.shortbound != 0.0f) ? std::fmin((diff / (b.shortbound * b.L)) * (diff / (b.shortbound * b.L)), 1.0f) : 1.0f;
+                        kk += sh.sprog_in * kk * lf; dd += sh.dprog_in * dd * lf;
+                        float lf2 = (b.shortbound != 0.0f) ? std::fmin((((diff - spre) * 5.0f) / (b.shortbound * b.L)) * (((diff - spre) * 5.0f) / (b.shortbound * b.L)), 1.0f) : 1.0f;
+                        kk += (kk + 100.0f) * sh.sprog_out * lf2; dd += (dd + 100.0f) * sh.dprog_out * lf2;
+                        if (v > 0.0f) { kk = sh.spring_out; dd = sh.damp_out; }
+                    }
+                    if (diff > b.longbound * b.L || diff < -b.shortbound * b.L)
+                    { kk = std::fmax(kk, sh.sbd_spring); dd = std::fmax(dd, sh.sbd_damp); }
+                }
+                else if (diff > b.longbound * b.L || diff < -b.shortbound * b.L)
+                { kk = sh.sbd_spring; dd = sh.sbd_damp; }
+            }
+            else if (b.shock_kind == 3 && b.shock_idx >= 0 && b.shock_idx < (int)shocks_.size())
+            {
+                const SimShock& sh = shocks_[b.shock_idx];
+                if (diff > b.longbound * b.L)
+                {
+                    float ir = diff - b.longbound * b.L;
+                    kk += (sh.sbd_spring - kk) * ir; dd += (sh.sbd_damp - dd) * ir;
+                }
+                else if (diff < -b.shortbound * b.L)
+                {
+                    float ir = -diff - b.shortbound * b.L;
+                    kk += (sh.sbd_spring - kk) * ir; dd += (sh.sbd_damp - dd) * ir;
+                }
+                else if (v > 0.0f)
+                {
+                    float av = std::fmin(20.0f, std::fmax(0.15f, std::fabs(v)));
+                    kk = sh.spring_out;
+                    dd = (sh.damp_out * sh.dslow_out * std::fmin(av, sh.split_out) +
+                          sh.damp_out * sh.dfast_out * std::fmax(0.0f, av - sh.split_out)) / av;
+                }
+                else if (v < 0.0f)
+                {
+                    float av = std::fmin(20.0f, std::fmax(0.15f, std::fabs(v)));
+                    kk = sh.spring_in;
+                    dd = (sh.damp_in * sh.dslow_in * std::fmin(av, sh.split_in) +
+                          sh.damp_in * sh.dfast_in * std::fmax(0.0f, av - sh.split_in)) / av;
+                }
+            }
+            else if (b.is_support && diff > 0.0f)
             {
                 kk = 0.0f; dd *= 0.1f;
                 if (diff > b.L * b.longbound) { b.broken = true; b.disabled = true; broken_++; continue; }
@@ -864,7 +1048,7 @@ public:
                 float len = std::fabs(slen);
                 if (len > b.minmax)
                 {
-                    if (b.k != 0.0f)
+                    if (b.k != 0.0f && b.shock_kind != 1)
                     {
                         if (slen > b.maxpos && diff < 0.0f)
                         {
@@ -896,12 +1080,26 @@ public:
                             b.strength -= deform * b.k;
                         }
                     }
-                    if (len > b.strength) { b.broken = true; b.disabled = true; broken_++; slen = 0.0f; }
+                    if (len > b.strength)
+                    {
+                        bool cabProt = (a.cab_node && node_active_beams_[b.n1] < 3) || (c.cab_node && node_active_beams_[b.n2] < 3);
+                        if (cabProt) { b.strength = 2.0f * b.minmax; }
+                        else
+                        {
+                            b.broken = true; b.disabled = true; broken_++; slen = 0.0f;
+                            if (!b.is_rope && !b.is_support && b.shock_kind == 0)
+                            {
+                                if (node_active_beams_[b.n1] > 0) node_active_beams_[b.n1]--;
+                                if (node_active_beams_[b.n2] > 0) node_active_beams_[b.n2]--;
+                            }
+                        }
+                    }
                 }
             }
             V3 f = dis * (slen * inv);
             a.force += f; c.force -= f;
         }
+        if (!slidenodes_.empty()) updateSlideNodes(dt);
 
         if (!cmd_beams_.empty() || !rotators_.empty()) calcCommands(dt);
 
@@ -1007,6 +1205,7 @@ public:
     float throttleInput() const { return acc_; }
     float brakeInput() const { return brake_in_; }
     float speedMs() const { return wheel_speed_; }
+    float speedoMaxKph() const { return speedo_max_kph_; }
     float clutchInput() const { return 1.0f - clutch(); }
     float activeGrabForce() const { return last_grab_force_; }
     float totalMass() const { return total_mass_; }
@@ -1752,6 +1951,66 @@ private:
         if (!wheels_.empty() && wheels_[0].radius > 0.0f)
             eng_.setRefWheelRevs(dot(nodes_[0].vel, fdir) / wheels_[0].radius * kRadPerSecToRpm);
         (void)wheel_speed_acc;
+    }
+
+    struct RailRuntime { std::vector<int> beams; bool is_loop = false; };
+    struct SlideRuntime { SimSlideNode def; int cur_seg = 0; float cur_threshold = 0.0f; bool broken = false; };
+    std::vector<SimShock> shocks_;
+    std::vector<int> node_active_beams_;
+    std::vector<RailRuntime> rails_;
+    std::vector<SlideRuntime> slidenodes_;
+    float speedo_max_kph_ = 140.0f;
+
+    void updateSlideNodes(float dt)
+    {
+        for (SlideRuntime& sr : slidenodes_)
+        {
+            if (sr.broken || sr.def.rail_idx < 0 || sr.def.rail_idx >= (int)rails_.size()) continue;
+            const RailRuntime& rr = rails_[sr.def.rail_idx];
+            if (rr.beams.empty() || sr.cur_seg < 0 || sr.cur_seg >= (int)rr.beams.size()) continue;
+            const V3& np = nodes_[sr.def.slide_node].pos;
+            auto distToSeg = [&](int si, V3& outIdeal, float& outRatio) -> float {
+                const B& sb = beams_[rr.beams[si]];
+                if (sb.broken || sb.disabled) return 1e30f;
+                V3 a = nodes_[sb.n1].pos, c = nodes_[sb.n2].pos;
+                V3 ab = c - a; float l2 = dot(ab, ab);
+                if (l2 < 1e-10f) { outIdeal = a; outRatio = 0.0f; return dot(np - a, np - a); }
+                float inv = fast_invSqrt(l2), blen = l2 * inv;
+                V3 bdir = ab * inv;
+                float proj = std::fmax(0.0f, std::fmin(dot(np - a, bdir), blen));
+                outIdeal = a + bdir * proj;
+                outRatio = proj * inv;
+                return dot(np - outIdeal, np - outIdeal);
+            };
+            V3 bestIdeal = np; float bestRatio = 0.0f;
+            float bestD2 = distToSeg(sr.cur_seg, bestIdeal, bestRatio);
+            int nsegs = (int)rr.beams.size();
+            int prevIdx = (sr.cur_seg > 0) ? (sr.cur_seg - 1) : (rr.is_loop ? nsegs - 1 : -1);
+            int nextIdx = (sr.cur_seg + 1 < nsegs) ? (sr.cur_seg + 1) : (rr.is_loop ? 0 : -1);
+            int bestSeg = sr.cur_seg;
+            for (int cand : {prevIdx, nextIdx})
+            {
+                if (cand < 0 || cand == sr.cur_seg) continue;
+                V3 id2; float r2;
+                float d2 = distToSeg(cand, id2, r2);
+                if (d2 < bestD2) { bestD2 = d2; bestSeg = cand; bestIdeal = id2; bestRatio = r2; }
+            }
+            sr.cur_seg = bestSeg;
+            const B& sb = beams_[rr.beams[bestSeg]];
+            if (sb.broken || sb.disabled) { sr.broken = true; continue; }
+            if (sr.cur_threshold > sr.def.tolerance) sr.cur_threshold -= sr.def.attach_rate * dt;
+            V3 fvec = bestIdeal - np;
+            float d2 = dot(fvec, fvec);
+            if (d2 < 1e-12f) continue;
+            float dist = std::sqrt(d2);
+            float corrLen = std::fmax(0.0f, dist - sr.cur_threshold);
+            V3 perp = fvec * (-sr.def.spring_rate * corrLen / dist);
+            float fl = std::sqrt(dot(perp, perp));
+            if (fl > sr.def.break_force) { sr.broken = true; continue; }
+            nodes_[sr.def.slide_node].force -= perp;
+            nodes_[sb.n1].force += perp * (1.0f - bestRatio);
+            nodes_[sb.n2].force += perp * bestRatio;
+        }
     }
 
     bool has_eng_ = false, has_axles_ = false, tcase_4wd_ = true;

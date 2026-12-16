@@ -77,10 +77,29 @@ void initNetHelper()
     clearEx();
 }
 
+int getDeviceSdkInt()
+{
+    static int cached = 0;
+    if (cached > 0) return cached;
+    JNIEnv* env = g.env;
+    jclass vc = env ? env->FindClass("android/os/Build$VERSION") : nullptr;
+    if (!clearEx() && vc)
+    {
+        jfieldID fid = env->GetStaticFieldID(vc, "SDK_INT", "I");
+        if (!clearEx() && fid)
+        {
+            cached = (int)env->GetStaticIntField(vc, fid);
+            if (!clearEx() && cached > 0) return cached;
+        }
+    }
+    clearEx();
+    return g.app->activity->sdkVersion;
+}
+
 bool checkStorage()
 {
     JNIEnv* env = g.env; jobject act = g.app->activity->clazz;
-    int sdk = g.app->activity->sdkVersion;
+    int sdk = getDeviceSdkInt();
     if (sdk >= 30)
     {
         jclass c = env->FindClass("android/os/Environment");
@@ -107,7 +126,7 @@ bool checkStorage()
 void requestStorage()
 {
     JNIEnv* env = g.env; jobject act = g.app->activity->clazz;
-    int sdk = g.app->activity->sdkVersion;
+    int sdk = getDeviceSdkInt();
     jclass ac = env->GetObjectClass(act);
     if (sdk >= 30)
     {

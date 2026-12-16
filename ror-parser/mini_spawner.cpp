@@ -1,6 +1,8 @@
 // mini_spawner.cpp
-// Повторяет логику ActorSpawner.cpp из RoR: узлы, балки, колёса, трансмиссия, субмеши,
-// flexbodies, props (руль, педали, стрелки, КПП), managedmaterials и все cinecam.
+// Повторяет логику ActorSpawner.cpp / ActorSpawnerFlow.cpp из RoR:
+// узлы, fixes, cinecam (node_mass + no_ground_contact), балки, shocks/shocks2/shocks3,
+// railgroups/slidenodes, колёса (все 5 типов с nd_rim_node и support beams), трансмиссия,
+// субмеши, flexbodies, props, managedmaterials и materialflarebindings.
 // Лицензия: GPLv3 (производное от Rigs of Rods).
 
 #include "mini_rig.h"
@@ -52,6 +54,17 @@ int addBeam(Ctx& c, int n1, int n2, float k, float d, bool is_virtual = false)
     if (b.L < 1e-4f) { c.R->skipped_beams++; return -1; }
     c.R->beams.push_back(b);
     return (int)c.R->beams.size() - 1;
+}
+
+int findBeam(mini::RigModel const& R, int n1, int n2)
+{
+    for (size_t i = 0; i < R.beams.size(); i++)
+    {
+        const auto& b = R.beams[i];
+        if (b.is_virtual) continue;
+        if ((b.n1 == n1 && b.n2 == n2) || (b.n1 == n2 && b.n2 == n1)) return (int)i;
+    }
+    return -1;
 }
 
 struct V { float x, y, z; };
@@ -132,6 +145,9 @@ std::vector<mini::SimAnim> convertAnims(std::list<Animation> const& src)
         if (a.mode & Animation::MODE_OFFSET_X)   sa.mode |= mini::SimAnim::OFF_X;
         if (a.mode & Animation::MODE_OFFSET_Y)   sa.mode |= mini::SimAnim::OFF_Y;
         if (a.mode & Animation::MODE_OFFSET_Z)   sa.mode |= mini::SimAnim::OFF_Z;
+        sa.auto_animate = (a.mode & Animation::MODE_AUTO_ANIMATE) != 0;
+        sa.no_flip      = (a.mode & Animation::MODE_NO_FLIP) != 0;
+        sa.bounce       = (a.mode & Animation::MODE_BOUNCE) != 0;
         sa.ratio = a.ratio;
         sa.lower = a.lower_limit;
         sa.upper = a.upper_limit;
@@ -142,7 +158,7 @@ std::vector<mini::SimAnim> convertAnims(std::list<Animation> const& src)
 
 void buildSingleRingWheel(Ctx& c, BaseWheel const& w, float radius, float spring, float damping,
                           std::string const& meshName = "", std::string const& matName = "",
-                          float rimRadius = 0.0f, bool sideLeft = true)
+                          float rimRadius = 0.0f, bool sideLeft = true, float maxExt = 0.0f)
 {
     int a1 = resolveNode(c, w.nodes[0]);
     int a2 = resolveNode(c, w.nodes[1]);
@@ -178,8 +194,10 @@ void buildSingleRingWheel(Ctx& c, BaseWheel const& w, float radius, float spring
     {
         int outer = base + i * 2, inner = outer + 1;
         int next_outer = base + ((i + 1) % w.num_rays) * 2, next_inner = next_outer + 1;
-        addBeam(c, a1, outer, tyre_k, tyre_d);
-        addBeam(c, a2, inner, tyre_k, tyre_d);
+        int b0 = addBeam(c, a1, outer, tyre_k, tyre_d);
+        if (b0 >= 0) { c.R->beams[b0].shock_kind = 1; c.R->beams[b0].shortbound = 0.66f; c.R->beams[b0].longbound = maxExt; }
+        int b1 = addBeam(c, a2, inner, tyre_k, tyre_d);
+        if (b1 >= 0) { c.R->beams[b1].shock_kind = 1; c.R->beams[b1].shortbound = 0.66f; c.R->beams[b1].longbound = maxExt; }
         addBeam(c, a2, outer, tyre_k, tyre_d);
         addBeam(c, a1, inner, tyre_k, tyre_d);
         addBeam(c, outer, inner, rim_k, rim_d);
@@ -187,10 +205,7 @@ void buildSingleRingWheel(Ctx& c, BaseWheel const& w, float radius, float spring
         addBeam(c, inner, next_inner, rim_k, rim_d);
         addBeam(c, inner, next_outer, rim_k, rim_d);
         if (rig >= 0)
-        {
-            addBeam(c, rig, outer, rim_k, rim_d);
-            addBeam(c, rig, inner, rim_k, rim_d);
-        }
+            addBeam(c, rig, (i == 0 || true) ? outer : inner, tyre_k, tyre_d, true);
     }
 
     mini::SimWheel sw;
@@ -209,7 +224,7 @@ void buildSingleRingWheel(Ctx& c, BaseWheel const& w, float radius, float spring
     c.R->wheels++;
 }
 
-void buildTwoRingWheel2(Ctx& c, Wheel2 const& w)
+void buildTwoRingWheel2(Ctx& c, Wheel2 const& w, float global_minimass)
 {
     if (w.rim_radius <= 0.01f || w.tyre_radius <= w.rim_radius + 0.01f)
     {
@@ -223,20 +238,22 @@ void buildTwoRingWheel2(Ctx& c, Wheel2 const& w)
     const mini::SimNode n1 = c.R->nodes[a1], n2 = c.R->nodes[a2];
 
     V axis = normalize(V{n2.x - n1.x, n2.y - n1.y, n2.z - n1.z});
-    V ray_rim = mul(perpendicular(axis), w.rim_radius);
-    V ray_tyre = mul(perpendicular(axis), w.tyre_radius);
-    const float step = -6.28318530718f / (w.num_rays * 2.0f);
+    V ray_rim{0.0f, w.rim_radius, 0.0f};
+    const float step_rim = -6.28318530718f / (float)w.num_rays;
+    V ray_tyre = rotate(V{0.0f, w.tyre_radius, 0.0f}, axis, -3.14159265359f / (float)w.num_rays);
 
     int rim_base = (int)c.R->nodes.size();
     for (unsigned i = 0; i < w.num_rays; i++)
     {
         mini::SimNode outer, inner;
         outer.x = n1.x + ray_rim.x; outer.y = n1.y + ray_rim.y; outer.z = n1.z + ray_rim.z;
-        ray_rim = rotate(ray_rim, axis, step);
         inner.x = n2.x + ray_rim.x; inner.y = n2.y + ray_rim.y; inner.z = n2.z + ray_rim.z;
-        ray_rim = rotate(ray_rim, axis, step);
+        ray_rim = rotate(ray_rim, axis, step_rim);
         outer.mass = inner.mass = w.mass / (4.0f * w.num_rays);
-        outer.tyre = inner.tyre = true;
+        outer.tyre = inner.tyre = false;
+        outer.rim = inner.rim = true;
+        outer.minimass = inner.minimass = global_minimass;
+        if (w.node_defaults && w.node_defaults->friction >= 0.0f) outer.friction = inner.friction = w.node_defaults->friction;
         c.R->nodes.push_back(outer);
         c.R->nodes.push_back(inner);
     }
@@ -246,13 +263,12 @@ void buildTwoRingWheel2(Ctx& c, Wheel2 const& w)
     {
         mini::SimNode outer, inner;
         outer.x = n1.x + ray_tyre.x; outer.y = n1.y + ray_tyre.y; outer.z = n1.z + ray_tyre.z;
-        ray_tyre = rotate(ray_tyre, axis, step);
         inner.x = n2.x + ray_tyre.x; inner.y = n2.y + ray_tyre.y; inner.z = n2.z + ray_tyre.z;
-        ray_tyre = rotate(ray_tyre, axis, step);
-        outer.mass = inner.mass = w.mass / (4.0f * w.num_rays);
+        ray_tyre = rotate(ray_tyre, axis, step_rim);
+        outer.mass = (0.67f * w.mass) / (2.0f * w.num_rays);
+        inner.mass = (0.33f * w.mass) / (2.0f * w.num_rays);
         outer.tyre = inner.tyre = true;
-        if (w.node_defaults && w.node_defaults->friction >= 0.0f) outer.friction = inner.friction = w.node_defaults->friction;
-        else outer.friction = inner.friction = 1.0f;
+        outer.friction = inner.friction = 1.0f;
         c.R->nodes.push_back(outer);
         c.R->nodes.push_back(inner);
     }
@@ -270,37 +286,38 @@ void buildTwoRingWheel2(Ctx& c, Wheel2 const& w)
         int t_o = tyre_base + i * 2, t_i = t_o + 1;
         int t_no = tyre_base + ((i + 1) % w.num_rays) * 2, t_ni = t_no + 1;
 
-        addBeam(c, a1, r_o, rk, rd);
-        addBeam(c, a2, r_i, rk, rd);
+        int b0 = addBeam(c, a1, r_o, rk, rd);
+        if (b0 >= 0) { c.R->beams[b0].shock_kind = 1; c.R->beams[b0].shortbound = 0.66f; c.R->beams[b0].longbound = 0.0f; }
+        int b1 = addBeam(c, a2, r_i, rk, rd);
+        if (b1 >= 0) { c.R->beams[b1].shock_kind = 1; c.R->beams[b1].shortbound = 0.66f; c.R->beams[b1].longbound = 0.0f; }
         addBeam(c, a2, r_o, rk, rd);
         addBeam(c, a1, r_i, rk, rd);
+        addBeam(c, a1, r_o, rk, rd);
         addBeam(c, r_o, r_i, rk, rd);
         addBeam(c, r_o, r_no, rk, rd);
         addBeam(c, r_i, r_ni, rk, rd);
+        addBeam(c, r_o, r_ni, rk, rd);
         addBeam(c, r_i, r_no, rk, rd);
 
-        addBeam(c, r_o, t_o, tk, td);
-        addBeam(c, r_i, t_i, tk, td);
-        addBeam(c, r_o, t_no, tk, td);
-        addBeam(c, r_i, t_ni, tk, td);
-        addBeam(c, r_no, t_o, tk, td);
-        addBeam(c, r_ni, t_i, tk, td);
-        addBeam(c, r_i, t_o, tk, td);
-        addBeam(c, r_o, t_i, tk, td);
-
-        addBeam(c, t_o, t_i, tk, td);
         addBeam(c, t_o, t_no, tk, td);
-        addBeam(c, t_i, t_ni, tk, td);
+        addBeam(c, t_o, t_ni, tk, td);
         addBeam(c, t_i, t_no, tk, td);
-        if (rig >= 0)
-        {
-            addBeam(c, rig, r_o, rk, rd);
-            addBeam(c, rig, r_i, rk, rd);
-        }
+        addBeam(c, t_i, t_ni, tk, td);
+        addBeam(c, t_o, r_o, tk, td);
+        addBeam(c, t_o, r_no, tk, td);
+        addBeam(c, t_i, r_i, tk, td);
+        addBeam(c, t_i, r_ni, tk, td);
+        addBeam(c, t_o, r_i, tk, td);
+        addBeam(c, t_o, r_ni, tk, td);
+        addBeam(c, t_i, r_o, tk, td);
+        addBeam(c, t_i, r_no, tk, td);
+        addBeam(c, a1, t_o, tk, td);
+        addBeam(c, a2, t_i, tk, td);
+        if (rig >= 0) addBeam(c, rig, r_o, rk, rd, true);
     }
 
     mini::SimWheel sw;
-    sw.axis1 = a1; sw.axis2 = a2; sw.base = tyre_base; sw.rays = (int)w.num_rays;
+    sw.axis1 = a1; sw.axis2 = a2; sw.base = tyre_base; sw.rim_base = rim_base; sw.rays = (int)w.num_rays;
     sw.radius = w.tyre_radius; sw.mass = w.mass;
     sw.propulsion = (w.propulsion == RoR::WheelPropulsion::FORWARD) ? 1
                   : (w.propulsion == RoR::WheelPropulsion::BACKWARD) ? -1 : 0;
@@ -312,7 +329,7 @@ void buildTwoRingWheel2(Ctx& c, Wheel2 const& w)
     c.R->wheels++;
 }
 
-void buildFlexBodyWheel(Ctx& c, FlexBodyWheel const& w)
+void buildFlexBodyWheel(Ctx& c, FlexBodyWheel const& w, float global_minimass)
 {
     if (w.rim_radius <= 0.01f || w.tyre_radius <= w.rim_radius + 0.01f)
     {
@@ -330,7 +347,7 @@ void buildFlexBodyWheel(Ctx& c, FlexBodyWheel const& w)
     V ray_rim = mul(perpendicular(axis), w.rim_radius);
     V ray_tyre = mul(perpendicular(axis), w.tyre_radius);
     const float step = -6.28318530718f / (w.num_rays * 2.0f);
-    ray_tyre = rotate(ray_tyre, axis, step); // ActorSpawner: сдвиг шины на полшага относительно обода
+    ray_tyre = rotate(ray_tyre, axis, step);
 
     int rim_base = (int)c.R->nodes.size();
     for (unsigned i = 0; i < w.num_rays; i++)
@@ -341,7 +358,9 @@ void buildFlexBodyWheel(Ctx& c, FlexBodyWheel const& w)
         inner.x = n2.x + ray_rim.x; inner.y = n2.y + ray_rim.y; inner.z = n2.z + ray_rim.z;
         ray_rim = rotate(ray_rim, axis, step);
         outer.mass = inner.mass = w.mass / (4.0f * w.num_rays);
-        outer.tyre = inner.tyre = true;
+        outer.tyre = inner.tyre = false;
+        outer.rim = inner.rim = true;
+        outer.minimass = inner.minimass = global_minimass;
         if (w.node_defaults && w.node_defaults->friction >= 0.0f) outer.friction = inner.friction = w.node_defaults->friction;
         c.R->nodes.push_back(outer);
         c.R->nodes.push_back(inner);
@@ -407,6 +426,16 @@ void buildFlexBodyWheel(Ctx& c, FlexBodyWheel const& w)
         }
     }
 
+    float supShort = 1.0f - ((w.rim_radius / w.tyre_radius) * 0.95f);
+    for (unsigned i = 0; i < w.num_rays; i++)
+    {
+        int t_o = tyre_base + i * 2, t_i = t_o + 1;
+        int bs0 = addBeam(c, a1, t_o, tk * 0.5f, td);
+        if (bs0 >= 0) { c.R->beams[bs0].shock_kind = 1; c.R->beams[bs0].shortbound = supShort; c.R->beams[bs0].longbound = 0.0f; }
+        int bs1 = addBeam(c, a2, t_i, tk * 0.5f, td);
+        if (bs1 >= 0) { c.R->beams[bs1].shock_kind = 1; c.R->beams[bs1].shortbound = supShort; c.R->beams[bs1].longbound = 0.0f; }
+    }
+
     mini::SimWheel sw;
     sw.axis1 = a1; sw.axis2 = a2; sw.base = tyre_base; sw.rim_base = rim_base; sw.rays = (int)w.num_rays;
     sw.radius = w.tyre_radius; sw.mass = w.mass;
@@ -424,9 +453,47 @@ void buildFlexBodyWheel(Ctx& c, FlexBodyWheel const& w)
     c.R->wheels++;
 }
 
+int buildRail(Ctx& c, std::vector<Node::Range> const& ranges)
+{
+    std::vector<int> nidx;
+    for (Node::Range const& r : ranges)
+    {
+        if (r.IsRange())
+        {
+            int a = resolveNode(c, r.start), b = resolveNode(c, r.end);
+            if (a < 0) continue;
+            if (b < 0 && r.end.Str().empty()) b = (int)r.end.Num();
+            if (b < 0 || b >= (int)c.R->nodes.size()) continue;
+            if (a > b) std::swap(a, b);
+            for (int k = a; k <= b; k++) nidx.push_back(k);
+        }
+        else
+        {
+            int a = resolveNode(c, r.start);
+            if (a >= 0) nidx.push_back(a);
+        }
+    }
+    if (nidx.size() < 2) return -1;
+    mini::SimRailGroup rg;
+    for (size_t i = 0; i + 1 < nidx.size(); i++)
+    {
+        int bi = findBeam(*c.R, nidx[i], nidx[i + 1]);
+        if (bi < 0) return -1;
+        rg.beam_indices.push_back(bi);
+    }
+    rg.is_loop = (nidx.front() == nidx.back());
+    c.R->rail_groups.push_back(std::move(rg));
+    return (int)c.R->rail_groups.size() - 1;
+}
+
+bool moduleHasWheels(Document::Module const* m)
+{
+    return m && (!m->wheels.empty() || !m->wheels2.empty() || !m->meshwheels.empty() || !m->meshwheels2.empty() || !m->flexbodywheels.empty());
+}
+
 } // namespace
 
-mini::RigModel SpawnMini(Document& doc, int* out_warnings)
+mini::RigModel SpawnMini(Document& doc, int* out_warnings, std::string const& section_config)
 {
     mini::RigModel R;
     R.name = doc.name;
@@ -434,13 +501,26 @@ mini::RigModel SpawnMini(Document& doc, int* out_warnings)
     R.lockgroup_default_nolock = doc.lockgroup_default_nolock;
     Ctx c; c.R = &R;
 
-    // Выбираем root_module + первую секцию из sectionconfig (user_modules), как в RoR по умолчанию
     std::vector<Document::Module*> mods;
     if (doc.root_module) mods.push_back(doc.root_module.get());
-    if (!doc.user_modules.empty())
+    if (!section_config.empty())
     {
-        mods.push_back(doc.user_modules.begin()->second.get());
-        R.section_config = doc.user_modules.begin()->first;
+        auto it = doc.user_modules.find(section_config);
+        if (it != doc.user_modules.end())
+        {
+            mods.push_back(it->second.get());
+            R.section_config = it->first;
+        }
+    }
+    else if (!moduleHasWheels(doc.root_module.get()) && !doc.user_modules.empty())
+    {
+        for (auto const& kv : doc.user_modules)
+            if (moduleHasWheels(kv.second.get()))
+            {
+                mods.push_back(kv.second.get());
+                R.section_config = kv.first;
+                break;
+            }
     }
 
     float global_minimass = 50.0f;
@@ -474,6 +554,7 @@ mini::RigModel SpawnMini(Document& doc, int* out_warnings)
                 s.loaded = true;
                 if (n._has_load_weight_override) { s.override_mass = true; s.override_weight = n.load_weight_override; }
             }
+            if (opts & Node::OPTION_c_NO_GROUND_CONTACT) s.no_ground_contact = true;
             R.nodes.push_back(s);
             if (n.id.IsTypeNamed()) c.named[n.id.Str()] = (int)idx;
         }
@@ -513,6 +594,48 @@ mini::RigModel SpawnMini(Document& doc, int* out_warnings)
                 int idx = resolveNode(c, nr);
                 if (idx >= 0) R.nodes[idx].lockgroup = lg.number;
             }
+        for (const Node::Ref& nr : mp->fixes)
+        {
+            int idx = resolveNode(c, nr);
+            if (idx >= 0) R.nodes[idx].immovable = true;
+        }
+    }
+
+    // Cinecam nodes (до колёс!)
+    for (Document::Module* mp : mods)
+    {
+        for (Cinecam const& cc : mp->cinecam)
+        {
+            mini::SimNode sn;
+            sn.x = cc.position.x; sn.y = cc.position.y; sn.z = cc.position.z;
+            sn.friction = 0.65f;
+            sn.minimass = global_minimass;
+            sn.no_ground_contact = true;
+            sn.is_cinecam = true;
+            sn.cinecam_mass = (cc.node_mass > 0.0f) ? cc.node_mass : 20.0f;
+            int cidx = (int)R.nodes.size();
+            R.nodes.push_back(sn);
+            for (int k = 0; k < 8; k++)
+            {
+                int target = resolveNode(c, cc.nodes[k]);
+                if (target >= 0) addBeam(c, cidx, target, cc.spring, cc.damping);
+            }
+        }
+    }
+    R.net_first_wheel_node = (int)R.nodes.size();
+
+    for (Document::Module* mp : mods)
+    {
+        for (Wheel& w : mp->wheels)
+            buildSingleRingWheel(c, w, w.radius, w.springiness, w.damping);
+        for (Wheel2& w : mp->wheels2)
+            buildTwoRingWheel2(c, w, global_minimass);
+        for (MeshWheel& w : mp->meshwheels)
+            buildSingleRingWheel(c, w, w.tyre_radius, w.spring, w.damping, w.mesh_name, w.material_name, w.rim_radius, w.side != RoR::WheelSide::RIGHT, 0.0f);
+        for (MeshWheel2& w : mp->meshwheels2)
+            buildSingleRingWheel(c, w, w.tyre_radius, w.spring, w.damping, w.mesh_name, w.material_name, w.rim_radius, w.side != RoR::WheelSide::RIGHT, 0.15f);
+        for (FlexBodyWheel& w : mp->flexbodywheels)
+            buildFlexBodyWheel(c, w, global_minimass);
     }
 
     for (Document::Module* mp : mods)
@@ -551,7 +674,75 @@ mini::RigModel SpawnMini(Document& doc, int* out_warnings)
             }
         }
         for (Shock& s : mp->shocks)
-            addBeam(c, resolveNode(c, s.nodes[0]), resolveNode(c, s.nodes[1]), s.spring_rate, s.damping);
+        {
+            int n1 = resolveNode(c, s.nodes[0]), n2 = resolveNode(c, s.nodes[1]);
+            int bi = addBeam(c, n1, n2, s.spring_rate, s.damping);
+            if (bi < 0) continue;
+            float origL = R.beams[bi].L;
+            float sb = s.short_bound, lb = s.long_bound;
+            if ((s.options & Shock::OPTION_m_METRIC) && origL > 1e-4f) { sb /= origL; lb /= origL; }
+            R.beams[bi].L *= s.precompression;
+            R.beams[bi].shock_kind = 1;
+            R.beams[bi].shortbound = sb; R.beams[bi].longbound = lb;
+            mini::SimShock sk;
+            sk.sbd_spring = s.beam_defaults ? s.beam_defaults->springiness : 9000000.0f;
+            sk.sbd_damp = s.beam_defaults ? s.beam_defaults->damping_constant : 12000.0f;
+            R.beams[bi].shock_idx = (int)R.shocks.size();
+            R.shocks.push_back(sk);
+        }
+        for (Shock2& s : mp->shocks2)
+        {
+            int n1 = resolveNode(c, s.nodes[0]), n2 = resolveNode(c, s.nodes[1]);
+            int bi = addBeam(c, n1, n2, s.spring_in, s.damp_in);
+            if (bi < 0) continue;
+            float origL = R.beams[bi].L;
+            float sb = s.short_bound, lb = s.long_bound;
+            if ((s.options & Shock2::OPTION_m_METRIC) && origL > 1e-4f) { sb /= origL; lb /= origL; }
+            if ((s.options & Shock2::OPTION_M_ABSOLUTE_METRIC) && origL > 1e-4f)
+            {
+                sb = std::fmin(1.0f, (origL - sb) / origL);
+                lb = std::fmax(0.0f, (lb - origL) / origL);
+            }
+            R.beams[bi].L *= s.precompression;
+            R.beams[bi].shock_kind = 2;
+            R.beams[bi].shortbound = sb; R.beams[bi].longbound = lb;
+            mini::SimShock sk;
+            sk.sbd_spring = s.beam_defaults ? s.beam_defaults->springiness : 9000000.0f;
+            sk.sbd_damp = s.beam_defaults ? s.beam_defaults->damping_constant : 12000.0f;
+            sk.soft_bump = (s.options & Shock2::OPTION_s_SOFT_BUMP_BOUNDS) != 0;
+            sk.spring_in = s.spring_in; sk.damp_in = s.damp_in;
+            sk.sprog_in = s.progress_factor_spring_in; sk.dprog_in = s.progress_factor_damp_in;
+            sk.spring_out = s.spring_out; sk.damp_out = s.damp_out;
+            sk.sprog_out = s.progress_factor_spring_out; sk.dprog_out = s.progress_factor_damp_out;
+            R.beams[bi].shock_idx = (int)R.shocks.size();
+            R.shocks.push_back(sk);
+        }
+        for (Shock3& s : mp->shocks3)
+        {
+            int n1 = resolveNode(c, s.nodes[0]), n2 = resolveNode(c, s.nodes[1]);
+            int bi = addBeam(c, n1, n2, s.spring_in, s.damp_in);
+            if (bi < 0) continue;
+            float origL = R.beams[bi].L;
+            float sb = s.short_bound, lb = s.long_bound;
+            if ((s.options & Shock3::OPTION_m_METRIC) && origL > 1e-4f) { sb /= origL; lb /= origL; }
+            if ((s.options & Shock3::OPTION_M_ABSOLUTE_METRIC) && origL > 1e-4f)
+            {
+                sb = std::fmin(1.0f, (origL - sb) / origL);
+                lb = std::fmax(0.0f, (lb - origL) / origL);
+            }
+            R.beams[bi].L *= s.precompression;
+            R.beams[bi].shock_kind = 3;
+            R.beams[bi].shortbound = sb; R.beams[bi].longbound = lb;
+            mini::SimShock sk;
+            sk.sbd_spring = s.beam_defaults ? s.beam_defaults->springiness : 9000000.0f;
+            sk.sbd_damp = s.beam_defaults ? s.beam_defaults->damping_constant : 12000.0f;
+            sk.spring_in = s.spring_in; sk.damp_in = s.damp_in;
+            sk.spring_out = s.spring_out; sk.damp_out = s.damp_out;
+            sk.split_in = s.split_vel_in; sk.dslow_in = s.damp_in_slow; sk.dfast_in = s.damp_in_fast;
+            sk.split_out = s.split_vel_out; sk.dslow_out = s.damp_out_slow; sk.dfast_out = s.damp_out_fast;
+            R.beams[bi].shock_idx = (int)R.shocks.size();
+            R.shocks.push_back(sk);
+        }
         for (Hydro& h : mp->hydros)
         {
             float k = h.beam_defaults ? h.beam_defaults->GetScaledSpringiness() : 9000000.0f;
@@ -625,6 +816,34 @@ mini::RigModel SpawnMini(Document& doc, int* out_warnings)
         for (const Rotator& rt : mp->rotators) addRot(rt, ROTATOR_FORCE_DEFAULT, ROTATOR_TOLERANCE_DEFAULT, "Rotate");
         for (const Rotator2& rt : mp->rotators2) addRot(rt, rt.rotating_force, rt.tolerance, rt.description);
 
+        for (const RailGroup& rgDef : mp->railgroups)
+        {
+            int ri = buildRail(c, rgDef.node_list);
+            if (ri >= 0) R.rail_groups[ri].id = rgDef.id;
+        }
+        for (const SlideNode& snDef : mp->slidenodes)
+        {
+            int snode = resolveNode(c, snDef.slide_node);
+            if (snode < 0) continue;
+            int railIdx = -1;
+            if (snDef._railgroup_id_set)
+            {
+                for (size_t ri = 0; ri < R.rail_groups.size(); ri++)
+                    if (R.rail_groups[ri].id == (unsigned int)snDef.railgroup_id) { railIdx = (int)ri; break; }
+            }
+            else if (!snDef.rail_node_ranges.empty())
+                railIdx = buildRail(c, snDef.rail_node_ranges);
+            if (railIdx < 0) continue;
+            mini::SimSlideNode ssn;
+            ssn.slide_node = snode; ssn.rail_idx = railIdx;
+            if (snDef._spring_rate_set) ssn.spring_rate = snDef.spring_rate;
+            if (snDef._break_force_set) ssn.break_force = snDef.break_force;
+            if (snDef._tolerance_set)   ssn.tolerance = snDef.tolerance;
+            if (snDef._attachment_rate_set) ssn.attach_rate = snDef.attachment_rate;
+            if (snDef._max_attach_dist_set) ssn.attach_dist = snDef.max_attach_dist;
+            R.slidenodes.push_back(ssn);
+        }
+
         for (const Hook& hkDef : mp->hooks)
         {
             int hn = resolveNode(c, hkDef.node);
@@ -677,39 +896,6 @@ mini::RigModel SpawnMini(Document& doc, int* out_warnings)
 
     for (Document::Module* mp : mods)
     {
-        for (Cinecam const& cc : mp->cinecam)
-        {
-            mini::SimNode sn;
-            sn.x = cc.position.x; sn.y = cc.position.y; sn.z = cc.position.z;
-            sn.friction = 0.65f;
-            sn.minimass = global_minimass;
-            int cidx = (int)R.nodes.size();
-            R.nodes.push_back(sn);
-            for (int k = 0; k < 8; k++)
-            {
-                int target = resolveNode(c, cc.nodes[k]);
-                if (target >= 0) addBeam(c, cidx, target, cc.spring, cc.damping);
-            }
-        }
-    }
-    R.net_first_wheel_node = (int)R.nodes.size();
-
-    for (Document::Module* mp : mods)
-    {
-        for (MeshWheel2& w : mp->meshwheels2)
-            buildSingleRingWheel(c, w, w.tyre_radius, w.spring, w.damping, w.mesh_name, w.material_name, w.rim_radius, w.side != RoR::WheelSide::RIGHT);
-        for (MeshWheel& w : mp->meshwheels)
-            buildSingleRingWheel(c, w, w.tyre_radius, w.spring, w.damping, w.mesh_name, w.material_name, w.rim_radius, w.side != RoR::WheelSide::RIGHT);
-        for (Wheel& w : mp->wheels)
-            buildSingleRingWheel(c, w, w.radius, w.springiness, w.damping);
-        for (Wheel2& w : mp->wheels2)
-            buildTwoRingWheel2(c, w);
-        for (FlexBodyWheel& w : mp->flexbodywheels)
-            buildFlexBodyWheel(c, w);
-    }
-
-    for (Document::Module* mp : mods)
-    {
         for (Submesh const& sm : mp->submeshes)
         {
             std::unordered_map<int, std::pair<float, float>> uv;
@@ -749,6 +935,16 @@ mini::RigModel SpawnMini(Document& doc, int* out_warnings)
                 if (lts.find("transparent") != std::string::npos) out.transparent = true;
             }
             R.managed_materials.push_back(out);
+        }
+        for (MaterialFlareBinding const& mfb : mp->materialflarebindings)
+            R.material_flares.push_back({(int)mfb.flare_number, mfb.material_name});
+        for (GuiSettings const& gs : mp->guisettings)
+        {
+            if (gs.key == "speedoMax")
+            {
+                float mk = (float)std::atof(gs.value.c_str());
+                if (mk > 10.0f && mk < 32000.0f) R.speedo_max_kph = mk;
+            }
         }
         for (Flexbody const& fb : mp->flexbodies)
         {
@@ -1014,6 +1210,7 @@ mini::RigModel SpawnMini(Document& doc, int* out_warnings)
     double len = 0.0;
     for (const mini::SimBeam& b : R.beams)
     {
+        if (b.is_virtual) continue;
         double half = b.L / 2.0;
         if (!R.nodes[b.n1].tyre) len += half;
         if (!R.nodes[b.n2].tyre) len += half;
@@ -1022,11 +1219,16 @@ mini::RigModel SpawnMini(Document& doc, int* out_warnings)
     {
         for (const mini::SimBeam& b : R.beams)
         {
+            if (b.is_virtual) continue;
             double half_mass = b.L * R.dry_mass / len / 2.0;
             if (!R.nodes[b.n1].tyre) R.nodes[b.n1].mass += (float)half_mass;
             if (!R.nodes[b.n2].tyre) R.nodes[b.n2].mass += (float)half_mass;
         }
     }
+    for (const mini::SimRope& rp : R.ropes)
+        if (rp.end_node >= 0 && rp.end_node < (int)R.nodes.size()) R.nodes[rp.end_node].mass = 100.0f;
+    for (mini::SimNode& n : R.nodes)
+        if (n.is_cinecam) n.mass = n.cinecam_mass;
     for (mini::SimNode& n : R.nodes)
         if (!n.tyre && !(R.minimass_skip_loaded && n.loaded) && n.mass < n.minimass)
             n.mass = n.minimass;

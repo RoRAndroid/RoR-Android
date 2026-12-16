@@ -1,4 +1,4 @@
-// mods.h — поиск модов машин (.truck/.car/...) и карт (.terrn2), чтение ресурсов из .zip и папок.
+// mods.h — поиск модов машин (.truck/.car/...) и карт (.terrn2), чтение ресурсов из .zip, папок и встроенных ассетов RoR.
 #pragma once
 #include <string>
 #include <vector>
@@ -19,6 +19,7 @@ struct ScanResult
     std::string note;
 };
 
+void SetModAssetManager(void* mgr);
 bool IsVehicleFile(const std::string& name);
 bool IsTerrainFile(const std::string& name);
 ScanResult ScanMods(const std::vector<std::string>& dirs);

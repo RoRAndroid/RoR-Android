@@ -12,4 +12,4 @@ struct LoadedRig
     mini::RigModel model;
 };
 
-LoadedRig LoadRigFromMemory(const std::string& name, const std::string& data);
+LoadedRig LoadRigFromMemory(const std::string& name, const std::string& data, const std::string& sectionConfig = "");

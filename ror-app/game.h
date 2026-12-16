@@ -198,7 +198,9 @@ private:
     void clearActorAssets(Actor& a);
     void loadActorAssets(Actor& a);
     unsigned loadTexByName(Actor& a, const std::string& texName, bool& outAlpha);
-    unsigned resolveMaterial(Actor& a, const std::string& matName, bool& outTransp, bool& outAlphaTest, bool& outDbl);
+    ogremesh::SubMatInfo resolveMaterial(Actor& a, const std::string& matName,
+                                         const std::vector<std::pair<std::string, std::string>>& texAliases = {});
+    bool isFlareActive(const mini::RigSim& sim, int flareIdx) const;
     bool spawnVehicle(size_t index, bool addToScene, rorai::AIMode aiMode = rorai::AI_OFF);
     std::string wpFilePath() const;
     void loadMapWaypoints();

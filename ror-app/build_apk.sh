@@ -9,7 +9,7 @@ ROOT="$(dirname "$HERE")"
 : "${ANDROID_NDK:?Задайте ANDROID_NDK}"
 : "${ANDROID_HOME:?Задайте ANDROID_HOME}"
 ABIS="${ABIS:-${ABI:-arm64-v8a x86_64}}"
-API="${API:-26}"
+API="${API:-25}"
 TARGET_SDK="${TARGET_SDK:-33}"
 WORK="${WORK:-$ROOT/apk-work}"
 OUT_APK="${OUT_APK:-$ROOT/ror-android.apk}"
@@ -65,6 +65,18 @@ for f in "$ROR_SRC/resources/sounds"/default_*.wav; do
     *) cp "$f" "$WORK/assets/sounds/" ;;
   esac
 done
+# Базовые меши, текстуры и материалы RoR (dirwheel.mesh, ror.material, flare.dds и др.)
+mkdir -p "$WORK/assets/ror_res/materials" "$WORK/assets/ror_res/meshes" "$WORK/assets/ror_res/textures"
+cp "$ROR_SRC/resources/materials/"*.material "$WORK/assets/ror_res/materials/" 2>/dev/null || true
+cp "$ROR_SRC/resources/meshes/"*.mesh "$WORK/assets/ror_res/meshes/" 2>/dev/null || true
+cp "$ROR_SRC/resources/meshes/"*.odef "$WORK/assets/ror_res/meshes/" 2>/dev/null || true
+for f in "$ROR_SRC/resources/textures/"*; do
+  bn="$(basename "$f")"
+  case "$bn" in
+    *.psd|*_bk.*|*_dn.*|*_fr.*|*_lf.*|*_rt.*|*_up.*|perlinvolume.dds|character.dds) continue ;;
+    *) cp "$f" "$WORK/assets/ror_res/textures/" 2>/dev/null || true ;;
+  esac
+done
 BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
 JAR="$(ls "$ANDROID_HOME"/platforms/android-*/android.jar | sort -V | tail -n 1)"
 command -v javac >/dev/null || die "нет javac (нужен JDK для NetHelper.java)"
@@ -84,7 +96,7 @@ cat > "$WORK/AndroidManifest.xml" <<'XML'
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <application android:label="RoR Android" android:hasCode="true"
-        android:extractNativeLibs="true" android:requestLegacyExternalStorage="true">
+        android:extractNativeLibs="true" android:requestLegacyExternalStorage="true" android:usesCleartextTraffic="true">
         <activity android:name="android.app.NativeActivity" android:label="RoR Android"
             android:exported="true" android:screenOrientation="sensorLandscape"
             android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize"

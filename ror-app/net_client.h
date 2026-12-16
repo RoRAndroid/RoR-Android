@@ -19,12 +19,15 @@
 #include <sys/time.h>
 #include <thread>
 #include <unistd.h>
+#include <fcntl.h>
+#include <errno.h>
+#include <sys/select.h>
 #include <vector>
 
 namespace rornet {
 
 static const char* kProtoVer = "RoRnet_2.45";
-static const char* kMpApiUrl = "http://api.rigsofrods.org";
+static const char* kMpApiUrl = "https://api.rigsofrods.org";
 static constexpr size_t kMaxMsgLen = 8192;
 
 enum MsgType
@@ -443,14 +446,20 @@ private:
         return true;
     }
 
-    static bool recvAll(int fd, void* data, size_t len)
+    bool recvAll(int fd, void* data, size_t len) const
     {
         uint8_t* p = (uint8_t*)data;
         size_t got = 0;
         while (got < len)
         {
+            if (shutdown_.load()) return false;
             ssize_t n = ::recv(fd, p + got, len - got, 0);
-            if (n <= 0) return false;
+            if (n == 0) return false;
+            if (n < 0)
+            {
+                if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) continue;
+                return false;
+            }
             got += (size_t)n;
         }
         return true;
@@ -512,15 +521,38 @@ private:
         if (getaddrinfo(host_.c_str(), pStr.c_str(), &hints, &res) != 0 || !res) { fail("DNS lookup failed"); return; }
 
         int fd = -1;
-        for (addrinfo* rp = res; rp; rp = rp->ai_next)
+        for (addrinfo* rp = res; rp && !shutdown_.load(); rp = rp->ai_next)
         {
             fd = ::socket(rp->ai_family, rp->ai_socktype, rp->ai_protocol);
             if (fd < 0) continue;
-            timeval tv{10, 0};
+            int fl = fcntl(fd, F_GETFL, 0);
+            fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+            int rc = ::connect(fd, rp->ai_addr, rp->ai_addrlen);
+            if (rc < 0 && errno == EINPROGRESS)
+            {
+                bool ok = false;
+                for (int t = 0; t < 20 && !shutdown_.load(); t++)
+                {
+                    fd_set wfds; FD_ZERO(&wfds); FD_SET(fd, &wfds);
+                    timeval tv{0, 250000};
+                    int sel = select(fd + 1, nullptr, &wfds, nullptr, &tv);
+                    if (sel > 0)
+                    {
+                        int soerr = 0; socklen_t sl = sizeof(soerr);
+                        getsockopt(fd, SOL_SOCKET, SO_ERROR, &soerr, &sl);
+                        ok = (soerr == 0);
+                        break;
+                    }
+                    if (sel < 0 && errno != EINTR) break;
+                }
+                if (!ok) { ::close(fd); fd = -1; continue; }
+            }
+            else if (rc != 0) { ::close(fd); fd = -1; continue; }
+            fcntl(fd, F_SETFL, fl);
+            timeval tv{2, 0};
             setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
             setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-            if (::connect(fd, rp->ai_addr, rp->ai_addrlen) == 0) break;
-            ::close(fd); fd = -1;
+            break;
         }
         freeaddrinfo(res);
         if (fd < 0) { fail("Connection refused / timeout"); return; }
@@ -537,8 +569,9 @@ private:
         if (std::strncmp(si.protocolversion, kProtoVer, std::strlen(kProtoVer)) != 0) { fail(std::string("Version mismatch: ") + si.protocolversion); return; }
         srvName_ = si.servername; srvTerrain_ = si.terrain;
 
-        timeval tv0{0, 0};
-        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv0, sizeof(tv0));
+        timeval tv1{1, 0};
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv1, sizeof(tv1));
+        timeval tv0{5, 0};
         setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv0, sizeof(tv0));
 
         UserInfo ui{};
@@ -630,12 +663,20 @@ private:
             }
             else if (h.command == MSG2_UTF8_CHAT || h.command == MSG2_UTF8_PRIVCHAT)
             {
+                const char* msgText = buf;
+                if (h.command == MSG2_UTF8_PRIVCHAT && h.size > 4) msgText = buf + 4;
                 std::string uname;
                 std::lock_guard<std::mutex> lk(dataMtx_);
                 for (const auto& u : users_) if ((int)u.uniqueid == h.source) { uname = u.username; break; }
                 if (h.source == uid_) uname = user_;
-                std::string txt = uname.empty() ? std::string(buf) : (uname + ": " + std::string(buf));
+                std::string txt = uname.empty() ? std::string(msgText) : (uname + ": " + std::string(msgText));
                 events_.push_back({NetEvent::EV_CHAT, h.source, 0, txt, "", "", uname, 0});
+            }
+            else if (h.command == MSG2_STREAM_REGISTER_RESULT && h.size >= sizeof(StreamRegister))
+            {
+                ActorStreamRegister reg{}; std::memcpy(&reg, buf, sizeof(ActorStreamRegister));
+                if (reg.status == -2)
+                    pushEvt({NetEvent::EV_CHAT, h.source, 0, std::string("Stream mismatch from peer on: ") + reg.name, "", "", "", 0});
             }
             else if (h.command == MSG2_STREAM_REGISTER)
             {

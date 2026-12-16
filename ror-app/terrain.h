@@ -801,8 +801,15 @@ inline void LoadTerrainObjectsCPU(const ModEntry& e, const std::string& baseDir,
         size_t hdrIdx = 0;
         if (tex::LowerStr(lines[0]) == "lod" && lines.size() > 1) hdrIdx = 1;
         std::string visMesh = lines[hdrIdx];
-        if (hdrIdx + 1 < lines.size() && lines[hdrIdx + 1].find(',') != std::string::npos)
-            ParseVec3Str(lines[hdrIdx + 1], od.sx, od.sy, od.sz);
+        if (hdrIdx + 1 < lines.size())
+        {
+            std::string sl = lines[hdrIdx + 1];
+            for (char& ch : sl) if (ch == ',') ch = ' ';
+            std::istringstream sis(sl);
+            float tx = 1, ty = 1, tz = 1;
+            if ((sis >> tx >> ty >> tz) && std::isfinite(tx) && std::isfinite(ty) && std::isfinite(tz))
+            { od.sx = tx; od.sy = ty; od.sz = tz; }
+        }
 
         bool inBox = false;
         ODefColBox curBox{0,0,0,0,0,0,0,0,0};

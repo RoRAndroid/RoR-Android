@@ -1,4 +1,4 @@
-// tex_loader.h — декодер DDS (DXT1/DXT3/DXT5/RGBA), PNG/JPG/TGA/BMP (stb_image) и парсер .material.
+// tex_loader.h — декодер DDS (DXT1/DXT3/DXT5/DX10/RGBA), PNG/JPG/TGA/BMP (stb_image) и парсер .material.
 #pragma once
 
 #include <GLES2/gl2.h>
@@ -23,8 +23,11 @@ struct MaterialInfo
 {
     std::string name;
     std::string diffuseTex;
+    std::string diffuseTexOn;
     float dr = 1.0f, dg = 1.0f, db = 1.0f, da = 1.0f;
+    float er = 0.0f, eg = 0.0f, eb = 0.0f;
     bool hasDiffuse = false;
+    bool hasEmissive = false;
     bool transparent = false;
     bool alphaTest = false;
     bool doubleSided = false;
@@ -126,6 +129,7 @@ inline bool DecodeDDS(const uint8_t* data, size_t size, int& outW, int& outH, bo
 
     size_t offset = 128;
     int dxtKind = 0; // 1=DXT1, 3=DXT3, 5=DXT5
+    bool forceUncompRGBA = false, forceUncompBGRA = false;
     if (pfFlags & 0x4)
     {
         if (std::memcmp(fourCC, "DXT1", 4) == 0) dxtKind = 1;
@@ -136,9 +140,11 @@ inline bool DecodeDDS(const uint8_t* data, size_t size, int& outW, int& outH, bo
             if (size < 148) return false;
             uint32_t dxgi = RdU32(data + 128);
             offset = 148;
-            if (dxgi == 71 || dxgi == 72) dxtKind = 1;
-            else if (dxgi == 74 || dxgi == 75) dxtKind = 3;
-            else if (dxgi == 77 || dxgi == 78) dxtKind = 5;
+            if (dxgi == 70 || dxgi == 71 || dxgi == 72) dxtKind = 1;
+            else if (dxgi == 73 || dxgi == 74 || dxgi == 75) dxtKind = 3;
+            else if (dxgi == 76 || dxgi == 77 || dxgi == 78) dxtKind = 5;
+            else if (dxgi == 28 || dxgi == 29) forceUncompRGBA = true;
+            else if (dxgi == 87 || dxgi == 88) forceUncompBGRA = true;
             else return false;
         }
         else return false;
@@ -147,7 +153,6 @@ inline bool DecodeDDS(const uint8_t* data, size_t size, int& outW, int& outH, bo
     if (dxtKind > 0)
     {
         size_t blkSize = (dxtKind == 1) ? 8 : 16;
-        // Если текстура больше 1024 и в ней есть мипмапы — сразу берём уровень <= 1024 (быстро и экономит RAM)
         while ((w > 1024 || h > 1024) && mipCount > 1)
         {
             size_t lvlBytes = (size_t)((w + 3) / 4) * (size_t)((h + 3) / 4) * blkSize;
@@ -183,7 +188,7 @@ inline bool DecodeDDS(const uint8_t* data, size_t size, int& outW, int& outH, bo
                     DecodeDXTBlockColor(src + 8, blk, false);
                     src += 16;
                 }
-                else // DXT5
+                else
                 {
                     uint8_t a[8];
                     a[0] = src[0]; a[1] = src[1];
@@ -217,14 +222,15 @@ inline bool DecodeDDS(const uint8_t* data, size_t size, int& outW, int& outH, bo
             }
         }
     }
-    else if (pfFlags & 0x40) // Uncompressed RGB/BGRA
+    else if ((pfFlags & 0x40) || forceUncompRGBA || forceUncompBGRA)
     {
-        uint32_t bpp = RdU32(data + 88);
+        uint32_t bpp = (forceUncompRGBA || forceUncompBGRA) ? 32 : RdU32(data + 88);
         if (bpp != 24 && bpp != 32) return false;
         size_t bytesPerPx = bpp / 8;
         if (offset + (size_t)w * (size_t)h * bytesPerPx > size) return false;
-        uint32_t rMask = RdU32(data + 92), bMask = RdU32(data + 100);
-        bool bgr = (bMask == 0x000000FFu || rMask == 0x00FF0000u);
+        uint32_t rMask = RdU32(data + 92), bMask = RdU32(data + 100), aMask = RdU32(data + 104);
+        bool bgr = forceUncompBGRA || (!forceUncompRGBA && (bMask == 0x000000FFu || rMask == 0x00FF0000u));
+        bool hasAlpha = (bpp == 32) && (forceUncompRGBA || forceUncompBGRA || ((pfFlags & 0x1) && aMask != 0));
         outRgba.resize((size_t)w * (size_t)h * 4);
         const uint8_t* src = data + offset;
         for (size_t i = 0; i < (size_t)w * (size_t)h; i++)
@@ -233,10 +239,10 @@ inline bool DecodeDDS(const uint8_t* data, size_t size, int& outW, int& outH, bo
             outRgba[i * 4 + 0] = bgr ? c2 : c0;
             outRgba[i * 4 + 1] = c1;
             outRgba[i * 4 + 2] = bgr ? c0 : c2;
-            outRgba[i * 4 + 3] = (bpp == 32) ? src[i * bytesPerPx + 3] : 255;
+            outRgba[i * 4 + 3] = hasAlpha ? src[i * bytesPerPx + 3] : 255;
         }
     }
-    else if (pfFlags & 0x20000) // Uncompressed L8 / A8L8
+    else if (pfFlags & 0x20000)
     {
         uint32_t bpp = RdU32(data + 88);
         if (bpp != 8 && bpp != 16) return false;
@@ -413,10 +419,11 @@ inline void ParseOgreMaterialScript(const std::string& script, std::map<std::str
     MaterialInfo cur;
     std::map<std::string, std::string> aliases;
     std::string curUnit;
+    int techIdx = -1, passIdx = -1;
+    bool pendingTech = false, pendingPass = false;
 
     while (std::getline(iss, rawLine))
     {
-        // Срезаем /* ... */ и // ... вне кавычек
         std::string line;
         bool inQ = false;
         for (size_t i = 0; i < rawLine.size(); i++)
@@ -442,15 +449,13 @@ inline void ParseOgreMaterialScript(const std::string& script, std::map<std::str
             cur = MaterialInfo();
             aliases.clear();
             curUnit.clear();
+            techIdx = -1; passIdx = -1;
+            pendingTech = pendingPass = false;
             std::string name = toks[1];
             std::string parent;
             for (size_t ti = 2; ti < toks.size(); ti++)
             {
-                if (toks[ti] == ":" && ti + 1 < toks.size())
-                {
-                    parent = toks[ti + 1];
-                    break;
-                }
+                if (toks[ti] == ":" && ti + 1 < toks.size()) { parent = toks[ti + 1]; break; }
             }
             if (!parent.empty())
             {
@@ -471,16 +476,23 @@ inline void ParseOgreMaterialScript(const std::string& script, std::map<std::str
             continue;
         }
 
+        std::string kw = LowerStr(toks[0]);
+        if (inMat && depth == 1 && kw == "technique") { techIdx++; passIdx = -1; pendingTech = true; }
+        if (inMat && depth == 2 && kw == "pass")      { passIdx++; pendingPass = true; }
+
         for (const std::string& tk : toks)
         {
             if (tk == "{")
             {
                 if (pendingMat) { inMat = true; pendingMat = false; }
+                if (pendingTech) pendingTech = false;
+                if (pendingPass) pendingPass = false;
                 depth++;
             }
             else if (tk == "}")
             {
                 depth--;
+                if (inMat && depth == 2) curUnit.clear();
                 if (inMat && depth <= 0)
                 {
                     depth = 0;
@@ -491,7 +503,18 @@ inline void ParseOgreMaterialScript(const std::string& script, std::map<std::str
         }
 
         if (!inMat) continue;
-        std::string kw = LowerStr(toks[0]);
+        if (kw == "set_texture_alias" && toks.size() >= 3)
+        {
+            std::string ak = LowerStr(toks[1]), av = toks[2];
+            aliases[ak] = av;
+            if (cur.diffuseTex.empty() || ak.find("diff") != std::string::npos || ak.find("base") != std::string::npos)
+                cur.diffuseTex = av;
+            continue;
+        }
+        // Игнорируем 2-й и последующие technique/pass (specular add pass, shadow_caster и т.п.),
+        // чтобы не затирать базовую текстуру, diffuse и прозрачность!
+        if (techIdx > 0 || passIdx > 0) continue;
+
         if (kw == "texture_unit")
         {
             curUnit = (toks.size() >= 2 && toks[1] != "{") ? LowerStr(toks[1]) : "";
@@ -503,21 +526,41 @@ inline void ParseOgreMaterialScript(const std::string& script, std::map<std::str
             {
                 auto ait = aliases.find(LowerStr(tex));
                 if (ait != aliases.end()) tex = ait->second;
-                bool isDiffUnit = curUnit.empty() ||
+                bool isSpec = curUnit.find("spec") != std::string::npos || curUnit.find("norm") != std::string::npos || curUnit.find("bump") != std::string::npos;
+                bool isDiffUnit = !isSpec && (curUnit.empty() ||
                     curUnit.find("diff") != std::string::npos ||
                     curUnit.find("base") != std::string::npos ||
                     curUnit.find("albedo") != std::string::npos ||
-                    curUnit.find("col") != std::string::npos;
+                    curUnit.find("col") != std::string::npos);
                 if (cur.diffuseTex.empty() || isDiffUnit)
                     cur.diffuseTex = tex;
             }
         }
-        else if (kw == "set_texture_alias" && toks.size() >= 3)
+        else if (kw == "anim_texture" && toks.size() >= 3)
         {
-            std::string ak = LowerStr(toks[1]), av = toks[2];
-            aliases[ak] = av;
-            if (cur.diffuseTex.empty() || ak.find("diff") != std::string::npos || ak.find("base") != std::string::npos)
-                cur.diffuseTex = av;
+            // Формат 1: anim_texture base.png 2 0  -> base_0.png, base_1.png
+            // Формат 2: anim_texture f0.png f1.png 0 -> f0.png, f1.png
+            bool isNumFrames = (toks.size() >= 4 && !toks[2].empty() && std::isdigit((unsigned char)toks[2][0]) && toks[2].find('.') == std::string::npos);
+            if (isNumFrames)
+            {
+                std::string base = toks[1];
+                size_t dp = base.find_last_of('.');
+                if (dp != std::string::npos)
+                {
+                    cur.diffuseTex = base.substr(0, dp) + "_0" + base.substr(dp);
+                    cur.diffuseTexOn = base.substr(0, dp) + "_1" + base.substr(dp);
+                }
+                else
+                {
+                    cur.diffuseTex = base + "_0";
+                    cur.diffuseTexOn = base + "_1";
+                }
+            }
+            else
+            {
+                cur.diffuseTex = toks[1];
+                if (toks.size() >= 4 && toks[2].find('.') != std::string::npos) cur.diffuseTexOn = toks[2];
+            }
         }
         else if (kw == "diffuse" && toks.size() >= 4)
         {
@@ -532,6 +575,21 @@ inline void ParseOgreMaterialScript(const std::string& script, std::map<std::str
                     cur.db = std::max(0.0f, std::min(1.5f, (float)std::atof(toks[3].c_str())));
                     cur.da = (toks.size() >= 5) ? std::max(0.0f, std::min(1.0f, (float)std::atof(toks[4].c_str()))) : 1.0f;
                     cur.hasDiffuse = true;
+                }
+            }
+        }
+        else if (kw == "emissive" && toks.size() >= 4)
+        {
+            if (LowerStr(toks[1]) != "vertexcolour" && LowerStr(toks[1]) != "vertexcolor")
+            {
+                char* e1 = nullptr;
+                float r = std::strtof(toks[1].c_str(), &e1);
+                if (e1 != toks[1].c_str())
+                {
+                    cur.er = std::max(0.0f, std::min(1.5f, r));
+                    cur.eg = std::max(0.0f, std::min(1.5f, (float)std::atof(toks[2].c_str())));
+                    cur.eb = std::max(0.0f, std::min(1.5f, (float)std::atof(toks[3].c_str())));
+                    cur.hasEmissive = (cur.er + cur.eg + cur.eb > 0.05f);
                 }
             }
         }
