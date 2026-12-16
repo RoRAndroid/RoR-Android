@@ -266,6 +266,8 @@ void android_main(android_app* app)
             eglQuerySurface(g.dpy, g.surf, EGL_WIDTH, &w); eglQuerySurface(g.dpy, g.surf, EGL_HEIGHT, &h);
             if (w != g.w || h != g.h) { g.w = w; g.h = h; g.game.resize(w, h); }
             g.game.frame(dt);
+            static int s_sw = 0;
+            if (g.game.inDrive() && s_sw < 20) { s_sw++; PlatformLog("  drv:eglSwap"); }
             eglSwapBuffers(g.dpy, g.surf);
         }
     }

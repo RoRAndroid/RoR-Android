@@ -2020,8 +2020,10 @@ void Game::drawScene(double dt)
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_LEQUAL);
 
+    static int s_sc = 0; s_sc++;
     if (terrain_.loaded)
     {
+        if (s_sc <= 20) PlatformLog("    sc:terrain");
         drawTerrain();
     }
     else
@@ -2052,10 +2054,12 @@ void Game::drawScene(double dt)
         if (!actors_.empty()) drawObstacles(actors_[0]);
     }
 
+    if (s_sc <= 20) PlatformLog("    sc:wheels3d");
     for (Actor& a : actors_) drawWheels3D(a);
     flushTris();
 
     // Обновляем и рисуем все непрозрачные текстурированные детали у всех машин
+    if (s_sc <= 20) PlatformLog("    sc:actors_upd_draw");
     for (Actor& a : actors_)
     {
         const auto& nodes = a.sim.nodes();
@@ -2064,6 +2068,7 @@ void Game::drawScene(double dt)
         for (size_t wi = 0; wi < a.wheelMeshes.size() && wi < a.sim.wheels().size(); wi++)
             if (a.wheelHasMesh[wi]) a.wheelMeshes[wi].update(a.sim.wheels()[wi], nodes);
 
+        if (s_sc <= 20) PlatformLog("      act:submesh");
         drawSubmesh3D(a);
         for (size_t wi = 0; wi < a.wheelMeshes.size(); wi++)
         {
@@ -2074,10 +2079,12 @@ void Game::drawScene(double dt)
             if (wm.hasProcTire && !wm.tireIndices.empty())
                 drawTexturedBatch(wm.tireVerts.data(), wm.tireIndices.data(), (int)wm.tireIndices.size(), wm.tireTexId, 1, 1, 1, 1, false);
         }
+        if (s_sc <= 20) PlatformLog("      act:flexes");
         for (const auto& fl : a.flexes)
             for (const auto& fs : fl.subs)
                 if (!fs.transparent)
                     drawTexturedBatch(fs.dynVerts.data(), fs.indices.data(), (int)fs.indices.size(), fs.texId, 1, 1, 1, 1, false);
+        if (s_sc <= 20) PlatformLog("      act:props");
         for (const auto& pr : a.props)
         {
             for (const auto& ps : pr.subs)
@@ -2089,6 +2096,7 @@ void Game::drawScene(double dt)
         }
     }
 
+    if (s_sc <= 20) PlatformLog("    sc:transp");
     // Прозрачные стёкла у всех машин
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
@@ -2107,6 +2115,7 @@ void Game::drawScene(double dt)
     glDepthMask(GL_TRUE);
     glDisable(GL_BLEND);
 
+    if (s_sc <= 20) PlatformLog("    sc:wire_grab");
     if (showWire_ || grabMode_)
     {
         for (const Actor& a : actors_)
@@ -2198,10 +2207,17 @@ void Game::updateAudio(double dt)
 void Game::drawDrive(double dt)
 {
     if (actors_.empty()) { state_ = MENU; sound_.setDriveActive(false); return; }
+    static int s_df = 0; s_df++;
+    auto dlog = [&](const char* m) { if (s_df <= 20) PlatformLog(m); };
+    dlog("  drv:controls");
     updateControls();
+    dlog("  drv:physics");
     stepPhysics(dt);
+    dlog("  drv:scene");
     drawScene(dt);
+    dlog("  drv:audio");
     updateAudio(dt);
+    dlog("  drv:hud");
 
     const Actor& cur = actors_[activeActor_];
     float m = 12 * sc_;
@@ -2269,7 +2285,7 @@ void Game::frame(double dt)
     }
     dt = std::min(dt, 0.05);
     static int dbgDriveFrames = 0;
-    if (state_ == DRIVE && dbgDriveFrames < 5)
+    if (state_ == DRIVE && dbgDriveFrames < 20)
     {
         char db[96];
         std::snprintf(db, sizeof(db), "drive_frame_%d begin", dbgDriveFrames);
@@ -2292,9 +2308,11 @@ void Game::frame(double dt)
     if (state_ == DRIVE) glClearColor(0.55f, 0.74f, 0.92f, 1);
     else glClearColor(0.06f, 0.09f, 0.14f, 1);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-    if (state_ == DRIVE) drawDrive(dt); else { sound_.setDriveActive(false); drawMenu(); }
+    bool wasDrv = (state_ == DRIVE);
+    if (wasDrv) drawDrive(dt); else { sound_.setDriveActive(false); drawMenu(); }
+    if (wasDrv && dbgDriveFrames < 20) PlatformLog("  drv:flushUI");
     flushUI();
-    if (state_ == DRIVE && dbgDriveFrames < 5)
+    if (state_ == DRIVE && dbgDriveFrames < 20)
     {
         char db[96];
         std::snprintf(db, sizeof(db), "drive_frame_%d end", dbgDriveFrames++);
