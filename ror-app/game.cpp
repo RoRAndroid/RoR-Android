@@ -1808,12 +1808,7 @@ void Game::layout()
         }
         if (net_.state() == rornet::NetClient::ST_CONNECTED)
         {
-            btns_.push_back({{r3x, row3y, topW * 0.85f, topH}, "CHAT", B_CHAT_TOG, showChatInput_ ? ST_GAS : ST_ACCENT});
-            if (showChatInput_)
-            {
-                addOnScreenKb(H_ - 72 * sc_ - 126 * sc_, m);
-                btns_.push_back({{W_ - m - 90 * sc_, H_ - 72 * sc_ - 162 * sc_, 90 * sc_, 32 * sc_}, "SEND", B_CHAT_SEND, ST_GAS});
-            }
+            btns_.push_back({{r3x, row3y, topW * 0.85f, topH}, "CHAT", B_CHAT_TOG, ST_ACCENT});
         }
 
         if (showCtrlPanel_ && act)
@@ -1952,7 +1947,7 @@ void Game::layout()
                 x0 += srtW + 6 * sc_;
                 float srchW = std::max(100 * sc_, W_ - m - refW - 6 * sc_ - x0 - (repo_.search_.empty() ? 0.0f : 38 * sc_));
                 std::string srLbl = repo_.search_.empty() ? "SEARCH..." : ("Q: " + repo_.search_);
-                btns_.push_back({{x0, rowY, srchW, 34 * sc_}, fit(srLbl, srchW - 10 * sc_, 1.3f * sc_), B_REPO_SRCH, showRepoKb_ ? ST_GAS : ST_DEFAULT});
+                btns_.push_back({{x0, rowY, srchW, 34 * sc_}, fit(srLbl, srchW - 10 * sc_, 1.3f * sc_), B_REPO_SRCH, repo_.search_.empty() ? ST_DEFAULT : ST_ACCENT});
                 x0 += srchW + 6 * sc_;
                 if (!repo_.search_.empty())
                 {
@@ -1961,7 +1956,6 @@ void Game::layout()
                 }
                 btns_.push_back({{W_ - m - refW, rowY, refW, 34 * sc_}, "REFRESH", B_REPO_REF, ST_GEAR});
 
-                if (showRepoKb_) addOnScreenKb(H_ - 72 * sc_ - 126 * sc_, m);
             }
         }
         else if (menuTab_ == TAB_MULTI)
@@ -1979,20 +1973,19 @@ void Game::layout()
             if (mpSubTab_ == 1)
             {
                 float rw = 160 * sc_, rh = 30 * sc_, rx = W_ - m - rw - 10 * sc_;
-                btns_.push_back({{rx, listTop + 2 * sc_, rw, rh}, mpEditField_ == 1 ? "EDITING" : "EDIT HOST", B_MP_ED_HOST, mpEditField_ == 1 ? ST_HAND : ST_ACCENT});
-                btns_.push_back({{rx, listTop + 40 * sc_, rw, rh}, mpEditField_ == 2 ? "EDITING" : "EDIT PORT", B_MP_ED_PORT, mpEditField_ == 2 ? ST_HAND : ST_ACCENT});
-                btns_.push_back({{rx, listTop + 78 * sc_, rw, rh}, mpEditField_ == 3 ? "EDITING" : "EDIT PASS", B_MP_ED_PASS, mpEditField_ == 3 ? ST_HAND : ST_ACCENT});
+                btns_.push_back({{rx, listTop + 2 * sc_, rw, rh}, "EDIT HOST", B_MP_ED_HOST, ST_ACCENT});
+                btns_.push_back({{rx, listTop + 40 * sc_, rw, rh}, "EDIT PORT", B_MP_ED_PORT, ST_ACCENT});
+                btns_.push_back({{rx, listTop + 78 * sc_, rw, rh}, "EDIT PASS", B_MP_ED_PASS, ST_ACCENT});
                 if (net_.state() == rornet::NetClient::ST_OFFLINE)
                     btns_.push_back({{m, listTop + 120 * sc_, 165 * sc_, 36 * sc_}, "JOIN SERVER", B_MP_JOIN, ST_GAS});
             }
             else if (mpSubTab_ == 2)
             {
                 float rw = 160 * sc_, rh = 30 * sc_, rx = W_ - m - rw - 10 * sc_;
-                btns_.push_back({{rx, listTop + 2 * sc_, rw, rh}, mpEditField_ == 4 ? "EDITING" : "EDIT NICK", B_MP_ED_USER, mpEditField_ == 4 ? ST_HAND : ST_ACCENT});
-                btns_.push_back({{rx, listTop + 40 * sc_, rw, rh}, mpEditField_ == 5 ? "EDITING" : "EDIT TOKEN", B_MP_ED_TOK, mpEditField_ == 5 ? ST_HAND : ST_ACCENT});
+                btns_.push_back({{rx, listTop + 2 * sc_, rw, rh}, "EDIT NICK", B_MP_ED_USER, ST_ACCENT});
+                btns_.push_back({{rx, listTop + 40 * sc_, rw, rh}, "EDIT TOKEN", B_MP_ED_TOK, ST_ACCENT});
                 btns_.push_back({{rx, listTop + 78 * sc_, rw, rh}, cfg_.mpCollisions ? "ON" : "OFF", B_MP_COL, ST_ACCENT});
             }
-            if (mpEditField_ > 0) addOnScreenKb(H_ - 72 * sc_ - 126 * sc_, m);
         }
         else if (menuTab_ == TAB_SETTINGS)
         {
@@ -2187,23 +2180,23 @@ void Game::buttonPressed(int id)
     case B_RESCAN: rescan(); break;
     case B_PERM: if (requestStorage) requestStorage(); break;
 
-    case B_TAB_VEH:  menuTab_ = TAB_VEHICLES; showRepoKb_ = false; mpEditField_ = 0; showBindsMenu_ = false; captureBindIdx_ = -1; scroll_ = 0; break;
-    case B_TAB_MAPS: menuTab_ = TAB_MAPS; showRepoKb_ = false; mpEditField_ = 0; showBindsMenu_ = false; captureBindIdx_ = -1; scroll_ = 0; break;
+    case B_TAB_VEH:  menuTab_ = TAB_VEHICLES; showBindsMenu_ = false; captureBindIdx_ = -1; scroll_ = 0; break;
+    case B_TAB_MAPS: menuTab_ = TAB_MAPS; showBindsMenu_ = false; captureBindIdx_ = -1; scroll_ = 0; break;
     case B_TAB_MULTI:
-        menuTab_ = TAB_MULTI; showRepoKb_ = false; mpEditField_ = 0; showBindsMenu_ = false; captureBindIdx_ = -1; scroll_ = 0;
+        menuTab_ = TAB_MULTI; showBindsMenu_ = false; captureBindIdx_ = -1; scroll_ = 0;
         if (net_.servers_.empty() && !net_.listBusy()) net_.refreshServers();
         break;
     case B_TAB_REPO:
-        menuTab_ = TAB_REPO; showRepoKb_ = false; mpEditField_ = 0; showBindsMenu_ = false; captureBindIdx_ = -1; scroll_ = 0;
+        menuTab_ = TAB_REPO; showBindsMenu_ = false; captureBindIdx_ = -1; scroll_ = 0;
         if (!repo_.loaded() && !repo_.busy()) repo_.refreshList();
         break;
-    case B_TAB_SET:  menuTab_ = TAB_SETTINGS; showRepoKb_ = false; mpEditField_ = 0; captureBindIdx_ = -1; scroll_ = 0; break;
-    case B_MP_SUB_SRV: mpSubTab_ = 0; mpEditField_ = 0; scroll_ = 0; break;
-    case B_MP_SUB_DIR: mpSubTab_ = 1; mpEditField_ = 0; scroll_ = 0; break;
-    case B_MP_SUB_PROF: mpSubTab_ = 2; mpEditField_ = 0; scroll_ = 0; break;
+    case B_TAB_SET:  menuTab_ = TAB_SETTINGS; captureBindIdx_ = -1; scroll_ = 0; break;
+    case B_MP_SUB_SRV: mpSubTab_ = 0; scroll_ = 0; break;
+    case B_MP_SUB_DIR: mpSubTab_ = 1; scroll_ = 0; break;
+    case B_MP_SUB_PROF: mpSubTab_ = 2; scroll_ = 0; break;
     case B_MP_REF: net_.refreshServers(); scroll_ = 0; break;
     case B_MP_JOIN:
-        mpEditField_ = 0; saveSettings();
+        saveSettings();
         net_.connectTo(cfg_.mpHost, cfg_.mpPort, cfg_.mpUser, cfg_.mpPass, cfg_.mpToken);
         break;
     case B_MP_DISC:
@@ -2216,25 +2209,20 @@ void Game::buttonPressed(int id)
         activeActor_ = std::max(0, std::min(activeActor_, (int)actors_.size() - 1));
         rebuildPairCaches();
         break;
-    case B_MP_ED_HOST: mpEditField_ = (mpEditField_ == 1) ? 0 : 1; break;
-    case B_MP_ED_PORT: mpEditField_ = (mpEditField_ == 2) ? 0 : 2; break;
-    case B_MP_ED_PASS: mpEditField_ = (mpEditField_ == 3) ? 0 : 3; break;
-    case B_MP_ED_USER: mpEditField_ = (mpEditField_ == 4) ? 0 : 4; break;
-    case B_MP_ED_TOK:  mpEditField_ = (mpEditField_ == 5) ? 0 : 5; break;
+    case B_MP_ED_HOST: PlatformShowTextInput(1, "Server Host / IP", cfg_.mpHost, false, false); break;
+    case B_MP_ED_PORT: PlatformShowTextInput(2, "Server Port", mpPortStr_, false, true); break;
+    case B_MP_ED_PASS: PlatformShowTextInput(3, "Server Password", cfg_.mpPass, true, false); break;
+    case B_MP_ED_USER: PlatformShowTextInput(4, "Player Nickname", cfg_.mpUser, false, false); break;
+    case B_MP_ED_TOK:  PlatformShowTextInput(5, "RoR User Token", cfg_.mpToken, true, false); break;
     case B_MP_COL: cfg_.mpCollisions = !cfg_.mpCollisions; saveSettings(); break;
-    case B_CHAT_TOG: showChatInput_ = !showChatInput_; if (showChatInput_) chatTimer_ = 8.0f; break;
-    case B_CHAT_SEND: keySubmit(); break;
+    case B_CHAT_TOG: chatTimer_ = 8.0f; PlatformShowTextInput(7, "Multiplayer Chat", "", false, false); break;
     case B_SPAWN_MODE: spawnMode_ = (spawnMode_ + 1) % 4; break;
     case B_REPO_REF: repo_.closeDetail(); repo_.refreshList(); scroll_ = 0; break;
     case B_REPO_CAT: repo_.cycleCategory(); scroll_ = 0; break;
     case B_REPO_SORT: repo_.cycleSort(); scroll_ = 0; break;
-    case B_REPO_SRCH: showRepoKb_ = !showRepoKb_; break;
+    case B_REPO_SRCH: PlatformShowTextInput(6, "Search Repository", repo_.search_, false, false); break;
     case B_REPO_CLR: repo_.search_.clear(); repo_.applyFilterAndSort(); scroll_ = 0; break;
     case B_REPO_BACK: repo_.closeDetail(); scroll_ = 0; break;
-    case B_KB_BKSP: keyBackspace(); break;
-    case B_KB_CLR: repo_.search_.clear(); repo_.applyFilterAndSort(); scroll_ = 0; break;
-    case B_KB_DONE: showRepoKb_ = false; mpEditField_ = 0; showChatInput_ = false; saveSettings(); break;
-    case B_KB_SHIFT: kbShift_ = !kbShift_; break;
     case B_AI_TOG:
         if (!actors_.empty())
         {
@@ -2345,59 +2333,18 @@ void Game::buttonPressed(int id)
             int bi = id - B_BIND_ROW_BASE;
             captureBindIdx_ = (captureBindIdx_ == bi) ? -1 : bi;
         }
-        else if (id >= B_KB_CHAR_BASE && id < B_KB_CHAR_BASE + 128) keyChar((char)(id - B_KB_CHAR_BASE));
         break;
     }
 }
 
-void Game::keyChar(char ch)
+
+
+void Game::enqueueTextInput(int reqId, const std::string& text)
 {
-    if (showChatInput_ && chatInput_.size() < 96) { chatInput_.push_back(ch); chatTimer_ = 8.0f; return; }
-    if (menuTab_ == TAB_MULTI && mpEditField_ > 0)
-    {
-        if (mpEditField_ == 1 && cfg_.mpHost.size() < 64) cfg_.mpHost.push_back(ch);
-        else if (mpEditField_ == 2 && mpPortStr_.size() < 5 && ch >= '0' && ch <= '9')
-        { mpPortStr_.push_back(ch); cfg_.mpPort = std::max(1, std::min(65535, std::atoi(mpPortStr_.c_str()))); }
-        else if (mpEditField_ == 3 && cfg_.mpPass.size() < 40) cfg_.mpPass.push_back(ch);
-        else if (mpEditField_ == 4 && cfg_.mpUser.size() < 32) cfg_.mpUser.push_back(ch);
-        else if (mpEditField_ == 5 && cfg_.mpToken.size() < 64) cfg_.mpToken.push_back(ch);
-        return;
-    }
-    if (menuTab_ == TAB_REPO && !repo_.inDetail() && repo_.search_.size() < 32)
-    {
-        repo_.search_.push_back(ch); repo_.applyFilterAndSort(); scroll_ = 0;
-    }
+    std::lock_guard<std::mutex> lk(textInputMtx_);
+    pendingTextInputs_.emplace_back(reqId, text);
 }
 
-void Game::keyBackspace()
-{
-    if (showChatInput_) { if (!chatInput_.empty()) chatInput_.pop_back(); chatTimer_ = 8.0f; return; }
-    if (menuTab_ == TAB_MULTI && mpEditField_ > 0)
-    {
-        if (mpEditField_ == 1 && !cfg_.mpHost.empty()) cfg_.mpHost.pop_back();
-        else if (mpEditField_ == 2 && !mpPortStr_.empty())
-        { mpPortStr_.pop_back(); cfg_.mpPort = mpPortStr_.empty() ? 12000 : std::max(1, std::min(65535, std::atoi(mpPortStr_.c_str()))); }
-        else if (mpEditField_ == 3 && !cfg_.mpPass.empty()) cfg_.mpPass.pop_back();
-        else if (mpEditField_ == 4 && !cfg_.mpUser.empty()) cfg_.mpUser.pop_back();
-        else if (mpEditField_ == 5 && !cfg_.mpToken.empty()) cfg_.mpToken.pop_back();
-        return;
-    }
-    if (menuTab_ == TAB_REPO && !repo_.inDetail() && !repo_.search_.empty())
-    {
-        repo_.search_.pop_back(); repo_.applyFilterAndSort(); scroll_ = 0;
-    }
-}
-
-void Game::keySubmit()
-{
-    if (showChatInput_)
-    {
-        if (!chatInput_.empty()) { net_.sendChat(chatInput_); chatInput_.clear(); }
-        showChatInput_ = false; chatTimer_ = 8.0f; return;
-    }
-    if (menuTab_ == TAB_MULTI && mpEditField_ > 0) { mpEditField_ = 0; saveSettings(); }
-    if (showRepoKb_) showRepoKb_ = false;
-}
 
 void Game::keyEvent(int kc, bool down)
 {
@@ -2479,7 +2426,7 @@ void Game::touch(int id, int action, float x, float y)
                 }
             }
             else if (t.btn != B_GAS && t.btn != B_BRAKE && t.btn != B_HAND && t.btn != B_LEFT && t.btn != B_RIGHT &&
-                     t.btn != B_HORN && t.btn != B_ENG_START && t.btn != B_CLUTCH && t.btn < B_CMD_HOLD_BASE)
+                     t.btn != B_HORN && t.btn != B_ENG_START && t.btn != B_CLUTCH && !(t.btn >= B_CMD_HOLD_BASE && t.btn <= B_CMD_HOLD_BASE + 96))
                 buttonPressed(t.btn);
         }
         return;
@@ -2551,10 +2498,10 @@ void Game::touch(int id, int action, float x, float y)
             else if (menuTab_ == TAB_REPO && !repo_.inDetail() && !repo_.busy())
             {
                 float listTop = 136 * sc_, rowH = 58 * sc_;
-                float listBottom = H_ - 72 * sc_ - (showRepoKb_ ? 132 * sc_ : 0.0f);
+                float listBottom = H_ - 72 * sc_;
                 int row = (int)((y - listTop + scroll_) / rowH);
                 if (y >= listTop && y <= listBottom && row >= 0 && row < (int)repo_.filtered_.size())
-                { showRepoKb_ = false; scroll_ = 0; repo_.openResource(repo_.filtered_[row], dirs_); }
+                { scroll_ = 0; repo_.openResource(repo_.filtered_[row], dirs_); }
             }
             else if (menuTab_ == TAB_MULTI && mpSubTab_ == 0 && !net_.listBusy() && net_.state() == rornet::NetClient::ST_OFFLINE)
             {
@@ -2614,13 +2561,11 @@ bool Game::back()
     if (state_ == DRIVE)
     {
         if (showMap_) { showMap_ = false; return true; }
-        if (showChatInput_) { showChatInput_ = false; return true; }
         grabNode_ = -1; grabTouchId_ = -1; holdGrab_ = false;
         if (!actors_.empty()) actors_[activeActor_].sim.active_grab.node = -1;
         state_ = MENU;
         return true;
     }
-    if (state_ == MENU && menuTab_ == TAB_MULTI && mpEditField_ > 0) { mpEditField_ = 0; saveSettings(); return true; }
     if (state_ == MENU && menuTab_ == TAB_SETTINGS && showBindsMenu_)
     {
         if (captureBindIdx_ >= 0) { captureBindIdx_ = -1; return true; }
@@ -3031,7 +2976,7 @@ void Game::drawRepoTab(float listTop, float listBottom, float m)
         return;
     }
 
-    float viewBottom = listBottom - (showRepoKb_ ? 132 * sc_ : 0.0f);
+    float viewBottom = listBottom;
     float rowH = 58 * sc_;
     float total = rowH * (float)repo_.filtered_.size();
     float maxScroll = std::max(0.0f, total - std::max(1.0f, viewBottom - listTop));
@@ -3061,43 +3006,8 @@ void Game::drawRepoTab(float listTop, float listBottom, float m)
             text(m + 12 * sc_, y + 32 * sc_, fit(mb, W_ - 2 * m - 24 * sc_, 1.25f * sc_), 1.25f * sc_, 0.62f, 0.86f, 0.95f);
         }
     }
-    if (showRepoKb_)
-        rect(0, viewBottom, (float)W_, listBottom - viewBottom, 0.04f, 0.06f, 0.10f, 0.96f);
 }
 
-void Game::addOnScreenKb(float y0, float m)
-{
-    float kh = 28 * sc_, gap = 3 * sc_;
-    static const char* rows[3] = {"1234567890", "qwertyuiop", "asdfghjkl"};
-    for (int ri = 0; ri < 3; ri++)
-    {
-        const char* rstr = rows[ri];
-        int n = (int)std::strlen(rstr);
-        float kw = std::min(46 * sc_, (W_ - 2 * m - (n - 1) * gap) / (float)n);
-        float sx = (W_ - (kw * n + (n - 1) * gap)) * 0.5f;
-        for (int ci = 0; ci < n; ci++)
-        {
-            char ch = rstr[ci];
-            if (kbShift_ && ch >= 'a' && ch <= 'z') ch = (char)(ch - 'a' + 'A');
-            btns_.push_back({{sx + ci * (kw + gap), y0 + ri * (kh + gap), kw, kh}, std::string(1, ch), B_KB_CHAR_BASE + (int)(unsigned char)ch, ST_DEFAULT});
-        }
-    }
-    const char* r4 = "zxcvbnm.";
-    int n4 = 8;
-    float kw = 36 * sc_, shW = 46 * sc_, spW = 54 * sc_, bkW = 50 * sc_, dnW = 56 * sc_;
-    float sx = (W_ - (shW + n4 * kw + spW + bkW + dnW + 11 * gap)) * 0.5f, y3 = y0 + 3 * (kh + gap);
-    btns_.push_back({{sx, y3, shW, kh}, "SH", B_KB_SHIFT, kbShift_ ? ST_HAND : ST_DEFAULT}); sx += shW + gap;
-    for (int ci = 0; ci < n4; ci++)
-    {
-        char ch = r4[ci];
-        if (kbShift_ && ch >= 'a' && ch <= 'z') ch = (char)(ch - 'a' + 'A');
-        btns_.push_back({{sx + ci * (kw + gap), y3, kw, kh}, std::string(1, ch), B_KB_CHAR_BASE + (int)(unsigned char)ch, ST_DEFAULT});
-    }
-    sx += n4 * (kw + gap);
-    btns_.push_back({{sx, y3, spW, kh}, "SPC", B_KB_CHAR_BASE + ' ', ST_DEFAULT}); sx += spW + gap;
-    btns_.push_back({{sx, y3, bkW, kh}, "DEL", B_KB_BKSP, ST_DANGER}); sx += bkW + gap;
-    btns_.push_back({{sx, y3, dnW, kh}, "DONE", B_KB_DONE, ST_GAS});
-}
 
 void Game::drawMultiTab(float listTop, float listBottom, float m)
 {
@@ -3145,7 +3055,7 @@ void Game::drawMultiTab(float listTop, float listBottom, float m)
             float py = listTop + 120 * sc_;
             text(m, py, "Online Players (" + std::to_string(us.size() + 1) + "):", 1.45f * sc_, 0.45f, 0.92f, 0.62f);
             py += 22 * sc_;
-            for (size_t i = 0; i < us.size() && py + 18 * sc_ < listBottom - (mpEditField_ > 0 ? 130 * sc_ : 0.0f); i++)
+            for (size_t i = 0; i < us.size() && py + 18 * sc_ < listBottom; i++)
             { text(m + 8 * sc_, py, us[i].username, 1.35f * sc_, 0.9f, 0.94f, 1.0f); py += 18 * sc_; }
         }
     }
@@ -3160,7 +3070,6 @@ void Game::drawMultiTab(float listTop, float listBottom, float m)
         rect(m, listTop + 76 * sc_, W_ - 2 * m - 175 * sc_, 32 * sc_, 0.12f, 0.16f, 0.23f, 0.92f);
         text(m + 10 * sc_, listTop + 84 * sc_, "MP Vehicle Collisions", 1.45f * sc_, 0.94f, 0.97f, 1.0f);
     }
-    if (mpEditField_ > 0) rect(0, listBottom - 130 * sc_, (float)W_, 130 * sc_, 0.04f, 0.06f, 0.10f, 0.96f);
 }
 
 bool Game::spawnRemoteActor(const rornet::NetEvent& ev)
@@ -3895,19 +3804,13 @@ void Game::drawDrive(double dt)
             }
         }
     }
-    if (net_.state() == rornet::NetClient::ST_CONNECTED && ((!chatLog_.empty() && chatTimer_ > 0.0f) || showChatInput_))
+    if (net_.state() == rornet::NetClient::ST_CONNECTED && !chatLog_.empty() && chatTimer_ > 0.0f)
     {
-        if (chatTimer_ > 0.0f) chatTimer_ -= (float)dt;
+        chatTimer_ -= (float)dt;
         float cy = m + 115 * sc_, cw = std::min(W_ * 0.45f, 360.0f * sc_);
-        rect(m, cy, cw, (float)chatLog_.size() * 16 * sc_ + (showChatInput_ ? 26 * sc_ : 6 * sc_), 0.04f, 0.06f, 0.10f, 0.70f);
+        rect(m, cy, cw, (float)chatLog_.size() * 16 * sc_ + 6 * sc_, 0.04f, 0.06f, 0.10f, 0.70f);
         for (size_t ci = 0; ci < chatLog_.size(); ci++)
             text(m + 6 * sc_, cy + 4 * sc_ + (float)ci * 16 * sc_, fit(chatLog_[ci], cw - 12 * sc_, 1.25f * sc_), 1.25f * sc_, 0.92f, 0.96f, 1.0f);
-        if (showChatInput_)
-        {
-            float iy = cy + 4 * sc_ + (float)chatLog_.size() * 16 * sc_;
-            text(m + 6 * sc_, iy, "> " + chatInput_ + "_", 1.3f * sc_, 0.35f, 0.95f, 0.55f);
-            rect(0, H_ - 72 * sc_ - 126 * sc_, (float)W_, 126 * sc_, 0.04f, 0.06f, 0.10f, 0.95f);
-        }
     }
     drawGrabCursorUI(cur);
 

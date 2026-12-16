@@ -26,7 +26,7 @@ struct App
     JavaVM* vm = nullptr;
     JNIEnv* env = nullptr;
     jclass netCls = nullptr;
-    jmethodID mHttpGet = nullptr, mDlFile = nullptr, mCurBytes = nullptr, mTotBytes = nullptr;
+    jmethodID mHttpGet = nullptr, mDlFile = nullptr, mCurBytes = nullptr, mTotBytes = nullptr, mShowInput = nullptr;
     EGLDisplay dpy = EGL_NO_DISPLAY;
     EGLSurface surf = EGL_NO_SURFACE;
     EGLContext ctx = EGL_NO_CONTEXT;
@@ -70,6 +70,19 @@ void initNetHelper()
             g.mDlFile   = env->GetStaticMethodID(g.netCls, "downloadFile", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;");
             g.mCurBytes = env->GetStaticMethodID(g.netCls, "getCurBytes", "()J");
             g.mTotBytes = env->GetStaticMethodID(g.netCls, "getTotalBytes", "()J");
+            g.mShowInput = env->GetStaticMethodID(g.netCls, "showTextInput", "(Landroid/app/Activity;ILjava/lang/String;Ljava/lang/String;ZZ)V");
+            clearEx();
+            auto cb = +[](JNIEnv* e, jclass, jint reqId, jstring jtxt) {
+                if (!jtxt) return;
+                const char* utf = e->GetStringUTFChars(jtxt, nullptr);
+                if (utf)
+                {
+                    g.game.enqueueTextInput((int)reqId, std::string(utf));
+                    e->ReleaseStringUTFChars(jtxt, utf);
+                }
+            };
+            JNINativeMethod nm[] = {{"nativeOnTextInput", "(ILjava/lang/String;)V", (void*)(void(*)(JNIEnv*, jclass, jint, jstring))cb}};
+            env->RegisterNatives(g.netCls, nm, 1);
             clearEx();
         }
         if (cname) env->DeleteLocalRef(cname);
@@ -218,7 +231,8 @@ void onCmd(android_app* app, int32_t cmd)
         break;
     case APP_CMD_TERM_WINDOW: g.hasWindow = false; g.game.setAudioPaused(true); termEgl(); break;
     case APP_CMD_RESUME: g.resumed = true; refreshFolders(false); g.game.setAudioPaused(false); break;
-    case APP_CMD_PAUSE: g.resumed = false; g.game.setAudioPaused(true); break;
+    case APP_CMD_PAUSE: g.resumed = false; g.game.clearKeys(); g.game.setAudioPaused(true); break;
+    case APP_CMD_LOST_FOCUS: g.game.clearKeys(); break;
     default: break;
     }
 }
@@ -267,29 +281,7 @@ int32_t onInput(android_app*, AInputEvent* e)
             if (act == AKEY_EVENT_ACTION_DOWN && AKeyEvent_getRepeatCount(e) == 0) g.game.keyEvent(kc, true);
             return 1;
         }
-        if (g.game.isTypingText())
-        {
-            if (kc == AKEYCODE_BACK) { if (act == AKEY_EVENT_ACTION_UP) g.game.back(); return 1; }
-            if (act == AKEY_EVENT_ACTION_DOWN)
-            {
-                bool sh = (AKeyEvent_getMetaState(e) & AMETA_SHIFT_ON) != 0;
-                if (kc == AKEYCODE_DEL) g.game.keyBackspace();
-                else if (kc == AKEYCODE_ENTER) g.game.keySubmit();
-                else if (kc == AKEYCODE_SPACE) g.game.keyChar(' ');
-                else if (kc >= AKEYCODE_A && kc <= AKEYCODE_Z) g.game.keyChar((char)((sh ? 'A' : 'a') + (kc - AKEYCODE_A)));
-                else if (kc >= AKEYCODE_0 && kc <= AKEYCODE_9)
-                {
-                    if (sh && kc == AKEYCODE_2) g.game.keyChar('@');
-                    else g.game.keyChar((char)('0' + (kc - AKEYCODE_0)));
-                }
-                else if (kc == AKEYCODE_MINUS) g.game.keyChar(sh ? '_' : '-');
-                else if (kc == AKEYCODE_PERIOD) g.game.keyChar('.');
-                else if (kc == AKEYCODE_COMMA) g.game.keyChar(',');
-                else if (kc == AKEYCODE_SEMICOLON) g.game.keyChar(sh ? ':' : ';');
-                else if (kc == AKEYCODE_SLASH) g.game.keyChar(sh ? '?' : '/');
-            }
-            return 1;
-        }
+
         if (g.game.inDrive())
         {
             if ((act == AKEY_EVENT_ACTION_DOWN || act == AKEY_EVENT_ACTION_UP) && AKeyEvent_getRepeatCount(e) == 0)
@@ -364,6 +356,25 @@ bool PlatformHttpDownload(const std::string& url, const std::string& destPath, s
     }
     if (att) g.vm->DetachCurrentThread();
     return ok;
+}
+
+void PlatformShowTextInput(int reqId, const std::string& title, const std::string& initial, bool isPassword, bool numeric)
+{
+    if (!g.vm || !g.netCls || !g.mShowInput || !g.app) return;
+    JNIEnv* env = nullptr; bool att = false;
+    if (g.vm->GetEnv((void**)&env, JNI_VERSION_1_6) == JNI_EDETACHED)
+    {
+        if (g.vm->AttachCurrentThread(&env, nullptr) != 0) return;
+        att = true;
+    }
+    jstring jtitle = env->NewStringUTF(title.c_str());
+    jstring jinit  = env->NewStringUTF(initial.c_str());
+    env->CallStaticVoidMethod(g.netCls, g.mShowInput, g.app->activity->clazz,
+                              (jint)reqId, jtitle, jinit, (jboolean)isPassword, (jboolean)numeric);
+    env->DeleteLocalRef(jtitle);
+    env->DeleteLocalRef(jinit);
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    if (att) g.vm->DetachCurrentThread();
 }
 
 void PlatformHttpProgress(long long& outCur, long long& outTotal)

@@ -1,5 +1,19 @@
 package org.rorandroid.drive;
 
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Context;
+import android.content.DialogInterface;
+import android.text.InputType;
+import android.util.TypedValue;
+import android.view.KeyEvent;
+import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.TextView;
+
 import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -11,6 +25,78 @@ import java.net.URL;
 public class NetHelper {
     public static volatile long dlCurBytes = 0;
     public static volatile long dlTotalBytes = 0;
+
+    public static native void nativeOnTextInput(int reqId, String text);
+
+    public static void showTextInput(final Activity act, final int reqId, final String title,
+                                     final String initial, final boolean isPassword, final boolean numeric) {
+        if (act == null) return;
+        act.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    final EditText et = new EditText(act);
+                    et.setSingleLine(true);
+                    int itype = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
+                    if (numeric) itype = InputType.TYPE_CLASS_NUMBER;
+                    else if (isPassword) itype = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD;
+                    et.setInputType(itype);
+                    if (initial != null && !initial.isEmpty()) {
+                        et.setText(initial);
+                        et.setSelection(initial.length());
+                    }
+                    et.setImeOptions(EditorInfo.IME_ACTION_DONE | EditorInfo.IME_FLAG_NO_FULLSCREEN);
+
+                    FrameLayout box = new FrameLayout(act);
+                    int pad = (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 18,
+                            act.getResources().getDisplayMetrics());
+                    box.setPadding(pad, pad / 2, pad, pad / 3);
+                    box.addView(et);
+
+                    AlertDialog.Builder b = new AlertDialog.Builder(act, android.R.style.Theme_DeviceDefault_Dialog_Alert);
+                    b.setTitle(title != null ? title : "Input");
+                    b.setView(box);
+                    b.setPositiveButton("OK", new DialogInterface.OnClickListener() {
+                        @Override
+                        public void onClick(DialogInterface d, int w) {
+                            nativeOnTextInput(reqId, et.getText().toString());
+                        }
+                    });
+                    b.setNegativeButton("Cancel", new DialogInterface.OnClickListener() {
+                        @Override
+                        public void onClick(DialogInterface d, int w) {
+                            d.dismiss();
+                        }
+                    });
+                    final AlertDialog dlg = b.create();
+                    et.setOnEditorActionListener(new TextView.OnEditorActionListener() {
+                        @Override
+                        public boolean onEditorAction(TextView v, int actionId, KeyEvent event) {
+                            if (actionId == EditorInfo.IME_ACTION_DONE ||
+                                (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER && event.getAction() == KeyEvent.ACTION_DOWN)) {
+                                nativeOnTextInput(reqId, et.getText().toString());
+                                dlg.dismiss();
+                                return true;
+                            }
+                            return false;
+                        }
+                    });
+                    if (dlg.getWindow() != null) {
+                        dlg.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+                    }
+                    dlg.show();
+                    et.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            et.requestFocus();
+                            InputMethodManager imm = (InputMethodManager) act.getSystemService(Context.INPUT_METHOD_SERVICE);
+                            if (imm != null) imm.showSoftInput(et, InputMethodManager.SHOW_IMPLICIT);
+                        }
+                    });
+                } catch (Throwable ignored) {}
+            }
+        });
+    }
 
     private static HttpURLConnection openFollowRedirects(String urlStr) throws Exception {
         String cur = urlStr;

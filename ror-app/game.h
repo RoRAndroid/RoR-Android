@@ -13,11 +13,13 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
 
 void PlatformLog(const char* msg);
+void PlatformShowTextInput(int reqId, const std::string& title, const std::string& initial, bool isPassword, bool numeric);
 
 class Game
 {
@@ -44,12 +46,10 @@ public:
     void rescan();
     void touch(int id, int action, float x, float y);
     bool back();
-    void keyChar(char ch);
-    void keyBackspace();
-    void keySubmit();
+    void enqueueTextInput(int reqId, const std::string& text);
     void keyEvent(int keyCode, bool down);
+    void clearKeys() { std::memset(keys_, 0, sizeof(keys_)); }
     bool isCapturingKey() const { return captureBindIdx_ >= 0; }
-    bool isTypingText() const { return showRepoKb_ || mpEditField_ > 0 || showChatInput_; }
     void cancelKeyCapture() { captureBindIdx_ = -1; }
     void frame(double dt);
 
@@ -85,8 +85,7 @@ private:
         B_REPO_REF, B_REPO_CAT, B_REPO_SORT, B_REPO_SRCH, B_REPO_CLR, B_REPO_BACK,
         B_MP_SUB_SRV, B_MP_SUB_DIR, B_MP_SUB_PROF, B_MP_REF, B_MP_JOIN, B_MP_DISC,
         B_MP_ED_HOST, B_MP_ED_PORT, B_MP_ED_PASS, B_MP_ED_USER, B_MP_ED_TOK, B_MP_COL,
-        B_CHAT_TOG, B_CHAT_SEND,
-        B_KB_BKSP, B_KB_CLR, B_KB_DONE, B_KB_SHIFT,
+        B_CHAT_TOG,
         B_AI_TOG, B_AI_MODE, B_WP_REC, B_WP_CLR,
         B_SET_SZ_M, B_SET_SZ_P, B_SET_OP_M, B_SET_OP_P,
         B_HORN, B_SET_FOV_M, B_SET_FOV_P, B_SET_FPS_M, B_SET_FPS_P, B_SET_TOD, B_SET_OBS, B_SET_DRAG, B_SET_THEME, B_SET_SOUND, B_SET_ENG_SPAWN, B_SET_KBD, B_SET_BINDS,
@@ -99,7 +98,6 @@ private:
         B_REPO_DL_BASE = 1500,
         B_CMD_HOLD_BASE = 2000,
         B_BIND_ROW_BASE = 2200,
-        B_KB_CHAR_BASE = 2500
     };
 
     struct AppSettings
@@ -179,7 +177,6 @@ private:
     void drawMenu();
     void drawRepoTab(float listTop, float listBottom, float m);
     void drawMultiTab(float listTop, float listBottom, float m);
-    void addOnScreenKb(float yTop, float m);
     void pollNetwork();
     void syncLocalNetStreams();
     bool spawnRemoteActor(const rornet::NetEvent& ev);
@@ -244,17 +241,14 @@ private:
     MenuTab menuTab_ = TAB_VEHICLES;
     int spawnMode_ = SP_REPLACE;
     repo::RepoClient repo_;
-    bool showRepoKb_ = false;
     bool showBindsMenu_ = false;
     int captureBindIdx_ = -1;
     double lightAnimSec_ = 0.0;
     rornet::NetClient net_;
     int mpSubTab_ = 0;
-    int mpEditField_ = 0; // 1=host, 2=port, 3=pass, 4=user, 5=token
     std::string mpPortStr_ = "12000";
-    bool kbShift_ = false;
-    bool showChatInput_ = false;
-    std::string chatInput_;
+    std::mutex textInputMtx_;
+    std::vector<std::pair<int, std::string>> pendingTextInputs_;
     std::vector<std::string> chatLog_;
     float chatTimer_ = 0.0f;
     double netClockSec_ = 0.0;
