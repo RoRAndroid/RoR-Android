@@ -124,6 +124,7 @@ public:
         gear_ratios_.push_back(-d.reverse_ratio * diff_ratio_);
         gear_ratios_.push_back(d.neutral_ratio * diff_ratio_);
         for (float g : d.gears) gear_ratios_.push_back(g * diff_ratio_);
+        if (num_gears_ == 0) gear_ratios_.push_back(diff_ratio_);
         curve_ = d.curve;
         if (curve_.empty()) PredefinedTorqueCurve("default", curve_);
         full_range_ = max_rpm_ - min_rpm_; third_range_ = full_range_ / 3.0f; half_range_ = full_range_ / 2.0f;
@@ -142,7 +143,9 @@ public:
         if (d.braking_torque > 0) braking_torque_ = -d.braking_torque;
         shift_time_ = std::max(0.0f, shift_time_);
         post_shift_time_ = std::max(0.0f, post_shift_time_);
-        clutch_time_ = std::min(std::max(clutch_time_, 0.0f), 0.9f * shift_time_);
+        shift_time_ = std::max(1e-4f, shift_time_);
+        post_shift_time_ = std::max(1e-4f, post_shift_time_);
+        clutch_time_ = std::max(1e-4f, std::min(std::max(clutch_time_, 0.0f), 0.9f * shift_time_));
         stall_rpm_ = std::min(std::max(stall_rpm_, 0.0f), 0.9f * idle_rpm_);
         if (type_ == 'c' || type_ == 'e') { if (clutch_force_ < 0) clutch_force_ = 5000.0f; }
         else if (clutch_force_ < 0) clutch_force_ = 10000.0f;
@@ -241,7 +244,7 @@ public:
             else if (!shift_val_ && cur_gear_ && shift_clock_ >= (shift_time_ - clutch_time_))
             {
                 float timer = shift_clock_ - (shift_time_ - clutch_time_);
-                float ratio = std::sqrt(timer / clutch_time_);
+                float ratio = (clutch_time_ > 1e-5f) ? std::sqrt(std::max(0.0f, timer / clutch_time_)) : 1.0f;
                 cur_acc_ = (auto_cur_acc_ / 2.0f) * ratio;
             }
         }
@@ -282,7 +285,7 @@ public:
             float powerRatio = std::min((cur_rpm_ - min_rpm_) / range, 1.0f);
             float engineTorque = enginePower(cur_rpm_) * std::min(cur_acc_, 0.9f) * powerRatio;
             float torqueDiff = std::min(engineTorque, std::fabs(reTorque));
-            float c = torqueDiff / reTorque;
+            float c = (std::fabs(reTorque) > 1e-5f) ? (torqueDiff / reTorque) : 1.0f;
             cur_clutch_ = std::max(cur_clutch_, c);
         }
         cur_clutch_ = std::max(0.0f, cur_clutch_);

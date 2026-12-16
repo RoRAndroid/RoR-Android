@@ -86,8 +86,8 @@ struct TerrainField
         colMinX = x0 - 1.0f; colMinZ = z0 - 1.0f;
         float span = std::fmax(x1 - colMinX, z1 - colMinZ) + 2.0f;
         colCell = std::fmax(8.0f, span / 256.0f);
-        colW = std::max(1, (int)std::ceil((x1 - colMinX + 2.0f) / colCell));
-        colH = std::max(1, (int)std::ceil((z1 - colMinZ + 2.0f) / colCell));
+        colW = std::min(512, std::max(1, (int)std::ceil((x1 - colMinX + 2.0f) / colCell)));
+        colH = std::min(512, std::max(1, (int)std::ceil((z1 - colMinZ + 2.0f) / colCell)));
         int totalCells = colW * colH;
         colStart.assign((size_t)totalCells + 1, 0);
         for (const ColTri& t : colTris)
@@ -427,8 +427,9 @@ public:
 
         for (const SimNode& s : m.nodes)
         {
-            nodes_.push_back(N{{s.x + spawnX, s.y + shiftY, s.z + spawnZ}, {0, 0, 0}, {0, 0, 0}, s.mass, s.tyre, s.friction, s.name});
-            total_mass_ += s.mass;
+            float nm = (std::isfinite(s.mass) && s.mass >= 0.5f) ? s.mass : 5.0f;
+            nodes_.push_back(N{{s.x + spawnX, s.y + shiftY, s.z + spawnZ}, {0, 0, 0}, {0, 0, 0}, nm, s.tyre, s.friction, s.name});
+            total_mass_ += nm;
         }
         if (total_mass_ < 100.0f) total_mass_ = 1000.0f;
         for (const SimBeam& b : m.beams)
@@ -673,6 +674,7 @@ public:
             N& a = nodes_[b.n1]; N& c = nodes_[b.n2];
             V3 dis = a.pos - c.pos;
             float dislen = dot(dis, dis);
+            if (dislen < 1e-10f) continue;
             float inv = fast_invSqrt(dislen);
             dislen *= inv;
             float v = dot(a.vel - c.vel, dis) * inv;

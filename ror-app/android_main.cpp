@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <time.h>
 #include <unistd.h>
+#include <exception>
 
 #define PKG "org.rorandroid.drive"
 
@@ -123,11 +124,13 @@ void requestStorage()
     }
 }
 
-void refreshFolders()
+void refreshFolders(bool forceRescan = false)
 {
+    bool prev = g.game.storageOk;
     g.game.storageOk = checkStorage();
-    for (const std::string& d : g.dirs) MakeDirs(d);   // без доступа часть папок создать не удастся — это нормально
-    g.game.rescan();
+    for (const std::string& d : g.dirs) MakeDirs(d);
+    if ((forceRescan || (!prev && g.game.storageOk) || g.game.entryCount() == 0) && !g.game.isMapBusy())
+        g.game.rescan();
 }
 
 // ---------------------------------------------------------------- EGL
@@ -181,7 +184,7 @@ void onCmd(android_app* app, int32_t cmd)
         if (app->window) { g.hasWindow = initEgl(); if (!g.hasWindow) PlatformLog("EGL init failed"); g.game.setAudioPaused(!g.resumed); }
         break;
     case APP_CMD_TERM_WINDOW: g.hasWindow = false; g.game.setAudioPaused(true); termEgl(); break;
-    case APP_CMD_RESUME: g.resumed = true; refreshFolders(); g.game.setAudioPaused(false); break;
+    case APP_CMD_RESUME: g.resumed = true; refreshFolders(false); g.game.setAudioPaused(false); break;
     case APP_CMD_PAUSE: g.resumed = false; g.game.setAudioPaused(true); break;
     default: break;
     }
@@ -229,8 +232,16 @@ int32_t onInput(android_app*, AInputEvent* e)
 void android_main(android_app* app)
 {
     remove("/sdcard/RoR-Android/last_run.log");
-    signal(SIGSEGV, crashHandler);
-    signal(SIGABRT, crashHandler);
+    static uint8_t altStk[65536];
+    stack_t ss{}; ss.ss_sp = altStk; ss.ss_size = sizeof(altStk);
+    sigaltstack(&ss, nullptr);
+    struct sigaction sa{}; sa.sa_handler = crashHandler; sa.sa_flags = SA_ONSTACK | SA_RESETHAND;
+    sigemptyset(&sa.sa_mask);
+    for (int s : {SIGSEGV, SIGABRT, SIGBUS, SIGFPE, SIGILL, SIGQUIT}) sigaction(s, &sa, nullptr);
+    std::set_terminate([]() {
+        PlatformLog("CRASH std::terminate");
+        _exit(129);
+    });
     PlatformLog("android_main start");
     g.app = app;
     app->onAppCmd = onCmd;
@@ -239,11 +250,11 @@ void android_main(android_app* app)
 
     // Папки модов: общая (удобно закидывать из файлового менеджера) и папка приложения.
     g.dirs.push_back("/sdcard/RoR-Android/mods"); g.dirs.push_back("/sdcard/RoR-Android/terrains");
-    if (app->activity->externalDataPath) g.dirs.push_back(std::string(app->activity->externalDataPath) + "/mods"); g.dirs.push_back(std::string(app->activity->externalDataPath) + "/terrains");
+    if (app->activity->externalDataPath) { g.dirs.push_back(std::string(app->activity->externalDataPath) + "/mods"); g.dirs.push_back(std::string(app->activity->externalDataPath) + "/terrains"); }
     g.game.setAssetManager(app->activity->assetManager);
     g.game.setModDirs(g.dirs);
     g.game.requestStorage = requestStorage;
-    refreshFolders();
+    refreshFolders(true);
 
     double last = nowSec();
     while (true)
@@ -261,14 +272,22 @@ void android_main(android_app* app)
         }
         if (g.hasWindow && g.resumed && g.dpy != EGL_NO_DISPLAY)
         {
-            double t = nowSec(); double dt = t - last; last = t;
+            double fStart = nowSec();
+            double dt = fStart - last; last = fStart;
             EGLint w = 0, h = 0;
             eglQuerySurface(g.dpy, g.surf, EGL_WIDTH, &w); eglQuerySurface(g.dpy, g.surf, EGL_HEIGHT, &h);
             if (w != g.w || h != g.h) { g.w = w; g.h = h; g.game.resize(w, h); }
             g.game.frame(dt);
-            static int s_sw = 0;
-            if (g.game.inDrive() && s_sw < 20) { s_sw++; PlatformLog("  drv:eglSwap"); }
-            eglSwapBuffers(g.dpy, g.surf);
+            if (!eglSwapBuffers(g.dpy, g.surf))
+            {
+                EGLint err = eglGetError();
+                char eb[64]; snprintf(eb, sizeof(eb), "eglSwapBuffers err=0x%x", (unsigned)err);
+                PlatformLog(eb);
+                if (err == EGL_CONTEXT_LOST && app->window) { termEgl(); g.hasWindow = initEgl(); }
+            }
+            double spent = nowSec() - fStart;
+            if (spent < 0.0165)
+                usleep((useconds_t)((0.0165 - spent) * 1000000.0));
         }
     }
 }

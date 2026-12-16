@@ -275,6 +275,14 @@ struct M3
 
 inline M3 MulM3(const M3& A, const M3& B) { return {A.mul(B.c0), A.mul(B.c1), A.mul(B.c2)}; }
 
+inline void MatFromM3Pos(const M3& o, const mini::V3& p, float m[16])
+{
+    m[0]  = o.c0.x; m[1]  = o.c0.y; m[2]  = o.c0.z; m[3]  = 0.0f;
+    m[4]  = o.c1.x; m[5]  = o.c1.y; m[6]  = o.c1.z; m[7]  = 0.0f;
+    m[8]  = o.c2.x; m[9]  = o.c2.y; m[10] = o.c2.z; m[11] = 0.0f;
+    m[12] = p.x;    m[13] = p.y;    m[14] = p.z;    m[15] = 1.0f;
+}
+
 inline M3 EulerDegZYX(float rxDeg, float ryDeg, float rzDeg)
 {
     const float rad = 3.14159265359f / 180.0f;
@@ -345,10 +353,11 @@ inline void ApplyAnimsToTransform(const std::vector<mini::SimAnim>& anims, const
 struct PropSub
 {
     unsigned texId = 0;
+    unsigned vbo = 0, ibo = 0;
+    int idxCount = 0;
     bool transparent = false;
     std::vector<MeshVert> localVerts;
     std::vector<uint16_t> indices;
-    std::vector<float> dynVerts;
 };
 
 struct PropRuntime
@@ -357,6 +366,8 @@ struct PropRuntime
     std::vector<PropSub> subs;
     bool isWheel = false;
     std::vector<PropSub> wheelSubs;
+    float modelMat[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+    float wheelModelMat[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
 
     void build(const mini::SimProp& p, const RawMesh* rm, const std::vector<unsigned>& tids, const std::vector<bool>& trs,
                const RawMesh* wrm, const std::vector<unsigned>& wtids, const std::vector<bool>& wtrs)
@@ -372,12 +383,7 @@ struct PropRuntime
                 ps.transparent = (si < tr.size()) ? tr[si] : false;
                 ps.localVerts = m->subs[si].verts;
                 ps.indices = m->subs[si].indices;
-                ps.dynVerts.resize(ps.localVerts.size() * 8);
-                for (size_t i = 0; i < ps.localVerts.size(); i++)
-                {
-                    ps.dynVerts[i * 8 + 6] = ps.localVerts[i].u;
-                    ps.dynVerts[i * 8 + 7] = ps.localVerts[i].v;
-                }
+                ps.idxCount = (int)ps.indices.size();
                 out.push_back(std::move(ps));
             }
         };
@@ -415,39 +421,16 @@ struct PropRuntime
             orient = MulM3(orient, aRot);
         }
 
-        for (PropSub& ps : subs)
-        {
-            for (size_t i = 0; i < ps.localVerts.size(); i++)
-            {
-                const auto& mv = ps.localVerts[i];
-                mini::V3 wp = orient.mul({mv.x, mv.y, mv.z}) + pos;
-                mini::V3 wn = mini::norm(orient.mul({mv.nx, mv.ny, mv.nz}));
-                float* d = &ps.dynVerts[i * 8];
-                d[0] = wp.x; d[1] = wp.y; d[2] = wp.z;
-                d[3] = wn.x; d[4] = wn.y; d[5] = wn.z;
-            }
-        }
+        MatFromM3Pos(orient, pos, modelMat);
 
         if (isWheel)
         {
             mini::V3 woff = def.wheel_off_set ? mini::V3{def.wox, def.woy, def.woz} : mini::V3{-0.67f, 0.28f, 0.12f};
             mini::V3 wpos = pos + orient.mul(woff);
-            // Руль крутится вокруг своей локальной оси Y (в RoR: roll/rotate вокруг оси рулевой колонки)
             float steerDeg = sim.steerState() * def.wheel_rot_deg;
             M3 brot = MulM3(EulerDegZYX(-59.0f, 0.0f, 0.0f), EulerDegZYX(0.0f, steerDeg, 0.0f));
             M3 worient = MulM3(orient, brot);
-            for (PropSub& ps : wheelSubs)
-            {
-                for (size_t i = 0; i < ps.localVerts.size(); i++)
-                {
-                    const auto& mv = ps.localVerts[i];
-                    mini::V3 wp = worient.mul({mv.x, mv.y, mv.z}) + wpos;
-                    mini::V3 wn = mini::norm(worient.mul({mv.nx, mv.ny, mv.nz}));
-                    float* d = &ps.dynVerts[i * 8];
-                    d[0] = wp.x; d[1] = wp.y; d[2] = wp.z;
-                    d[3] = wn.x; d[4] = wn.y; d[5] = wn.z;
-                }
-            }
+            MatFromM3Pos(worient, wpos, wheelModelMat);
         }
     }
 };
@@ -462,6 +445,8 @@ struct FlexSubRuntime
         mini::V3 ln{0, 1, 0};
     };
     unsigned texId = 0;
+    unsigned vbo = 0, ibo = 0;
+    bool gpuInited = false;
     bool transparent = false;
     bool doubleSided = false;
     std::vector<Locator> locs;
@@ -697,13 +682,17 @@ struct WheelMeshRuntime
     struct RimSub
     {
         unsigned texId = 0;
+        unsigned vbo = 0, ibo = 0;
+        int idxCount = 0;
         std::vector<MeshVert> localVerts;
         std::vector<uint16_t> indices;
-        std::vector<float> dynVerts;
     };
     std::vector<RimSub> rimSubs;
+    float rimModelMat[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
 
     unsigned tireTexId = 0;
+    unsigned tireVbo = 0, tireIbo = 0;
+    bool tireGpuInited = false;
     bool hasProcTire = true;
     float rimRadius = 0.2f;
     std::vector<uint16_t> tireIndices;
@@ -715,6 +704,7 @@ struct WheelMeshRuntime
         wheelIdx = wIdx; reverseRim = revRim; rimRadius = rimR > 0.01f ? rimR : w.radius * 0.6f;
         tireTexId = tTexId;
         hasProcTire = procTire;
+        tireVbo = tireIbo = 0; tireGpuInited = false;
         rimSubs.clear();
         tireVerts.clear();
         tireIndices.clear();
@@ -726,12 +716,7 @@ struct WheelMeshRuntime
                 rs.texId = (si < rimTexIds.size()) ? rimTexIds[si] : 0;
                 rs.localVerts = rimMesh->subs[si].verts;
                 rs.indices = rimMesh->subs[si].indices;
-                rs.dynVerts.resize(rs.localVerts.size() * 8);
-                for (size_t i = 0; i < rs.localVerts.size(); i++)
-                {
-                    rs.dynVerts[i * 8 + 6] = rs.localVerts[i].u;
-                    rs.dynVerts[i * 8 + 7] = rs.localVerts[i].v;
-                }
+                rs.idxCount = (int)rs.indices.size();
                 rimSubs.push_back(std::move(rs));
             }
         }
@@ -776,18 +761,7 @@ struct WheelMeshRuntime
         mini::V3 rRay = mini::cross(rAxis, onorm);
         M3 rimMat{rAxis, onorm, rRay};
 
-        for (RimSub& rs : rimSubs)
-        {
-            for (size_t i = 0; i < rs.localVerts.size(); i++)
-            {
-                const auto& mv = rs.localVerts[i];
-                mini::V3 wp = rimMat.mul({mv.x, mv.y, mv.z}) + center;
-                mini::V3 wn = mini::norm(rimMat.mul({mv.nx, mv.ny, mv.nz}));
-                float* d = &rs.dynVerts[i * 8];
-                d[0] = wp.x; d[1] = wp.y; d[2] = wp.z;
-                d[3] = wn.x; d[4] = wn.y; d[5] = wn.z;
-            }
-        }
+        MatFromM3Pos(rimMat, center, rimModelMat);
 
         if (!hasProcTire) return;
         int nr = w.rays;

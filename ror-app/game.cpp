@@ -138,9 +138,59 @@ double nowSec()
 
 float wrapPi(float a)
 {
-    while (a > 3.14159265f) a -= 6.2831853f;
-    while (a < -3.14159265f) a += 6.2831853f;
-    return a;
+    if (!std::isfinite(a)) return 0.0f;
+    a = std::fmod(a + 3.14159265f, 6.2831853f);
+    if (a < 0.0f) a += 6.2831853f;
+    return a - 3.14159265f;
+}
+
+void uploadStaticMeshGPU(const std::vector<ogremesh::MeshVert>& lv, const std::vector<uint16_t>& idx,
+                         unsigned& outVbo, unsigned& outIbo, int& outIdxCount)
+{
+    outVbo = 0; outIbo = 0; outIdxCount = 0;
+    if (lv.empty() || idx.empty()) return;
+    std::vector<float> buf(lv.size() * 8);
+    for (size_t i = 0; i < lv.size(); i++)
+    {
+        float* d = &buf[i * 8];
+        d[0] = lv[i].x; d[1] = lv[i].y; d[2] = lv[i].z;
+        d[3] = lv[i].nx; d[4] = lv[i].ny; d[5] = lv[i].nz;
+        d[6] = lv[i].u; d[7] = lv[i].v;
+    }
+    glGenBuffers(1, &outVbo);
+    glBindBuffer(GL_ARRAY_BUFFER, outVbo);
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(buf.size() * sizeof(float)), buf.data(), GL_STATIC_DRAW);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+
+    glGenBuffers(1, &outIbo);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, outIbo);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)(idx.size() * sizeof(uint16_t)), idx.data(), GL_STATIC_DRAW);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+    outIdxCount = (int)idx.size();
+}
+
+void syncDynMeshGPU(const std::vector<float>& verts, const std::vector<uint16_t>& idx,
+                    unsigned& vbo, unsigned& ibo, bool& inited)
+{
+    if (verts.empty() || idx.empty()) return;
+    if (!inited || !vbo || !ibo)
+    {
+        if (!vbo) glGenBuffers(1, &vbo);
+        if (!ibo) glGenBuffers(1, &ibo);
+        glBindBuffer(GL_ARRAY_BUFFER, vbo);
+        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(verts.size() * sizeof(float)), verts.data(), GL_DYNAMIC_DRAW);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo);
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)(idx.size() * sizeof(uint16_t)), idx.data(), GL_STATIC_DRAW);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+        inited = true;
+    }
+    else
+    {
+        glBindBuffer(GL_ARRAY_BUFFER, vbo);
+        glBufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)(verts.size() * sizeof(float)), verts.data());
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+    }
 }
 
 } // namespace
@@ -244,6 +294,9 @@ void Game::gfxInit()
         dash[i]=r; dash[i+1]=g; dash[i+2]=b; dash[i+3]=255;
     }
     renderdashTex_ = tex::UploadTextureGL(128, 128, dash);
+    glGenBuffers(1, &dynVbo_);
+    glGenBuffers(1, &dynIbo_);
+    dynVboCap_ = dynIboCap_ = 0;
     gfxReady_ = true;
     for (Actor& a : actors_) a.assetsDirty = true;
     if (selectedMapIdx_ >= 0) terrainDirty_ = true;
@@ -257,16 +310,26 @@ Game::~Game()
 void Game::gfxLost()
 {
     gfxReady_ = false;
-    whiteTex_ = 0; renderdashTex_ = 0;
+    whiteTex_ = 0; renderdashTex_ = 0; dynVbo_ = 0; dynIbo_ = 0; dynVboCap_ = 0; dynIboCap_ = 0;
     for (Actor& a : actors_)
     {
-        a.submeshTex = 0;
+        a.submeshTex = 0; a.submeshVbo = 0; a.submeshIbo = 0; a.submeshGpuInited = false;
+        for (auto& fl : a.flexes) for (auto& fs : fl.subs) { fs.vbo = 0; fs.ibo = 0; fs.gpuInited = false; }
+        for (auto& pr : a.props) {
+            for (auto& ps : pr.subs) { ps.vbo = 0; ps.ibo = 0; }
+            for (auto& ws : pr.wheelSubs) { ws.vbo = 0; ws.ibo = 0; }
+        }
+        for (auto& wm : a.wheelMeshes) {
+            for (auto& rs : wm.rimSubs) { rs.vbo = 0; rs.ibo = 0; }
+            wm.tireVbo = 0; wm.tireIbo = 0; wm.tireGpuInited = false;
+        }
         for (auto& kv : a.texCache) kv.second.glTex = 0;
         a.texCache.clear();
         a.assetsDirty = true;
     }
     terrain_.vbo = 0; terrain_.ibo = 0; terrain_.groundTex = 0;
     terrain_.texIds.clear(); terrain_.protos.clear(); terrain_.loaded = false;
+    uploadState_.reset(); mapUploading_ = false;
     if (selectedMapIdx_ >= 0) terrainDirty_ = true;
 }
 
@@ -283,6 +346,17 @@ void Game::clearActorAssets(Actor& a)
     if (a.audioId >= 0) { sound_.unregisterActor(a.audioId); a.audioId = -1; }
     if (gfxReady_)
     {
+        auto delBuf = [](unsigned& b) { if (b) { glDeleteBuffers(1, &b); b = 0; } };
+        delBuf(a.submeshVbo); delBuf(a.submeshIbo); a.submeshGpuInited = false;
+        for (auto& fl : a.flexes) for (auto& fs : fl.subs) { delBuf(fs.vbo); delBuf(fs.ibo); fs.gpuInited = false; }
+        for (auto& pr : a.props) {
+            for (auto& ps : pr.subs) { delBuf(ps.vbo); delBuf(ps.ibo); }
+            for (auto& ws : pr.wheelSubs) { delBuf(ws.vbo); delBuf(ws.ibo); }
+        }
+        for (auto& wm : a.wheelMeshes) {
+            for (auto& rs : wm.rimSubs) { delBuf(rs.vbo); delBuf(rs.ibo); }
+            delBuf(wm.tireVbo); delBuf(wm.tireIbo); wm.tireGpuInited = false;
+        }
         for (auto& kv : a.texCache)
             if (kv.second.glTex) glDeleteTextures(1, &kv.second.glTex);
     }
@@ -321,7 +395,10 @@ unsigned Game::loadTexByName(Actor& a, const std::string& texName, bool& outAlph
     {
         std::vector<uint8_t> rgba;
         if (tex::DecodeImage(raw.data(), raw.size(), lt.w, lt.h, lt.hasAlpha, rgba))
+        {
+            while (lt.w > 512 || lt.h > 512) tex::Downsample2x(lt.w, lt.h, rgba);
             lt.glTex = tex::UploadTextureGL(lt.w, lt.h, rgba);
+        }
     }
     a.texCache[key] = lt;
     outAlpha = lt.hasAlpha;
@@ -509,13 +586,91 @@ void Game::loadActorAssets(Actor& a)
             a.submeshIndices[b + 2] = (uint16_t)(b + 2);
         }
     }
+    for (auto& pr : a.props)
+    {
+        for (auto& ps : pr.subs) uploadStaticMeshGPU(ps.localVerts, ps.indices, ps.vbo, ps.ibo, ps.idxCount);
+        for (auto& ws : pr.wheelSubs) uploadStaticMeshGPU(ws.localVerts, ws.indices, ws.vbo, ws.ibo, ws.idxCount);
+    }
+    for (size_t wi = 0; wi < a.wheelMeshes.size(); wi++)
+    {
+        if (!a.wheelHasMesh[wi]) continue;
+        auto& wm = a.wheelMeshes[wi];
+        for (auto& rs : wm.rimSubs) uploadStaticMeshGPU(rs.localVerts, rs.indices, rs.vbo, rs.ibo, rs.idxCount);
+        if (wm.hasProcTire && !wm.tireVerts.empty() && !wm.tireIndices.empty())
+            syncDynMeshGPU(wm.tireVerts, wm.tireIndices, wm.tireVbo, wm.tireIbo, wm.tireGpuInited);
+    }
+    for (auto& fl : a.flexes)
+        for (auto& fs : fl.subs)
+            syncDynMeshGPU(fs.dynVerts, fs.indices, fs.vbo, fs.ibo, fs.gpuInited);
+    if (a.drawSubmesh)
+        syncDynMeshGPU(a.submeshDynVerts, a.submeshIndices, a.submeshVbo, a.submeshIbo, a.submeshGpuInited);
     a.assetsDirty = false;
 }
 
-void Game::drawTexturedBatch(const float* verts, const uint16_t* idx, int idxCount, unsigned texId,
-                             float r, float g, float b, float a, bool alphaTest)
+void Game::uploadDynVBO(const void* data, size_t bytes)
 {
-    if (!verts || !idx || idxCount <= 0) return;
+    glBindBuffer(GL_ARRAY_BUFFER, dynVbo_);
+    if (bytes > dynVboCap_)
+    {
+        dynVboCap_ = std::max(bytes, dynVboCap_ * 2);
+        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)dynVboCap_, nullptr, GL_DYNAMIC_DRAW);
+    }
+    glBufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)bytes, data);
+}
+
+void Game::uploadDynIBO(const void* data, size_t bytes)
+{
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, dynIbo_);
+    if (bytes > dynIboCap_)
+    {
+        dynIboCap_ = std::max(bytes, dynIboCap_ * 2);
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)dynIboCap_, nullptr, GL_DYNAMIC_DRAW);
+    }
+    glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 0, (GLsizeiptr)bytes, data);
+}
+
+void Game::drawStaticSub(unsigned vbo, unsigned ibo, int idxCount, unsigned texId, const float* matMvp,
+                         float r, float g, float b, float a, bool alphaTest)
+{
+    if (!vbo || !ibo || idxCount <= 0) return;
+    glUseProgram(progTex_);
+    glUniformMatrix4fv(locTexMvp_, 1, GL_FALSE, matMvp);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, texId ? texId : whiteTex_);
+    glUniform1i(locTexSamp_, 0);
+    glUniform4f(locTexCol_, r, g, b, a);
+    glUniform1f(locTexAlpha_, alphaTest ? 1.0f : 0.0f);
+
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo);
+    const int stride = 8 * sizeof(float);
+    glEnableVertexAttribArray(locTexPos_);
+    glEnableVertexAttribArray(locTexNorm_);
+    glEnableVertexAttribArray(locTexUV_);
+    glVertexAttribPointer(locTexPos_,  3, GL_FLOAT, GL_FALSE, stride, (const void*)0);
+    glVertexAttribPointer(locTexNorm_, 3, GL_FLOAT, GL_FALSE, stride, (const void*)(3 * sizeof(float)));
+    glVertexAttribPointer(locTexUV_,   2, GL_FLOAT, GL_FALSE, stride, (const void*)(6 * sizeof(float)));
+    glDrawElements(GL_TRIANGLES, idxCount, GL_UNSIGNED_SHORT, (const void*)0);
+    glDisableVertexAttribArray(locTexPos_);
+    glDisableVertexAttribArray(locTexNorm_);
+    glDisableVertexAttribArray(locTexUV_);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+}
+
+void Game::drawTexturedBatch(const float* verts, const uint16_t* idx, int idxCount, unsigned texId,
+                             float r, float g, float b, float a, bool alphaTest, int vertCount)
+{
+    if (!verts || !idx || idxCount <= 0 || !dynVbo_ || !dynIbo_) return;
+    int vCount = vertCount;
+    if (vCount <= 0)
+    {
+        uint16_t mx = 0;
+        for (int i = 0; i < idxCount; i++) if (idx[i] > mx) mx = idx[i];
+        vCount = (int)mx + 1;
+    }
+    if (vCount <= 0) return;
+
     glUseProgram(progTex_);
     glUniformMatrix4fv(locTexMvp_, 1, GL_FALSE, mvp_);
     glActiveTexture(GL_TEXTURE0);
@@ -524,17 +679,22 @@ void Game::drawTexturedBatch(const float* verts, const uint16_t* idx, int idxCou
     glUniform4f(locTexCol_, r, g, b, a);
     glUniform1f(locTexAlpha_, alphaTest ? 1.0f : 0.0f);
 
+    uploadDynVBO(verts, (size_t)vCount * 8 * sizeof(float));
+    uploadDynIBO(idx, (size_t)idxCount * sizeof(uint16_t));
+
     const int stride = 8 * sizeof(float);
     glEnableVertexAttribArray(locTexPos_);
     glEnableVertexAttribArray(locTexNorm_);
     glEnableVertexAttribArray(locTexUV_);
-    glVertexAttribPointer(locTexPos_,  3, GL_FLOAT, GL_FALSE, stride, verts);
-    glVertexAttribPointer(locTexNorm_, 3, GL_FLOAT, GL_FALSE, stride, verts + 3);
-    glVertexAttribPointer(locTexUV_,   2, GL_FLOAT, GL_FALSE, stride, verts + 6);
-    glDrawElements(GL_TRIANGLES, idxCount, GL_UNSIGNED_SHORT, idx);
+    glVertexAttribPointer(locTexPos_,  3, GL_FLOAT, GL_FALSE, stride, (const void*)0);
+    glVertexAttribPointer(locTexNorm_, 3, GL_FLOAT, GL_FALSE, stride, (const void*)(3 * sizeof(float)));
+    glVertexAttribPointer(locTexUV_,   2, GL_FLOAT, GL_FALSE, stride, (const void*)(6 * sizeof(float)));
+    glDrawElements(GL_TRIANGLES, idxCount, GL_UNSIGNED_SHORT, (const void*)0);
     glDisableVertexAttribArray(locTexPos_);
     glDisableVertexAttribArray(locTexNorm_);
     glDisableVertexAttribArray(locTexUV_);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
 }
 
 void Game::drawTerrain()
@@ -567,11 +727,15 @@ void Game::drawTerrain()
     glBindBuffer(GL_ARRAY_BUFFER, 0);
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
 
-    // 3D-объекты карты (.tobj / .odef) из GPU VBO с отсечением по реальному центру меша
+    // 3D-объекты карты (.tobj / .odef) с отсечением по конусу камеры (FOV) и дальностью по размеру
     if (!terrain_.objects.empty())
     {
-        const float maxDist = 1200.0f;
+        const float aspect = (float)W_ / (float)std::max(H_, 1);
+        const float fovRad = (camMode_ == CAM_CINE ? cfg_.fov1stDeg : cfg_.fov3rdDeg) * 3.14159265f / 180.0f;
+        const float tanV = std::tan(fovRad * 0.5f), tanH = tanV * aspect;
+        const float secV = std::sqrt(1.0f + tanV * tanV), secH = std::sqrt(1.0f + tanH * tanH);
         const int stride = 8 * sizeof(float);
+
         glUseProgram(progTex_);
         glActiveTexture(GL_TEXTURE0);
         glUniform1i(locTexSamp_, 0);
@@ -579,17 +743,23 @@ void Game::drawTerrain()
         glEnableVertexAttribArray(locTexNorm_);
         glEnableVertexAttribArray(locTexUV_);
 
-        std::vector<int> transpIdx;
+        transpIdx_.clear();
+        unsigned lastTex = 0xFFFFFFFFu;
         for (int oi = 0; oi < (int)terrain_.objects.size(); oi++)
         {
             const auto& inst = terrain_.objects[oi];
             if (inst.protoIdx < 0 || inst.protoIdx >= (int)terrain_.protos.size()) continue;
             float dx = inst.cx - camEye_[0], dy = inst.cy - camEye_[1], dz = inst.cz - camEye_[2];
             float d2 = dx * dx + dy * dy + dz * dz;
-            float lim = maxDist + inst.boundR;
+            float lim = std::min(550.0f, 120.0f + inst.boundR * 12.0f) + inst.boundR;
             if (d2 > lim * lim) continue;
+
             float dotF = dx * camFwd_[0] + dy * camFwd_[1] + dz * camFwd_[2];
-            if (dotF < -(inst.boundR + 50.0f)) continue;
+            if (dotF < -(inst.boundR + 20.0f) || dotF > lim) continue;
+            float dotR = dx * camRight_[0] + dy * camRight_[1] + dz * camRight_[2];
+            if (std::fabs(dotR) > std::max(0.0f, dotF) * tanH + inst.boundR * secH + 10.0f) continue;
+            float dotU = dx * camUp_[0] + dy * camUp_[1] + dz * camUp_[2];
+            if (std::fabs(dotU) > std::max(0.0f, dotF) * tanV + inst.boundR * secV + 10.0f) continue;
 
             float objMvp[16];
             mul4(mvp_, inst.modelMat, objMvp);
@@ -599,7 +769,8 @@ void Game::drawTerrain()
             {
                 if (!sub.vbo || !sub.ibo || sub.idxCount <= 0) continue;
                 if (sub.transparent) { hasTransp = true; continue; }
-                glBindTexture(GL_TEXTURE_2D, sub.texId ? sub.texId : whiteTex_);
+                unsigned tid = sub.texId ? sub.texId : whiteTex_;
+                if (tid != lastTex) { glBindTexture(GL_TEXTURE_2D, tid); lastTex = tid; }
                 glUniform4f(locTexCol_, sub.cr, sub.cg, sub.cb, sub.ca);
                 glUniform1f(locTexAlpha_, sub.alphaTest ? 1.0f : 0.0f);
                 glBindBuffer(GL_ARRAY_BUFFER, sub.vbo);
@@ -609,15 +780,15 @@ void Game::drawTerrain()
                 glVertexAttribPointer(locTexUV_,   2, GL_FLOAT, GL_FALSE, stride, (const void*)(6 * sizeof(float)));
                 glDrawElements(GL_TRIANGLES, sub.idxCount, GL_UNSIGNED_SHORT, (const void*)0);
             }
-            if (hasTransp) transpIdx.push_back(oi);
+            if (hasTransp) transpIdx_.push_back(oi);
         }
 
-        if (!transpIdx.empty())
+        if (!transpIdx_.empty())
         {
             glEnable(GL_BLEND);
             glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
             glDepthMask(GL_FALSE);
-            for (int oi : transpIdx)
+            for (int oi : transpIdx_)
             {
                 const auto& inst = terrain_.objects[oi];
                 float objMvp[16];
@@ -626,7 +797,8 @@ void Game::drawTerrain()
                 for (const auto& sub : terrain_.protos[inst.protoIdx].subs)
                 {
                     if (!sub.vbo || !sub.ibo || sub.idxCount <= 0 || !sub.transparent) continue;
-                    glBindTexture(GL_TEXTURE_2D, sub.texId ? sub.texId : whiteTex_);
+                    unsigned tid = sub.texId ? sub.texId : whiteTex_;
+                    if (tid != lastTex) { glBindTexture(GL_TEXTURE_2D, tid); lastTex = tid; }
                     glUniform4f(locTexCol_, sub.cr, sub.cg, sub.cb, std::min(sub.ca, 0.985f));
                     glUniform1f(locTexAlpha_, 0.0f);
                     glBindBuffer(GL_ARRAY_BUFFER, sub.vbo);
@@ -661,7 +833,7 @@ void Game::drawTerrain()
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
         glDepthMask(GL_FALSE);
-        drawTexturedBatch(wv, wi, 6, whiteTex_, 0.12f, 0.38f, 0.68f, 0.58f, false);
+        drawTexturedBatch(wv, wi, 6, whiteTex_, 0.12f, 0.38f, 0.68f, 0.58f, false, 4);
         glDepthMask(GL_TRUE);
         glDisable(GL_BLEND);
     }
@@ -735,13 +907,18 @@ void Game::flushUI()
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glUseProgram(progUI_);
     glUniform2f(locUIScr_, (float)W_, (float)H_);
-    glEnableVertexAttribArray(locUIPos_);
-    glEnableVertexAttribArray(locUICol_);
-    glVertexAttribPointer(locUIPos_, 2, GL_FLOAT, GL_FALSE, 6 * sizeof(float), uiVerts_.data());
-    glVertexAttribPointer(locUICol_, 4, GL_FLOAT, GL_FALSE, 6 * sizeof(float), uiVerts_.data() + 2);
-    glDrawArrays(GL_TRIANGLES, 0, (int)(uiVerts_.size() / 6));
-    glDisableVertexAttribArray(locUIPos_);
-    glDisableVertexAttribArray(locUICol_);
+    if (dynVbo_)
+    {
+        uploadDynVBO(uiVerts_.data(), uiVerts_.size() * sizeof(float));
+        glEnableVertexAttribArray(locUIPos_);
+        glEnableVertexAttribArray(locUICol_);
+        glVertexAttribPointer(locUIPos_, 2, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (const void*)0);
+        glVertexAttribPointer(locUICol_, 4, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (const void*)(2 * sizeof(float)));
+        glDrawArrays(GL_TRIANGLES, 0, (int)(uiVerts_.size() / 6));
+        glDisableVertexAttribArray(locUIPos_);
+        glDisableVertexAttribArray(locUICol_);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+    }
     glDisable(GL_BLEND);
     uiVerts_.clear();
 }
@@ -776,15 +953,20 @@ void Game::flushTris()
     if (triVerts_.empty()) return;
     glUseProgram(prog3d_);
     glUniformMatrix4fv(loc3Mvp_, 1, GL_FALSE, mvp_);
-    glEnableVertexAttribArray(loc3Pos_);
-    glEnableVertexAttribArray(loc3Col_);
-    glVertexAttribPointer(loc3Pos_, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), triVerts_.data());
-    glVertexAttribPointer(loc3Col_, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), triVerts_.data() + 3);
-    glEnable(GL_POLYGON_OFFSET_FILL); glPolygonOffset(1.0f, 1.0f);
-    glDrawArrays(GL_TRIANGLES, 0, (int)(triVerts_.size() / 6));
-    glDisable(GL_POLYGON_OFFSET_FILL);
-    glDisableVertexAttribArray(loc3Pos_);
-    glDisableVertexAttribArray(loc3Col_);
+    if (dynVbo_)
+    {
+        uploadDynVBO(triVerts_.data(), triVerts_.size() * sizeof(float));
+        glEnableVertexAttribArray(loc3Pos_);
+        glEnableVertexAttribArray(loc3Col_);
+        glVertexAttribPointer(loc3Pos_, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (const void*)0);
+        glVertexAttribPointer(loc3Col_, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (const void*)(3 * sizeof(float)));
+        glEnable(GL_POLYGON_OFFSET_FILL); glPolygonOffset(1.0f, 1.0f);
+        glDrawArrays(GL_TRIANGLES, 0, (int)(triVerts_.size() / 6));
+        glDisable(GL_POLYGON_OFFSET_FILL);
+        glDisableVertexAttribArray(loc3Pos_);
+        glDisableVertexAttribArray(loc3Col_);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+    }
     triVerts_.clear();
 }
 
@@ -1000,10 +1182,11 @@ void Game::drawSubmesh3D(Actor& a)
         d1[0] = p1.x; d1[1] = p1.y; d1[2] = p1.z; d1[3] = n.x; d1[4] = n.y; d1[5] = n.z;
         d2[0] = p2.x; d2[1] = p2.y; d2[2] = p2.z; d2[3] = n.x; d2[4] = n.y; d2[5] = n.z;
     }
+    syncDynMeshGPU(a.submeshDynVerts, a.submeshIndices, a.submeshVbo, a.submeshIbo, a.submeshGpuInited);
     if (a.submeshTex)
-        drawTexturedBatch(a.submeshDynVerts.data(), a.submeshIndices.data(), (int)a.submeshIndices.size(), a.submeshTex, 1, 1, 1, 1, a.submeshAlphaTest);
+        drawStaticSub(a.submeshVbo, a.submeshIbo, (int)a.submeshIndices.size(), a.submeshTex, mvp_, 1, 1, 1, 1, a.submeshAlphaTest);
     else
-        drawTexturedBatch(a.submeshDynVerts.data(), a.submeshIndices.data(), (int)a.submeshIndices.size(), whiteTex_, 0.34f, 0.50f, 0.74f, 1.0f, false);
+        drawStaticSub(a.submeshVbo, a.submeshIbo, (int)a.submeshIndices.size(), whiteTex_, mvp_, 0.34f, 0.50f, 0.74f, 1.0f, false);
 }
 
 void Game::drawGrab3D(const Actor& a)
@@ -1087,19 +1270,25 @@ void Game::flushLines()
     if (lineVerts_.empty()) return;
     glUseProgram(prog3d_);
     glUniformMatrix4fv(loc3Mvp_, 1, GL_FALSE, mvp_);
-    glEnableVertexAttribArray(loc3Pos_);
-    glEnableVertexAttribArray(loc3Col_);
-    glVertexAttribPointer(loc3Pos_, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), lineVerts_.data());
-    glVertexAttribPointer(loc3Col_, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), lineVerts_.data() + 3);
-    glDrawArrays(GL_LINES, 0, (int)(lineVerts_.size() / 6));
-    glDisableVertexAttribArray(loc3Pos_);
-    glDisableVertexAttribArray(loc3Col_);
+    if (dynVbo_)
+    {
+        uploadDynVBO(lineVerts_.data(), lineVerts_.size() * sizeof(float));
+        glEnableVertexAttribArray(loc3Pos_);
+        glEnableVertexAttribArray(loc3Col_);
+        glVertexAttribPointer(loc3Pos_, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (const void*)0);
+        glVertexAttribPointer(loc3Col_, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (const void*)(3 * sizeof(float)));
+        glDrawArrays(GL_LINES, 0, (int)(lineVerts_.size() / 6));
+        glDisableVertexAttribArray(loc3Pos_);
+        glDisableVertexAttribArray(loc3Col_);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+    }
     lineVerts_.clear();
 }
 
 // ------------------------------------------------------------------ моды, карты, мульти-спавн
 void Game::rescan()
 {
+    if (mapLoading_.load() || mapUploading_) return;
     scan_ = ScanMods(dirs_);
     scroll_ = 0;
     char b[192];
@@ -1119,10 +1308,16 @@ void Game::rebuildPairCaches()
 void Game::startMapLoadAsync(int mapIdx)
 {
     if (mapIdx < 0) { selectMap(-1); return; }
-    if (mapLoading_.load()) return;
+    if (mapLoading_.load() || mapUploading_) return;
     if (mapIdx >= (int)scan_.terrains.size()) return;
     if (mapThread_.joinable()) mapThread_.join();
 
+    // Сначала полностью освобождаем старую карту (RAM + VRAM), чтобы 2 карты не жили в памяти вместе
+    for (Actor& a : actors_) { a.sim.terrain = nullptr; a.unstable = false; }
+    terrain_.destroyGL();
+    terrain_ = rorterr::LoadedTerrain();
+    selectedMapIdx_ = -1;
+    uploadState_.reset();
     loadingMapIdx_ = mapIdx;
     terrainDirty_ = false;
     pendingMap_ = std::make_unique<rorterr::PreparedTerrain>();
@@ -1143,21 +1338,36 @@ void Game::startMapLoadAsync(int mapIdx)
 
 void Game::pollMapLoad()
 {
-    if (!mapLoading_.load()) return;
-    if (!mapLoadDone_.load(std::memory_order_acquire)) return;
-    if (mapThread_.joinable()) mapThread_.join();
-    mapLoading_.store(false);
-    mapLoadDone_.store(false);
-
-    if (!pendingMapOk_ || !pendingMap_)
+    if (mapLoading_.load())
     {
-        status_ = "Map load failed: " + pendingMapErr_;
-        pendingMap_.reset();
+        if (!mapLoadDone_.load(std::memory_order_acquire)) return;
+        if (mapThread_.joinable()) mapThread_.join();
+        mapLoading_.store(false);
+        mapLoadDone_.store(false);
+
+        if (!pendingMapOk_ || !pendingMap_)
+        {
+            status_ = "Map load failed: " + pendingMapErr_;
+            pendingMap_.reset();
+            return;
+        }
+        uploadState_.reset();
+        uploadState_.prep = std::move(pendingMap_);
+        mapUploading_ = true;
+        mapLoadPct_.store(85);
+    }
+
+    if (!mapUploading_) return;
+    bool done = rorterr::StepTerrn2UploadGL(uploadState_, terrain_, 4, 12);
+    if (!done && uploadState_.prep)
+    {
+        size_t tot = std::max<size_t>(1, uploadState_.prep->texList.size() + uploadState_.prep->protos.size());
+        size_t cur = uploadState_.texCursor + uploadState_.protoCursor;
+        mapLoadPct_.store(85 + (int)((cur * 14) / tot));
         return;
     }
 
-    rorterr::UploadTerrn2MapGL(std::move(*pendingMap_), terrain_);
-    pendingMap_.reset();
+    mapUploading_ = false;
     selectedMapIdx_ = loadingMapIdx_;
     terrainDirty_ = false;
     char mb[220];
@@ -1181,9 +1391,10 @@ void Game::pollMapLoad()
 
 bool Game::selectMap(int mapIdx)
 {
-    if (mapLoading_.load()) return false;
+    if (mapLoading_.load() || mapUploading_) return false;
     if (mapIdx < 0)
     {
+        for (Actor& a : actors_) { a.sim.terrain = nullptr; a.unstable = false; }
         terrain_.destroyGL();
         terrain_ = rorterr::LoadedTerrain();
         selectedMapIdx_ = -1;
@@ -1226,7 +1437,7 @@ bool Game::spawnVehicle(size_t index, bool addToScene)
     float spawnZ = terrain_.loaded ? terrain_.startZ : 0.0f;
     if (addToScene && !actors_.empty())
     {
-        const Actor& ref = actors_[std::min(activeActor_, (int)actors_.size() - 1)];
+        const Actor& ref = actors_[std::max(0, std::min(activeActor_, (int)actors_.size() - 1))];
         mini::Stats st = ref.sim.stats();
         float fx, fz; ref.sim.forward(fx, fz);
         float rx = -fz, rz = fx;
@@ -1490,7 +1701,7 @@ void Game::buttonPressed(int id)
         state_ = MENU;
         break;
     case B_RESUME_DRV:
-        if (!actors_.empty()) state_ = DRIVE;
+        if (!actors_.empty() && !mapLoading_.load() && !mapUploading_) state_ = DRIVE;
         break;
     case B_RESET:
         if (!actors_.empty())
@@ -1525,9 +1736,7 @@ void Game::buttonPressed(int id)
     case B_TAB_SET:  menuTab_ = TAB_SETTINGS; scroll_ = 0; break;
     case B_SPAWN_MODE: spawnAddMode_ = !spawnAddMode_; break;
     case B_CLEAR_CARS:
-        for (Actor& a : actors_) clearActorAssets(a);
-        actors_.clear(); pairCaches_.clear(); activeActor_ = 0;
-        status_ = "All vehicles cleared";
+        if (!mapLoading_.load() && !mapUploading_) pendingClearCars_ = true;
         break;
     case B_SET_SZ_M: cfg_.btnScale = std::max(0.6f, cfg_.btnScale - 0.1f); saveSettings(); break;
     case B_SET_SZ_P: cfg_.btnScale = std::min(1.4f, cfg_.btnScale + 0.1f); saveSettings(); break;
@@ -1625,7 +1834,7 @@ void Game::touch(int id, int action, float x, float y)
                 float listTop = 136 * sc_;
                 float rowH = 52 * sc_;
                 int row = (int)((y - listTop + scroll_) / rowH);
-                if (y >= listTop && row >= 0 && (size_t)row < scan_.entries.size() && pendingSpawnIdx_ < 0)
+                if (y >= listTop && row >= 0 && (size_t)row < scan_.entries.size() && pendingSpawnIdx_ < 0 && !mapLoading_.load() && !mapUploading_)
                 {
                     pendingSpawnIdx_ = row;
                     pendingSpawnAdd_ = spawnAddMode_;
@@ -1638,8 +1847,11 @@ void Game::touch(int id, int action, float x, float y)
                 float listTop = 98 * sc_;
                 float rowH = 52 * sc_;
                 int row = (int)((y - listTop + scroll_) / rowH);
-                if (y >= listTop && row >= 0 && row <= (int)scan_.terrains.size())
-                    selectMap(row - 1);
+                if (y >= listTop && row >= 0 && row <= (int)scan_.terrains.size() && !mapLoading_.load() && !mapUploading_ && pendingMapIdx_ == -999)
+                {
+                    pendingMapIdx_ = row - 1;
+                    status_ = (row == 0) ? "Switching to Flat Test Arena..." : ("Preparing map: " + scan_.terrains[row - 1].label + " ...");
+                }
             }
         }
         if (id == grabTouchId_) grabTouchId_ = -1;
@@ -1742,7 +1954,7 @@ void Game::stepPhysics(double dt)
 
         accum_ -= mini::kPhysicsDt;
         steps++;
-        if ((steps & 31) == 0 && nowSec() - t0 > 0.012) break;
+        if ((steps & 7) == 0 && nowSec() - t0 > 0.014) break;
     }
     if (accum_ > 0.05) accum_ = 0;
     if (dt > 1e-4) rtFactor_ = rtFactor_ * 0.9 + 0.1 * (steps * mini::kPhysicsDt / dt);
@@ -1904,10 +2116,10 @@ void Game::drawMenu()
     rect(0, listBottom, (float)W_, footerH, 0.05f, 0.07f, 0.11f, 0.97f);
     rect(0, listBottom, (float)W_, 1.5f * sc_, 0.25f, 0.35f, 0.48f, 0.8f);
     std::string st = gfxError_.empty() ? status_ : "GRAPHICS ERROR:\n" + gfxError_;
-    if (mapLoading_.load() && gfxError_.empty())
+    if ((mapLoading_.load() || mapUploading_) && gfxError_.empty())
     {
         char lb[160];
-        std::snprintf(lb, sizeof(lb), "Loading map... %d%% (please wait)", mapLoadPct_.load());
+        std::snprintf(lb, sizeof(lb), "%s %d%% (please wait)", mapUploading_ ? "Uploading map..." : "Loading map...", mapLoadPct_.load());
         st = lb;
     }
     text(m, listBottom + 8 * sc_, st, 1.25f * sc_, 0.82f, 0.94f, 0.86f);
@@ -1931,11 +2143,14 @@ void Game::drawScene(double dt)
 
     Actor& cur = actors_[activeActor_];
     mini::Stats s = cur.sim.stats();
-    tgtX_ = s.com_x; tgtY_ = s.com_y; tgtZ_ = s.com_z;
-    speedKmh_ = std::sqrt(s.vel_x * s.vel_x + s.vel_z * s.vel_z) * 3.6f;
-
-    float ox, oy, oz, fx, fy, fz, ux, uy, uz, rx, ry, rz;
-    cur.sim.chassisFrame(ox, oy, oz, fx, fy, fz, ux, uy, uz, rx, ry, rz);
+    bool curOk = s.finite && std::isfinite(s.com_x) && std::isfinite(s.com_y) && std::isfinite(s.com_z);
+    if (curOk)
+    {
+        tgtX_ = s.com_x; tgtY_ = s.com_y; tgtZ_ = s.com_z;
+        speedKmh_ = std::sqrt(s.vel_x * s.vel_x + s.vel_z * s.vel_z) * 3.6f;
+    }
+    float ox = tgtX_, oy = tgtY_, oz = tgtZ_, fx = 1, fy = 0, fz = 0, ux = 0, uy = 1, uz = 0, rx = 0, ry = 0, rz = 1;
+    if (curOk) cur.sim.chassisFrame(ox, oy, oz, fx, fy, fz, ux, uy, uz, rx, ry, rz);
 
     float heading = std::atan2(fz, fx);
     chaseYaw_ += wrapPi(heading - chaseYaw_) * (float)std::min(1.0, dt * 3.0);
@@ -2020,10 +2235,8 @@ void Game::drawScene(double dt)
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_LEQUAL);
 
-    static int s_sc = 0; s_sc++;
     if (terrain_.loaded)
     {
-        if (s_sc <= 20) PlatformLog("    sc:terrain");
         drawTerrain();
     }
     else
@@ -2034,13 +2247,18 @@ void Game::drawScene(double dt)
             {-R, 0, -R, 0.30f, 0.46f, 0.28f}, {R, 0, R, 0.30f, 0.46f, 0.28f}, {-R, 0, R, 0.30f, 0.46f, 0.28f}};
         glUseProgram(prog3d_);
         glUniformMatrix4fv(loc3Mvp_, 1, GL_FALSE, mvp_);
-        glEnableVertexAttribArray(loc3Pos_); glEnableVertexAttribArray(loc3Col_);
-        glVertexAttribPointer(loc3Pos_, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), &g[0][0]);
-        glVertexAttribPointer(loc3Col_, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), &g[0][3]);
-        glEnable(GL_POLYGON_OFFSET_FILL); glPolygonOffset(2.0f, 2.0f);
-        glDrawArrays(GL_TRIANGLES, 0, 6);
-        glDisable(GL_POLYGON_OFFSET_FILL);
-        glDisableVertexAttribArray(loc3Pos_); glDisableVertexAttribArray(loc3Col_);
+        if (dynVbo_)
+        {
+            uploadDynVBO(&g[0][0], sizeof(g));
+            glEnableVertexAttribArray(loc3Pos_); glEnableVertexAttribArray(loc3Col_);
+            glVertexAttribPointer(loc3Pos_, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (const void*)0);
+            glVertexAttribPointer(loc3Col_, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (const void*)(3 * sizeof(float)));
+            glEnable(GL_POLYGON_OFFSET_FILL); glPolygonOffset(2.0f, 2.0f);
+            glDrawArrays(GL_TRIANGLES, 0, 6);
+            glDisable(GL_POLYGON_OFFSET_FILL);
+            glDisableVertexAttribArray(loc3Pos_); glDisableVertexAttribArray(loc3Col_);
+            glBindBuffer(GL_ARRAY_BUFFER, 0);
+        }
 
         const float cell = 5.0f; const int N = 24;
         float cx = std::floor(tgtX_ / cell) * cell, cz = std::floor(tgtZ_ / cell) * cell;
@@ -2054,68 +2272,90 @@ void Game::drawScene(double dt)
         if (!actors_.empty()) drawObstacles(actors_[0]);
     }
 
-    if (s_sc <= 20) PlatformLog("    sc:wheels3d");
-    for (Actor& a : actors_) drawWheels3D(a);
+    for (Actor& a : actors_) if (!a.unstable) drawWheels3D(a);
     flushTris();
 
     // Обновляем и рисуем все непрозрачные текстурированные детали у всех машин
-    if (s_sc <= 20) PlatformLog("    sc:actors_upd_draw");
     for (Actor& a : actors_)
     {
+        if (a.unstable) continue;
         const auto& nodes = a.sim.nodes();
-        for (auto& fl : a.flexes) fl.update(nodes);
+        for (auto& fl : a.flexes)
+        {
+            fl.update(nodes);
+            for (auto& fs : fl.subs) syncDynMeshGPU(fs.dynVerts, fs.indices, fs.vbo, fs.ibo, fs.gpuInited);
+        }
         for (auto& pr : a.props) pr.update(a.sim);
         for (size_t wi = 0; wi < a.wheelMeshes.size() && wi < a.sim.wheels().size(); wi++)
-            if (a.wheelHasMesh[wi]) a.wheelMeshes[wi].update(a.sim.wheels()[wi], nodes);
+        {
+            if (!a.wheelHasMesh[wi]) continue;
+            auto& wm = a.wheelMeshes[wi];
+            wm.update(a.sim.wheels()[wi], nodes);
+            if (wm.hasProcTire && !wm.tireIndices.empty())
+                syncDynMeshGPU(wm.tireVerts, wm.tireIndices, wm.tireVbo, wm.tireIbo, wm.tireGpuInited);
+        }
 
-        if (s_sc <= 20) PlatformLog("      act:submesh");
         drawSubmesh3D(a);
         for (size_t wi = 0; wi < a.wheelMeshes.size(); wi++)
         {
             if (!a.wheelHasMesh[wi]) continue;
             const auto& wm = a.wheelMeshes[wi];
+            float rimMvp[16];
+            mul4(mvp_, wm.rimModelMat, rimMvp);
             for (const auto& rs : wm.rimSubs)
-                drawTexturedBatch(rs.dynVerts.data(), rs.indices.data(), (int)rs.indices.size(), rs.texId, 1, 1, 1, 1, false);
+                drawStaticSub(rs.vbo, rs.ibo, rs.idxCount, rs.texId, rimMvp, 1, 1, 1, 1, false);
             if (wm.hasProcTire && !wm.tireIndices.empty())
-                drawTexturedBatch(wm.tireVerts.data(), wm.tireIndices.data(), (int)wm.tireIndices.size(), wm.tireTexId, 1, 1, 1, 1, false);
+                drawStaticSub(wm.tireVbo, wm.tireIbo, (int)wm.tireIndices.size(), wm.tireTexId, mvp_, 1, 1, 1, 1, false);
         }
-        if (s_sc <= 20) PlatformLog("      act:flexes");
         for (const auto& fl : a.flexes)
             for (const auto& fs : fl.subs)
                 if (!fs.transparent)
-                    drawTexturedBatch(fs.dynVerts.data(), fs.indices.data(), (int)fs.indices.size(), fs.texId, 1, 1, 1, 1, false);
-        if (s_sc <= 20) PlatformLog("      act:props");
+                    drawStaticSub(fs.vbo, fs.ibo, (int)fs.indices.size(), fs.texId, mvp_, 1, 1, 1, 1, false);
         for (const auto& pr : a.props)
         {
+            float pMvp[16]; mul4(mvp_, pr.modelMat, pMvp);
             for (const auto& ps : pr.subs)
                 if (!ps.transparent)
-                    drawTexturedBatch(ps.dynVerts.data(), ps.indices.data(), (int)ps.indices.size(), ps.texId, 1, 1, 1, 1, false);
-            for (const auto& ws : pr.wheelSubs)
-                if (!ws.transparent)
-                    drawTexturedBatch(ws.dynVerts.data(), ws.indices.data(), (int)ws.indices.size(), ws.texId, 1, 1, 1, 1, false);
+                    drawStaticSub(ps.vbo, ps.ibo, ps.idxCount, ps.texId, pMvp, 1, 1, 1, 1, false);
+            if (pr.isWheel)
+            {
+                float wMvp[16]; mul4(mvp_, pr.wheelModelMat, wMvp);
+                for (const auto& ws : pr.wheelSubs)
+                    if (!ws.transparent)
+                        drawStaticSub(ws.vbo, ws.ibo, ws.idxCount, ws.texId, wMvp, 1, 1, 1, 1, false);
+            }
         }
     }
 
-    if (s_sc <= 20) PlatformLog("    sc:transp");
     // Прозрачные стёкла у всех машин
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glDepthMask(GL_FALSE);
     for (const Actor& a : actors_)
     {
+        if (a.unstable) continue;
         for (const auto& fl : a.flexes)
             for (const auto& fs : fl.subs)
                 if (fs.transparent)
-                    drawTexturedBatch(fs.dynVerts.data(), fs.indices.data(), (int)fs.indices.size(), fs.texId, 1, 1, 1, 0.92f, false);
+                    drawStaticSub(fs.vbo, fs.ibo, (int)fs.indices.size(), fs.texId, mvp_, 1, 1, 1, 0.92f, false);
         for (const auto& pr : a.props)
+        {
+            float pMvp[16]; mul4(mvp_, pr.modelMat, pMvp);
             for (const auto& ps : pr.subs)
                 if (ps.transparent)
-                    drawTexturedBatch(ps.dynVerts.data(), ps.indices.data(), (int)ps.indices.size(), ps.texId, 1, 1, 1, 0.92f, false);
+                    drawStaticSub(ps.vbo, ps.ibo, ps.idxCount, ps.texId, pMvp, 1, 1, 1, 0.92f, false);
+            if (pr.isWheel)
+            {
+                float wMvp[16]; mul4(mvp_, pr.wheelModelMat, wMvp);
+                for (const auto& ws : pr.wheelSubs)
+                    if (ws.transparent)
+                        drawStaticSub(ws.vbo, ws.ibo, ws.idxCount, ws.texId, wMvp, 1, 1, 1, 0.92f, false);
+            }
+        }
     }
     glDepthMask(GL_TRUE);
     glDisable(GL_BLEND);
 
-    if (s_sc <= 20) PlatformLog("    sc:wire_grab");
     if (showWire_ || grabMode_)
     {
         for (const Actor& a : actors_)
@@ -2207,17 +2447,10 @@ void Game::updateAudio(double dt)
 void Game::drawDrive(double dt)
 {
     if (actors_.empty()) { state_ = MENU; sound_.setDriveActive(false); return; }
-    static int s_df = 0; s_df++;
-    auto dlog = [&](const char* m) { if (s_df <= 20) PlatformLog(m); };
-    dlog("  drv:controls");
     updateControls();
-    dlog("  drv:physics");
     stepPhysics(dt);
-    dlog("  drv:scene");
     drawScene(dt);
-    dlog("  drv:audio");
     updateAudio(dt);
-    dlog("  drv:hud");
 
     const Actor& cur = actors_[activeActor_];
     float m = 12 * sc_;
@@ -2285,14 +2518,27 @@ void Game::frame(double dt)
     }
     dt = std::min(dt, 0.05);
     static int dbgDriveFrames = 0;
-    if (state_ == DRIVE && dbgDriveFrames < 20)
+    if (state_ == DRIVE && dbgDriveFrames < 5)
     {
         char db[96];
         std::snprintf(db, sizeof(db), "drive_frame_%d begin", dbgDriveFrames);
         PlatformLog(db);
     }
+    if (pendingClearCars_ && !mapLoading_.load() && !mapUploading_)
+    {
+        pendingClearCars_ = false;
+        for (Actor& a : actors_) clearActorAssets(a);
+        actors_.clear(); pairCaches_.clear(); activeActor_ = 0;
+        status_ = "All vehicles cleared";
+    }
+    if (pendingMapIdx_ != -999 && !mapLoading_.load() && !mapUploading_)
+    {
+        int mIdx = pendingMapIdx_;
+        pendingMapIdx_ = -999;
+        selectMap(mIdx);
+    }
     pollMapLoad();
-    if (pendingSpawnIdx_ >= 0)
+    if (pendingSpawnIdx_ >= 0 && !mapLoading_.load() && !mapUploading_)
     {
         if (pendingSpawnWait_ > 0) pendingSpawnWait_--;
         else
@@ -2308,11 +2554,20 @@ void Game::frame(double dt)
     if (state_ == DRIVE) glClearColor(0.55f, 0.74f, 0.92f, 1);
     else glClearColor(0.06f, 0.09f, 0.14f, 1);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-    bool wasDrv = (state_ == DRIVE);
-    if (wasDrv) drawDrive(dt); else { sound_.setDriveActive(false); drawMenu(); }
-    if (wasDrv && dbgDriveFrames < 20) PlatformLog("  drv:flushUI");
+    if (state_ == DRIVE) drawDrive(dt); else { sound_.setDriveActive(false); drawMenu(); }
     flushUI();
-    if (state_ == DRIVE && dbgDriveFrames < 20)
+    static bool loggedGlErr = false;
+    if (!loggedGlErr)
+    {
+        GLenum ge = glGetError();
+        if (ge != GL_NO_ERROR)
+        {
+            loggedGlErr = true;
+            char eb[64]; std::snprintf(eb, sizeof(eb), "GL_ERR=0x%x", (unsigned)ge);
+            PlatformLog(eb);
+        }
+    }
+    if (state_ == DRIVE && dbgDriveFrames < 5)
     {
         char db[96];
         std::snprintf(db, sizeof(db), "drive_frame_%d end", dbgDriveFrames++);

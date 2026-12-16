@@ -8,6 +8,7 @@
 #include <GLES2/gl2.h>
 #include <algorithm>
 #include <atomic>
+#include <memory>
 #include <cctype>
 #include <cmath>
 #include <cstdint>
@@ -368,6 +369,10 @@ inline int ResolveMapMaterialCPU(const ModEntry& e, const std::string& baseDir, 
 
 inline void PushColTriangle(mini::TerrainField& tf, mini::V3 p0, mini::V3 p1, mini::V3 p2)
 {
+    if (!std::isfinite(p0.x) || !std::isfinite(p0.y) || !std::isfinite(p0.z) ||
+        !std::isfinite(p1.x) || !std::isfinite(p1.y) || !std::isfinite(p1.z) ||
+        !std::isfinite(p2.x) || !std::isfinite(p2.y) || !std::isfinite(p2.z)) return;
+    if (std::fabs(p0.x) > 1e5f || std::fabs(p0.y) > 1e5f || std::fabs(p0.z) > 1e5f) return;
     mini::V3 n = mini::norm(mini::cross(p1 - p0, p2 - p0));
     if (mini::dot(n, n) < 0.5f) return;
     mini::ColTri ct;
@@ -1380,7 +1385,7 @@ inline bool PrepareTerrn2Map(const ModEntry& e, PreparedTerrain& out, std::strin
         DecTex baseT;
         if (decLayer(layers[0].diffTex, 256, baseT))
         {
-            const int S = 1024;
+            const int S = 512;
             out.groundW = S; out.groundH = S;
             out.groundRgba.resize((size_t)S * S * 4, 255);
             for (int y = 0; y < S; y++)
@@ -1498,7 +1503,11 @@ inline void UploadTerrn2MapGL(PreparedTerrain&& prep, LoadedTerrain& out)
     for (size_t i = 0; i < prep.texList.size(); i++)
     {
         if (prep.texList[i].ok)
+        {
+            while (prep.texList[i].w > 256 || prep.texList[i].h > 256)
+                tex::Downsample2x(prep.texList[i].w, prep.texList[i].h, prep.texList[i].rgba);
             out.texIds[i] = tex::UploadPreparedGL(prep.texList[i].w, prep.texList[i].h, prep.texList[i].rgba);
+        }
         std::vector<uint8_t>().swap(prep.texList[i].rgba);
     }
 
@@ -1538,6 +1547,121 @@ inline void UploadTerrn2MapGL(PreparedTerrain&& prep, LoadedTerrain& out)
     }
     out.objects = std::move(prep.objects);
     out.loaded = true;
+}
+
+struct TerrainUploadState
+{
+    std::unique_ptr<PreparedTerrain> prep;
+    bool started = false;
+    size_t texCursor = 0;
+    size_t protoCursor = 0;
+    void reset() { prep.reset(); started = false; texCursor = 0; protoCursor = 0; }
+};
+
+inline bool StepTerrn2UploadGL(TerrainUploadState& st, LoadedTerrain& out,
+                               int maxTexPerStep = 6, int maxProtosPerStep = 20)
+{
+    if (!st.prep) return true;
+    PreparedTerrain& prep = *st.prep;
+    if (!st.started)
+    {
+        out.destroyGL();
+        out = LoadedTerrain();
+        out.name = std::move(prep.name);
+        out.startX = prep.startX; out.startY = prep.startY; out.startZ = prep.startZ;
+        out.field = std::move(prep.field);
+        out.hasCustomTex = prep.hasCustomTex;
+        out.dbgMatsLoaded = prep.dbgMatsLoaded;
+        out.dbgTexOk = prep.dbgTexOk;
+        out.dbgTexFail = prep.dbgTexFail;
+
+        if (!prep.terrVerts.empty() && !prep.terrIdx.empty())
+        {
+            glGenBuffers(1, &out.vbo);
+            glBindBuffer(GL_ARRAY_BUFFER, out.vbo);
+            glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(prep.terrVerts.size() * sizeof(float)), prep.terrVerts.data(), GL_STATIC_DRAW);
+            glBindBuffer(GL_ARRAY_BUFFER, 0);
+
+            glGenBuffers(1, &out.ibo);
+            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, out.ibo);
+            glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)(prep.terrIdx.size() * sizeof(uint16_t)), prep.terrIdx.data(), GL_STATIC_DRAW);
+            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+            out.idxCount = (int)prep.terrIdx.size();
+        }
+        std::vector<float>().swap(prep.terrVerts);
+        std::vector<uint16_t>().swap(prep.terrIdx);
+
+        if (out.hasCustomTex && !prep.groundRgba.empty())
+            out.groundTex = tex::UploadPreparedGL(prep.groundW, prep.groundH, prep.groundRgba);
+        std::vector<uint8_t>().swap(prep.groundRgba);
+        if (!out.groundTex)
+        {
+            out.groundTex = MakeProceduralGrassTex();
+            out.hasCustomTex = false;
+        }
+        out.texIds.resize(prep.texList.size(), 0);
+        out.protos.reserve(prep.protos.size());
+        st.texCursor = 0; st.protoCursor = 0; st.started = true;
+        return false;
+    }
+
+    int tDone = 0;
+    while (st.texCursor < prep.texList.size() && tDone < maxTexPerStep)
+    {
+        size_t i = st.texCursor++;
+        if (prep.texList[i].ok)
+        {
+            while (prep.texList[i].w > 256 || prep.texList[i].h > 256)
+                tex::Downsample2x(prep.texList[i].w, prep.texList[i].h, prep.texList[i].rgba);
+            out.texIds[i] = tex::UploadPreparedGL(prep.texList[i].w, prep.texList[i].h, prep.texList[i].rgba);
+        }
+        std::vector<uint8_t>().swap(prep.texList[i].rgba);
+        tDone++;
+    }
+    if (st.texCursor < prep.texList.size()) return false;
+
+    int pDone = 0;
+    while (st.protoCursor < prep.protos.size() && pDone < maxProtosPerStep)
+    {
+        auto& p = prep.protos[st.protoCursor++];
+        StaticMeshProto gp;
+        gp.localCenter = p.localCenter;
+        gp.boundRadius = p.boundRadius;
+        gp.subs.reserve(p.subs.size());
+        for (auto& ps : p.subs)
+        {
+            StaticMeshSubGPU gs;
+            gs.texId = (ps.texIdx >= 0 && ps.texIdx < (int)out.texIds.size()) ? out.texIds[ps.texIdx] : 0;
+            gs.cr = ps.cr; gs.cg = ps.cg; gs.cb = ps.cb; gs.ca = ps.ca;
+            gs.alphaTest = ps.alphaTest;
+            gs.transparent = ps.transparent;
+            gs.doubleSided = ps.doubleSided;
+            if (!ps.vbuf.empty() && !ps.ibuf.empty())
+            {
+                glGenBuffers(1, &gs.vbo);
+                glBindBuffer(GL_ARRAY_BUFFER, gs.vbo);
+                glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(ps.vbuf.size() * sizeof(float)), ps.vbuf.data(), GL_STATIC_DRAW);
+                glBindBuffer(GL_ARRAY_BUFFER, 0);
+
+                glGenBuffers(1, &gs.ibo);
+                glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, gs.ibo);
+                glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)(ps.ibuf.size() * sizeof(uint16_t)), ps.ibuf.data(), GL_STATIC_DRAW);
+                glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+                gs.idxCount = (int)ps.ibuf.size();
+            }
+            std::vector<float>().swap(ps.vbuf);
+            std::vector<uint16_t>().swap(ps.ibuf);
+            gp.subs.push_back(gs);
+        }
+        out.protos.push_back(std::move(gp));
+        pDone++;
+    }
+    if (st.protoCursor < prep.protos.size()) return false;
+
+    out.objects = std::move(prep.objects);
+    out.loaded = true;
+    st.reset();
+    return true;
 }
 
 inline bool LoadTerrn2Map(const ModEntry& e, LoadedTerrain& out, std::string& outErr)

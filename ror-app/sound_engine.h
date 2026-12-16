@@ -606,8 +606,10 @@ public:
         ActorAudio* aa = findActorLocked(actorId);
         if (!aa) return;
 
-        aa->distGain = 1.0f / (1.0f + std::max(0.0f, c.dist - 4.0f) * 0.08f);
-        aa->pan = std::max(-0.85f, std::min(0.85f, c.pan));
+        float sDist = std::isfinite(c.dist) ? c.dist : 0.0f;
+        float sPan  = std::isfinite(c.pan)  ? c.pan  : 0.0f;
+        aa->distGain = 1.0f / (1.0f + std::max(0.0f, sDist - 4.0f) * 0.08f);
+        aa->pan = std::max(-0.85f, std::min(0.85f, sPan));
 
         auto setTrig = [&](TriggerType tr, bool on) {
             if (tr < 0 || tr >= TRIG_MAX || aa->trigState[tr] == on) return;
@@ -631,6 +633,7 @@ public:
             }
         };
         auto modVal = [&](ModType mod, float value) {
+            if (!std::isfinite(value)) value = 0.0f;
             for (ScriptInst& si : aa->insts)
             {
                 if (si.tmpl.gainSrc == mod)
@@ -731,6 +734,7 @@ private:
 
     bool readAssetFile(const std::string& path, std::string& out)
     {
+        out.clear();
         if (!assetMgr_) return false;
         AAsset* a = AAssetManager_open(assetMgr_, path.c_str(), AASSET_MODE_BUFFER);
         if (!a) return false;
@@ -834,12 +838,12 @@ private:
             int low = up - 1;
             float rpl = si.tmpl.layers[low].refPitch;
             float rpu = si.tmpl.layers[up].refPitch;
-            if (rpl > 0.0f)
+            if (rpl > 0.0f && rpu > rpl)
             {
                 si.layerPG[low] = (rpu - value) / (rpu - rpl);
                 si.layerPitch[low] = std::max(0.15f, std::min(4.0f, value / rpl));
             }
-            if (rpu > 0.0f)
+            if (rpu > 0.0f && rpu > rpl)
             {
                 si.layerPG[up] = (value - rpl) / (rpu - rpl);
                 si.layerPitch[up] = std::max(0.15f, std::min(4.0f, value / rpu));
@@ -983,6 +987,7 @@ private:
                 v.curGainR += (v.gainR - v.curGainR) * 0.008f;
                 v.curPhaseInc += (v.phaseInc - v.curPhaseInc) * 0.015;
 
+                if (!std::isfinite(v.phaseInc) || v.phaseInc <= 0.0) v.phaseInc = 1.0;
                 if (!std::isfinite(v.phase) || !std::isfinite(v.curPhaseInc) || v.phase < 0.0) { v.phase = 0.0; v.curPhaseInc = v.phaseInc; }
                 size_t idx0 = (size_t)v.phase;
                 if (idx0 >= len)

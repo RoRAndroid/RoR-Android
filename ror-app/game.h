@@ -38,6 +38,7 @@ public:
 
     bool loadEntry(size_t index);
     bool inDrive() const { return state_ == DRIVE && !actors_.empty(); }
+    bool isMapBusy() const { return mapLoading_.load() || mapUploading_; }
     mini::RigSim& sim()
     {
         if (actors_.empty()) return fallbackSim_;
@@ -93,6 +94,8 @@ private:
         bool drawSubmesh = false;
         unsigned submeshTex = 0;
         bool submeshAlphaTest = false;
+        unsigned submeshVbo = 0, submeshIbo = 0;
+        bool submeshGpuInited = false;
         std::vector<float> submeshDynVerts;
         std::vector<uint16_t> submeshIndices;
         bool assetsDirty = false;
@@ -134,7 +137,11 @@ private:
     void rebuildPairCaches();
 
     void drawTexturedBatch(const float* verts, const uint16_t* idx, int idxCount, unsigned texId,
-                           float r, float g, float b, float a, bool alphaTest);
+                           float r, float g, float b, float a, bool alphaTest, int vertCount = -1);
+    void drawStaticSub(unsigned vbo, unsigned ibo, int idxCount, unsigned texId, const float* matMvp,
+                       float r, float g, float b, float a, bool alphaTest);
+    void uploadDynVBO(const void* data, size_t bytes);
+    void uploadDynIBO(const void* data, size_t bytes);
     void drawTerrain();
     void flushLines();
     void flushTris();
@@ -169,9 +176,13 @@ private:
     int pendingSpawnIdx_ = -1;
     bool pendingSpawnAdd_ = false;
     int pendingSpawnWait_ = 0;
+    int pendingMapIdx_ = -999;
+    bool pendingClearCars_ = false;
     std::unique_ptr<rorterr::PreparedTerrain> pendingMap_;
     bool pendingMapOk_ = false;
     std::string pendingMapErr_;
+    rorterr::TerrainUploadState uploadState_;
+    bool mapUploading_ = false;
 
     AppSettings cfg_;
     int W_ = 800, H_ = 480;
@@ -189,10 +200,12 @@ private:
     int loc3Pos_ = 0, loc3Col_ = 0, loc3Mvp_ = 0;
     int locUIPos_ = 0, locUICol_ = 0, locUIScr_ = 0;
     int locTexPos_ = 0, locTexNorm_ = 0, locTexUV_ = 0, locTexMvp_ = 0, locTexSamp_ = 0, locTexCol_ = 0, locTexAlpha_ = 0;
-    unsigned whiteTex_ = 0, renderdashTex_ = 0;
+    unsigned whiteTex_ = 0, renderdashTex_ = 0, dynVbo_ = 0, dynIbo_ = 0;
+    size_t dynVboCap_ = 0, dynIboCap_ = 0;
     std::vector<float> uiVerts_;
     std::vector<float> lineVerts_;
     std::vector<float> triVerts_;
+    std::vector<int> transpIdx_;
     float mvp_[16] = {0};
     float camEye_[3] = {0, 2, 8}, camRight_[3] = {1, 0, 0}, camUp_[3] = {0, 1, 0}, camFwd_[3] = {0, 0, -1};
 

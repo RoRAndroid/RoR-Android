@@ -8,7 +8,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(dirname "$HERE")"
 : "${ANDROID_NDK:?Задайте ANDROID_NDK}"
 : "${ANDROID_HOME:?Задайте ANDROID_HOME}"
-ABI=arm64-v8a
+ABIS="${ABIS:-${ABI:-arm64-v8a x86_64}}"
 API="${API:-26}"
 TARGET_SDK="${TARGET_SDK:-33}"
 WORK="${WORK:-$ROOT/apk-work}"
@@ -16,7 +16,7 @@ OUT_APK="${OUT_APK:-$ROOT/ror-android.apk}"
 ROR_SRC="${ROR_SRC:-$ROOT/ror-parser/rigs-of-rods}"
 die() { echo "ОШИБКА: $*" >&2; exit 1; }
 
-rm -rf "$WORK"; mkdir -p "$WORK/inc" "$WORK/stage/lib/$ABI"
+rm -rf "$WORK"; mkdir -p "$WORK/inc" "$WORK/stage/lib"
 
 # 1. Исходники парсера RoR (нужна только папка source/main и external/header_only)
 if [ ! -d "$ROR_SRC" ]; then
@@ -41,16 +41,19 @@ cp /usr/include/angelscript.h "$WORK/inc/"
   echo '}'
 } > "$WORK/keyword_str.cpp"
 
-# 4. Нативная библиотека
-cmake -S "$HERE" -B "$WORK/build" -G Ninja \
-  -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK/build/cmake/android.toolchain.cmake" \
-  -DANDROID_ABI="$ABI" -DANDROID_PLATFORM="android-$API" -DANDROID_STL=c++_static \
-  -DCMAKE_BUILD_TYPE=Release \
-  -DROR_SRC="$ROR_SRC" -DSTAGE_INC="$WORK/inc" -DKEYWORD_CPP="$WORK/keyword_str.cpp"
-cmake --build "$WORK/build" --parallel
-SO="$WORK/build/libror_drive.so"
-[ -f "$SO" ] || die "libror_drive.so не собралась"
-cp "$SO" "$WORK/stage/lib/$ABI/"
+# 4. Нативная библиотека (arm64-v8a для телефонов + x86_64 для WSA/эмуляторов)
+for ABI in $ABIS; do
+  mkdir -p "$WORK/stage/lib/$ABI"
+  cmake -S "$HERE" -B "$WORK/build-$ABI" -G Ninja \
+    -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK/build/cmake/android.toolchain.cmake" \
+    -DANDROID_ABI="$ABI" -DANDROID_PLATFORM="android-$API" -DANDROID_STL=c++_static \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DROR_SRC="$ROR_SRC" -DSTAGE_INC="$WORK/inc" -DKEYWORD_CPP="$WORK/keyword_str.cpp"
+  cmake --build "$WORK/build-$ABI" --parallel
+  SO="$WORK/build-$ABI/libror_drive.so"
+  [ -f "$SO" ] || die "libror_drive.so не собралась для $ABI"
+  cp "$SO" "$WORK/stage/lib/$ABI/"
+done
 
 # 5. Упаковка + дефолтные звуки RoR в assets/sounds
 mkdir -p "$WORK/assets/sounds"
