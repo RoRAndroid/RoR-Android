@@ -56,6 +56,7 @@ struct LoadedTerrain
     unsigned vbo = 0, ibo = 0;
     int idxCount = 0;
     unsigned groundTex = 0;
+    unsigned surveyTex = 0;
     bool hasCustomTex = false;
     int dbgMatsLoaded = 0, dbgTexOk = 0, dbgTexFail = 0;
 
@@ -68,6 +69,7 @@ struct LoadedTerrain
         if (vbo) { glDeleteBuffers(1, &vbo); vbo = 0; }
         if (ibo) { glDeleteBuffers(1, &ibo); ibo = 0; }
         if (groundTex) { glDeleteTextures(1, &groundTex); groundTex = 0; }
+        if (surveyTex) { glDeleteTextures(1, &surveyTex); surveyTex = 0; }
         for (auto& pr : protos)
             for (auto& s : pr.subs)
             {
@@ -117,6 +119,8 @@ struct PreparedTerrain
 
     int groundW = 0, groundH = 0;
     std::vector<uint8_t> groundRgba;
+    int surveyW = 0, surveyH = 0;
+    std::vector<uint8_t> surveyRgba;
     bool hasCustomTex = false;
 
     int dbgMatsLoaded = 0, dbgTexOk = 0, dbgTexFail = 0;
@@ -547,6 +551,29 @@ inline void BuildProceduralRoadsCPU(const ModEntry& e, const std::string& baseDi
             };
             if (flip) { pushT(base, base+1, base+3); pushT(base+1, base+2, base+3); }
             else      { pushT(base, base+1, base+2); pushT(base, base+2, base+3); }
+            if (fitMode == 0 && out.surveyW > 0 && out.surveyH > 0 && out.surveyRgba.size() == (size_t)out.surveyW * out.surveyH * 4)
+            {
+                auto stamp = [&](mini::V3 a, mini::V3 b) {
+                    int steps = 12;
+                    for (int s = 0; s <= steps; s++)
+                    {
+                        float t = (float)s / (float)steps;
+                        float wx = a.x + (b.x - a.x) * t, wz = a.z + (b.z - a.z) * t;
+                        int px = (int)(wx / std::fmax(1.0f, out.field.worldX) * out.surveyW);
+                        int py = (int)(wz / std::fmax(1.0f, out.field.worldZ) * out.surveyH);
+                        for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++)
+                        {
+                            int sx = px + dx, sy = py + dy;
+                            if (sx >= 0 && sx < out.surveyW && sy >= 0 && sy < out.surveyH)
+                            {
+                                size_t idx = (size_t)(sy * out.surveyW + sx) * 4;
+                                out.surveyRgba[idx + 0] = 62; out.surveyRgba[idx + 1] = 64; out.surveyRgba[idx + 2] = 68;
+                            }
+                        }
+                    }
+                };
+                stamp(p1, p2); stamp(p4, p3); stamp((p1 + p4) * 0.5f, (p2 + p3) * 0.5f);
+            }
         };
 
         mini::V3 pts[8], lpts[8];
@@ -1461,6 +1488,47 @@ inline bool PrepareTerrn2Map(const ModEntry& e, PreparedTerrain& out, std::strin
     }
     if (progress) *progress = 15;
 
+    // Генерируем топографическую обзорную карту 256x256 (Survey Map)
+    {
+        const int SS = 256;
+        out.surveyW = SS; out.surveyH = SS;
+        out.surveyRgba.resize((size_t)SS * SS * 4, 255);
+        for (int sy = 0; sy < SS; sy++)
+        {
+            float wz = ((float)sy + 0.5f) / (float)SS * worldZ;
+            for (int sx = 0; sx < SS; sx++)
+            {
+                float wx = ((float)sx + 0.5f) / (float)SS * worldX;
+                float hy = 0.0f; mini::V3 gn{0, 1, 0};
+                out.field.sample(wx, wz, hy, gn);
+                float shade = 0.52f + 0.48f * std::fmax(0.0f, gn.x * 0.45f + gn.y * 0.80f + gn.z * 0.38f);
+                float r = 74.0f, g = 114.0f, b = 62.0f;
+                if (out.hasCustomTex && out.groundW > 0 && out.groundH > 0 && !out.groundRgba.empty())
+                {
+                    int gx = (int)(wx / std::fmax(1.0f, tileX) * out.groundW) % out.groundW;
+                    int gz = (int)(wz / std::fmax(1.0f, tileZ) * out.groundH) % out.groundH;
+                    if (gx < 0) gx += out.groundW;
+                    if (gz < 0) gz += out.groundH;
+                    const uint8_t* sp = &out.groundRgba[(size_t)(gz * out.groundW + gx) * 4];
+                    r = sp[0]; g = sp[1]; b = sp[2];
+                }
+                r *= shade; g *= shade; b *= shade;
+                if (out.field.hasWater && hy < out.field.waterY)
+                {
+                    float depth = std::fmin(1.0f, (out.field.waterY - hy) * 0.08f);
+                    r = r * (0.25f - 0.15f * depth) + 28.0f * (0.75f + 0.15f * depth);
+                    g = g * (0.25f - 0.15f * depth) + 78.0f * (0.75f + 0.15f * depth);
+                    b = b * (0.25f - 0.15f * depth) + 148.0f * (0.75f + 0.15f * depth);
+                }
+                size_t idx = (size_t)(sy * SS + sx) * 4;
+                out.surveyRgba[idx + 0] = (uint8_t)std::fmax(0.0f, std::fmin(255.0f, r));
+                out.surveyRgba[idx + 1] = (uint8_t)std::fmax(0.0f, std::fmin(255.0f, g));
+                out.surveyRgba[idx + 2] = (uint8_t)std::fmax(0.0f, std::fmin(255.0f, b));
+                out.surveyRgba[idx + 3] = 255;
+            }
+        }
+    }
+
     BuildTerrainCPU(out, tileX, tileZ);
     LoadTerrainObjectsCPU(e, baseDir, out, tobjFiles, progress);
     CloseModZipCache();
@@ -1505,6 +1573,9 @@ inline void UploadTerrn2MapGL(PreparedTerrain&& prep, LoadedTerrain& out)
         out.groundTex = MakeProceduralGrassTex();
         out.hasCustomTex = false;
     }
+    if (prep.surveyW > 0 && prep.surveyH > 0 && !prep.surveyRgba.empty())
+        out.surveyTex = tex::UploadPreparedGL(prep.surveyW, prep.surveyH, prep.surveyRgba);
+    std::vector<uint8_t>().swap(prep.surveyRgba);
 
     out.texIds.resize(prep.texList.size(), 0);
     for (size_t i = 0; i < prep.texList.size(); i++)

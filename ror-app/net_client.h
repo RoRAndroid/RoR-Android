@@ -206,6 +206,8 @@ struct NetEvent
 struct RemoteStreamData
 {
     bool updated = false;
+    bool hasPos = false;
+    int source = 0;
     int expectedRel = -1;
     int expectedWheels = 0;
     VehicleState st{};
@@ -399,6 +401,16 @@ public:
         if (it == remoteStreams_.end() || !it->second.updated) return false;
         out = it->second;
         return true;
+    }
+
+    std::vector<std::pair<uint64_t, RemoteStreamData>> streamsSnapshot()
+    {
+        std::lock_guard<std::mutex> lk(dataMtx_);
+        std::vector<std::pair<uint64_t, RemoteStreamData>> out;
+        out.reserve(remoteStreams_.size());
+        for (const auto& kv : remoteStreams_)
+            if (kv.second.hasPos) out.push_back(kv);
+        return out;
     }
 
     std::vector<UserInfo> usersSnapshot()
@@ -646,6 +658,7 @@ private:
                 if (h.size >= sizeof(UserInfo) && h.source != uid_)
                 {
                     UserInfo u{}; std::memcpy(&u, buf, sizeof(UserInfo));
+                    u.username[sizeof(u.username) - 1] = 0;
                     std::lock_guard<std::mutex> lk(dataMtx_);
                     bool ex = false;
                     for (auto& p : users_) if ((int)p.uniqueid == h.source) { p = u; ex = true; break; }
@@ -686,10 +699,12 @@ private:
                     if (reg.type == 0)
                     {
                         reg.name[127] = 0; reg.sectionconfig[59] = 0;
+                        int srcId = (reg.origin_sourceid != 0) ? reg.origin_sourceid : h.source;
+                        uint32_t sId = (reg.origin_streamid != 0) ? (uint32_t)reg.origin_streamid : h.streamid;
                         std::string uname = "Player"; int col = 0;
                         std::lock_guard<std::mutex> lk(dataMtx_);
-                        for (const auto& u : users_) if ((int)u.uniqueid == reg.origin_sourceid) { uname = u.username; col = u.colournum; break; }
-                        events_.push_back({NetEvent::EV_STREAM_REG, reg.origin_sourceid, (uint32_t)reg.origin_streamid, "", reg.name, uname, reg.sectionconfig, col});
+                        for (const auto& u : users_) if ((int)u.uniqueid == srcId || (int)u.uniqueid == h.source) { uname = u.username; col = u.colournum; break; }
+                        events_.push_back({NetEvent::EV_STREAM_REG, srcId, sId, "", reg.name, uname, reg.sectionconfig, col});
                     }
                 }
             }
@@ -714,7 +729,9 @@ private:
                     rd.curTime = rd.st.time;
                     const uint8_t* ptr = (const uint8_t*)buf + sizeof(VehicleState);
                     float rf[3]; std::memcpy(rf, ptr, 12); ptr += 12;
+                    rd.source = h.source;
                     rd.refX = rf[0]; rd.refY = rf[1]; rd.refZ = rf[2];
+                    rd.hasPos = (std::isfinite(rd.refX) && std::isfinite(rd.refY) && std::isfinite(rd.refZ));
 
                     size_t rem = (size_t)h.size - sizeof(VehicleState) - 12;
                     if (rd.expectedRel >= 0)

@@ -116,6 +116,48 @@ struct TerrainField
         }
     }
 
+    float sampleSurface(float x, float z, float maxAboveTerrain) const
+    {
+        float y = 0.0f; V3 n{0, 1, 0};
+        sample(x, z, y, n);
+        if (hasWater && y < waterY) y = waterY;
+        float topLimit = y + maxAboveTerrain;
+        if (colW > 0 && colH > 0)
+        {
+            int cx = (int)std::floor((x - colMinX) / colCell);
+            int cz = (int)std::floor((z - colMinZ) / colCell);
+            if (cx >= 0 && cx < colW && cz >= 0 && cz < colH)
+            {
+                int c = cz * colW + cx;
+                for (int i = colStart[c]; i < colStart[c + 1]; i++)
+                {
+                    const ColTri& t = colTris[colItems[i]];
+                    if (t.maxY > topLimit || std::fabs(t.n.y) < 0.25f) continue;
+                    if (x < t.minX || x > t.maxX || z < t.minZ || z > t.maxZ) continue;
+                    float v0x = t.c.x - t.a.x, v0z = t.c.z - t.a.z;
+                    float v1x = t.b.x - t.a.x, v1z = t.b.z - t.a.z;
+                    float v2x = x - t.a.x,     v2z = z - t.a.z;
+                    float dot00 = v0x * v0x + v0z * v0z;
+                    float dot01 = v0x * v1x + v0z * v1z;
+                    float dot02 = v0x * v2x + v0z * v2z;
+                    float dot11 = v1x * v1x + v1z * v1z;
+                    float dot12 = v1x * v2x + v1z * v2z;
+                    float denom = dot00 * dot11 - dot01 * dot01;
+                    if (std::fabs(denom) < 1e-8f) continue;
+                    float invD = 1.0f / denom;
+                    float u = (dot11 * dot02 - dot01 * dot12) * invD;
+                    float v = (dot00 * dot12 - dot01 * dot02) * invD;
+                    if (u >= -0.02f && v >= -0.02f && (u + v) <= 1.02f)
+                    {
+                        float hy = t.a.y + u * (t.c.y - t.a.y) + v * (t.b.y - t.a.y);
+                        if (hy <= topLimit && hy > y) y = hy;
+                    }
+                }
+            }
+        }
+        return y;
+    }
+
     float sampleTop(float x, float z, float maxAboveTerrain) const
     {
         float y = 0.0f; V3 n{0, 1, 0};
@@ -821,6 +863,38 @@ public:
             minY = std::fmin(minY, n.pos.y); maxY = std::fmax(maxY, n.pos.y);
             minZ = std::fmin(minZ, n.pos.z); maxZ = std::fmax(maxZ, n.pos.z);
         }
+    }
+
+    void teleportTo(float wx, float wz)
+    {
+        if (nodes_.empty()) return;
+        Stats st = stats();
+        float dx = wx - st.com_x, dz = wz - st.com_z;
+        float minNodeY = 1e9f;
+        for (const N& n : nodes_)
+            if (!n.no_ground_contact) minNodeY = std::fmin(minNodeY, n.pos.y);
+        if (minNodeY > 1e8f) minNodeY = st.min_y;
+
+        float maxTargetY = -1e9f;
+        for (const N& n : nodes_)
+        {
+            float nx = n.pos.x + dx, nz = n.pos.z + dz;
+            float surfY = (terrain && terrain->active) ? terrain->sampleSurface(nx, nz, 250.0f) : 0.0f;
+            float relY = n.pos.y - minNodeY;
+            maxTargetY = std::fmax(maxTargetY, surfY - relY);
+        }
+        float dy = (maxTargetY + 0.25f) - minNodeY;
+        for (N& n : nodes_)
+        {
+            if (!n.immovable)
+            {
+                n.pos.x += dx; n.pos.y += dy; n.pos.z += dz;
+            }
+            n.vel = V3{0.0f, 0.0f, 0.0f};
+            n.force = V3{0.0f, n.mass * GRAVITY, 0.0f};
+        }
+        for (W& w : wheels_) { w.speed = 0.0f; w.avg_speed = 0.0f; w.last_retorque = 0.0f; w.torque = 0.0f; }
+        updateBounds();
     }
 
     void step()

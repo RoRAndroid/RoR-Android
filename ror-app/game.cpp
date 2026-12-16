@@ -196,7 +196,7 @@ const char* KeyActionName(int a)
         "Ignition On/Off", "Gearbox Mode", "Shift Up / +", "Shift Down / -", "Clutch (Hold)",
         "Headlights", "Blink Left", "Blink Right", "Hazard Lights", "Beacons",
         "Diff Lock", "Transfer Case", "Hook/Tie Lock", "Switch Camera",
-        "Next Vehicle", "Wireframe", "Reset Vehicle", "Node Grabber"
+        "Next Vehicle", "Wireframe", "Reset Vehicle", "Node Grabber", "Survey Map"
     };
     return (a >= 0 && a < Game::KA_COUNT) ? kNames[a] : "?";
 }
@@ -216,6 +216,20 @@ std::string KeyCodeName(int kc)
     case 113: return "LCTRL"; case 114: return "RCTRL";
     default: return "KEY#" + std::to_string(kc);
     }
+}
+
+void MpColorRGB(int colIdx, float& r, float& g, float& b)
+{
+    static const float kPal[][3] = {
+        {0.10f,0.88f,0.20f}, {0.15f,0.55f,0.95f}, {1.00f,0.55f,0.10f}, {1.00f,0.85f,0.15f},
+        {0.80f,1.00f,0.15f}, {1.00f,0.25f,0.25f}, {0.72f,0.72f,0.75f}, {0.20f,0.75f,0.25f},
+        {0.88f,0.45f,0.15f}, {0.88f,0.68f,0.15f}, {0.65f,0.85f,0.15f}, {0.88f,0.22f,0.22f},
+        {0.85f,0.85f,0.88f}, {0.55f,1.00f,0.55f}, {0.55f,0.82f,1.00f}, {1.00f,0.78f,0.55f},
+        {1.00f,0.92f,0.55f}, {0.70f,0.55f,1.00f}, {0.95f,0.25f,0.85f}, {1.00f,0.55f,0.55f}
+    };
+    const int n = (int)(sizeof(kPal) / sizeof(kPal[0]));
+    int i = (colIdx >= 0 && colIdx < n) ? colIdx : (std::abs(colIdx) % n);
+    r = kPal[i][0]; g = kPal[i][1]; b = kPal[i][2];
 }
 
 void uploadStaticMeshGPU(const std::vector<ogremesh::MeshVert>& lv, const std::vector<uint16_t>& idx,
@@ -451,7 +465,7 @@ void Game::gfxLost()
         a.texCache.clear();
         a.assetsDirty = true;
     }
-    terrain_.vbo = 0; terrain_.ibo = 0; terrain_.groundTex = 0;
+    terrain_.vbo = 0; terrain_.ibo = 0; terrain_.groundTex = 0; terrain_.surveyTex = 0;
     terrain_.texIds.clear(); terrain_.protos.clear(); terrain_.loaded = false;
     uploadState_.reset(); mapUploading_ = false;
     if (selectedMapIdx_ >= 0) terrainDirty_ = true;
@@ -1677,6 +1691,7 @@ bool Game::spawnVehicle(size_t index, bool addToScene, rorai::AIMode aiMode)
 
     const Actor& cur = actors_[activeActor_];
     showWire_ = cur.flexes.empty() && !cur.drawSubmesh;
+    showMap_ = false; mapZoom_ = 1.0f;
     accum_ = 0; rtFactor_ = 1.0;
     camMode_ = CAM_CHASE; cineIdx_ = 0;
     grabMode_ = false; holdGrab_ = false; grabTouchId_ = -1; grabNode_ = -1; hoverNode_ = -1;
@@ -1705,7 +1720,18 @@ void Game::layout()
 {
     btns_.clear();
     float m = 12 * sc_;
-    if (state_ == DRIVE)
+    if (state_ == DRIVE && showMap_)
+    {
+        Rect mr = surveyMapRect();
+        float bw = 112 * sc_, bh = 36 * sc_, px = mr.x + mr.w + 10 * sc_;
+        if (px + bw > W_ - m) px = W_ - m - bw;
+        btns_.push_back({{px, mr.y, bw, bh}, "CLOSE", B_MAP_TOG, ST_DANGER});
+        char zLbl[24];
+        std::snprintf(zLbl, sizeof(zLbl), "ZOOM: %.0fx", mapZoom_);
+        btns_.push_back({{px, mr.y + bh + 8 * sc_, bw, bh}, mapZoom_ <= 1.05f ? "ZOOM: ALL" : zLbl, B_MAP_ZOOM, ST_ACCENT});
+        btns_.push_back({{px, mr.y + (bh + 8 * sc_) * 2, bw, bh}, "RESET CAR", B_RESET, ST_HAND});
+    }
+    else if (state_ == DRIVE)
     {
         float bs = cfg_.btnScale;
         float S = std::min(90.0f * sc_ * bs, std::min(W_ * 0.14f, H_ * 0.25f));
@@ -1773,6 +1799,8 @@ void Game::layout()
         r3x += topW * 0.78f + pad * 0.6f;
         btns_.push_back({{r3x, row3y, topW * 0.78f, topH}, "CTRL", B_CTRL_TOG, ST_GEAR});
         r3x += topW * 0.78f + pad * 0.6f;
+        btns_.push_back({{r3x, row3y, topW * 0.72f, topH}, "MAP", B_MAP_TOG, ST_ACCENT});
+        r3x += topW * 0.72f + pad * 0.6f;
         if (act && !act->sim.commandPairs().empty())
         {
             btns_.push_back({{r3x, row3y, topW * 0.78f, topH}, "CMD", B_CMD_TOG, ST_HAND});
@@ -2045,6 +2073,24 @@ void Game::buttonPressed(int id)
         break;
     case B_WIRE:
         showWire_ = !showWire_;
+        break;
+    case B_MAP_TOG:
+        showMap_ = !showMap_;
+        if (showMap_ && !actors_.empty())
+        {
+            mini::Stats st = actors_[activeActor_].sim.stats();
+            mapCenterX_ = st.com_x; mapCenterZ_ = st.com_z;
+        }
+        break;
+    case B_MAP_ZOOM:
+        if (mapZoom_ < 1.5f) mapZoom_ = 2.0f;
+        else if (mapZoom_ < 3.5f) mapZoom_ = 4.0f;
+        else mapZoom_ = 1.0f;
+        if (!actors_.empty())
+        {
+            mini::Stats st = actors_[activeActor_].sim.stats();
+            mapCenterX_ = st.com_x; mapCenterZ_ = st.com_z;
+        }
         break;
     case B_NEXT_CAR:
         if (actors_.size() > 1)
@@ -2380,6 +2426,7 @@ void Game::keyEvent(int kc, bool down)
     else if (kc == kb[KA_WIRE]) buttonPressed(B_WIRE);
     else if (kc == kb[KA_RESET]) buttonPressed(B_RESET);
     else if (kc == kb[KA_GRAB]) buttonPressed(B_GRAB);
+    else if (kc == kb[KA_MAP]) buttonPressed(B_MAP_TOG);
     else if (kc == kb[KA_DIFF]) buttonPressed(B_DIFF_TOG);
     else if (kc == kb[KA_TCASE]) buttonPressed(B_TCASE_4WD);
     else if (kc == kb[KA_LINK]) { buttonPressed(B_LINK_HOOK); buttonPressed(B_LINK_TIE); buttonPressed(B_LINK_ROPE); }
@@ -2397,6 +2444,10 @@ void Game::touch(int id, int action, float x, float y)
         if (t.owner == 0)
         {
             if (state_ == MENU) t.owner = 3;
+            else if (state_ == DRIVE && showMap_)
+            {
+                if (surveyMapRect().hit(x, y)) t.owner = 6;
+            }
             else if (grabMode_ && !actors_.empty())
             {
                 float sx, sy, dist;
@@ -2459,6 +2510,14 @@ void Game::touch(int id, int action, float x, float y)
             cursorX_ = std::min(std::max(cursorX_ + dx, 0.0f), (float)W_);
             cursorY_ = std::min(std::max(cursorY_ + dy, 0.0f), (float)H_);
         }
+        else if (t.owner == 6 && mapZoom_ > 1.05f)
+        {
+            Rect mr = surveyMapRect();
+            float x0, z0, x1, z1;
+            getSurveyBounds(x0, z0, x1, z1);
+            mapCenterX_ -= (dx / std::max(1.0f, mr.w)) * (x1 - x0);
+            mapCenterZ_ -= (dy / std::max(1.0f, mr.h)) * (z1 - z0);
+        }
         t.x = x; t.y = y;
     }
     else
@@ -2512,6 +2571,27 @@ void Game::touch(int id, int action, float x, float y)
                 }
             }
         }
+        if (t.owner == 6 && !t.moved && state_ == DRIVE && showMap_ && !actors_.empty())
+        {
+            Rect mr = surveyMapRect();
+            if (mr.hit(x, y))
+            {
+                float x0, z0, x1, z1;
+                getSurveyBounds(x0, z0, x1, z1);
+                float wx = x0 + ((x - mr.x) / std::max(1.0f, mr.w)) * (x1 - x0);
+                float wz = z0 + ((y - mr.y) / std::max(1.0f, mr.h)) * (z1 - z0);
+                Actor& act = actors_[activeActor_];
+                act.sim.teleportTo(wx, wz);
+                act.unstable = false;
+                mini::Stats st = act.sim.stats();
+                tgtX_ = st.com_x; tgtY_ = st.com_y; tgtZ_ = st.com_z;
+                showMap_ = false;
+                char tb[64];
+                std::snprintf(tb, sizeof(tb), "Teleported to (%.0f, %.0f)", wx, wz);
+                mapToastMsg_ = tb;
+                mapToastTimer_ = 2.5f;
+            }
+        }
         if (id == grabTouchId_) grabTouchId_ = -1;
         bool wasHold = (t.owner == 1 && t.btn == B_GRAB_HOLD);
         touches_.erase(it);
@@ -2533,6 +2613,7 @@ bool Game::back()
 {
     if (state_ == DRIVE)
     {
+        if (showMap_) { showMap_ = false; return true; }
         if (showChatInput_) { showChatInput_ = false; return true; }
         grabNode_ = -1; grabTouchId_ = -1; holdGrab_ = false;
         if (!actors_.empty()) actors_[activeActor_].sim.active_grab.node = -1;
@@ -3203,9 +3284,15 @@ void Game::pollNetwork()
     if (net_.state() == rornet::NetClient::ST_CONNECTED)
     {
         syncLocalNetStreams();
+        auto mpUsers = net_.usersSnapshot();
         for (Actor& a : actors_)
         {
             if (!a.isRemote) continue;
+            if (a.netUsername.empty() || a.netUsername == "Player")
+            {
+                for (const auto& u : mpUsers)
+                    if ((int)u.uniqueid == a.netSourceId) { a.netUsername = u.username; a.netColor = u.colournum; break; }
+            }
             uint64_t key = rornet::NetClient::StreamKey(a.netSourceId, a.netStreamId);
             rornet::RemoteStreamData rd;
             if (!net_.copyStreamData(key, rd)) continue;
@@ -3785,17 +3872,27 @@ void Game::drawDrive(double dt)
     }
     if (cur.unstable) text((W_ - textWidth("SIMULATION BLEW UP - press RESET", 2.0f * sc_)) * 0.5f, H_ * 0.4f, "SIMULATION BLEW UP - press RESET", 2.0f * sc_, 1, 0.3f, 0.3f);
 
-    for (size_t i = 0; i < actors_.size(); i++)
+    if (!showMap_)
     {
-        const Actor& a = actors_[i];
-        if (!a.isRemote) continue;
-        mini::Stats st = a.sim.stats();
-        float sx = 0, sy = 0, dist = 0;
-        if (projectWorld(st.com_x, st.max_y + 0.65f, st.com_z, sx, sy, dist) && dist < 250.0f)
+        for (size_t i = 0; i < actors_.size(); i++)
         {
-            float nts = 1.35f * sc_, nw = textWidth(a.netUsername, nts);
-            rect(sx - nw * 0.5f - 4 * sc_, sy - 3 * sc_, nw + 8 * sc_, 16 * sc_, 0.05f, 0.07f, 0.12f, 0.72f);
-            text(sx - nw * 0.5f, sy, a.netUsername, nts, 0.35f, 0.92f, 0.98f);
+            const Actor& a = actors_[i];
+            if (!a.isRemote) continue;
+            mini::Stats st = a.sim.stats();
+            float dx = st.com_x - camEye_[0], dy = st.com_y - camEye_[1], dz = st.com_z - camEye_[2];
+            float dist0 = std::sqrt(dx * dx + dy * dy + dz * dz);
+            float yOff = st.max_y + 0.65f + dist0 * 0.014f;
+            float sx = 0, sy = 0, dist = 0;
+            if (projectWorld(st.com_x, yOff, st.com_z, sx, sy, dist) && dist < 3500.0f)
+            {
+                float cr, cg, cb;
+                MpColorRGB(a.netColor, cr, cg, cb);
+                std::string lbl = a.netUsername.empty() ? "Player" : a.netUsername;
+                float nts = 1.45f * sc_, nw = textWidth(lbl, nts);
+                rect(sx - nw * 0.5f - 5 * sc_, sy - 3 * sc_, nw + 10 * sc_, 18 * sc_, 0.04f, 0.06f, 0.10f, 0.78f);
+                drawOutlineRect(sx - nw * 0.5f - 5 * sc_, sy - 3 * sc_, nw + 10 * sc_, 18 * sc_, 1.0f * sc_, cr, cg, cb, 0.85f);
+                text(sx - nw * 0.5f, sy, lbl, nts, cr, cg, cb);
+            }
         }
     }
     if (net_.state() == rornet::NetClient::ST_CONNECTED && ((!chatLog_.empty() && chatTimer_ > 0.0f) || showChatInput_))
@@ -3841,6 +3938,14 @@ void Game::drawDrive(double dt)
         }
     }
 
+    if (mapToastTimer_ > 0.0f)
+    {
+        mapToastTimer_ -= (float)dt;
+        float tw = textWidth(mapToastMsg_, 1.5f * sc_);
+        rect((W_ - tw) * 0.5f - 10 * sc_, H_ * 0.16f - 4 * sc_, tw + 20 * sc_, 22 * sc_, 0.05f, 0.15f, 0.10f, 0.85f);
+        text((W_ - tw) * 0.5f, H_ * 0.16f, mapToastMsg_, 1.5f * sc_, 0.35f, 0.96f, 0.55f);
+    }
+    if (showMap_) drawSurveyMap();
     for (const Btn& bt : btns_)
     {
         bool pressed = false;
@@ -3854,6 +3959,173 @@ void Game::drawDrive(double dt)
                       (bt.id == B_GRAB_HOLD && holdGrab_) ||
                       (bt.id == B_GRAB_PWR && grabPwrIdx_ > 0);
         drawButton(bt, pressed, active);
+    }
+}
+
+
+Game::Rect Game::surveyMapRect() const
+{
+    float s = std::max(180.0f * sc_, std::min((float)W_ - 250.0f * sc_, (float)H_ - 64.0f * sc_));
+    return {(W_ - s) * 0.5f, (H_ - s) * 0.5f + 12.0f * sc_, s, s};
+}
+
+void Game::getSurveyBounds(float& x0, float& z0, float& x1, float& z1) const
+{
+    if (terrain_.loaded)
+    {
+        float wx = std::max(10.0f, terrain_.field.worldX);
+        float wz = std::max(10.0f, terrain_.field.worldZ);
+        if (mapZoom_ <= 1.05f)
+        {
+            x0 = 0.0f; z0 = 0.0f; x1 = wx; z1 = wz;
+            return;
+        }
+        float sx = wx / mapZoom_, sz = wz / mapZoom_;
+        float cx = std::max(sx * 0.5f, std::min(wx - sx * 0.5f, mapCenterX_));
+        float cz = std::max(sz * 0.5f, std::min(wz - sz * 0.5f, mapCenterZ_));
+        x0 = cx - sx * 0.5f; x1 = cx + sx * 0.5f;
+        z0 = cz - sz * 0.5f; z1 = cz + sz * 0.5f;
+    }
+    else
+    {
+        float half = 200.0f / std::max(1.0f, mapZoom_);
+        x0 = mapCenterX_ - half; x1 = mapCenterX_ + half;
+        z0 = mapCenterZ_ - half; z1 = mapCenterZ_ + half;
+    }
+}
+
+void Game::drawSurveyMap()
+{
+    Rect mr = surveyMapRect();
+    float pad = 8.0f * sc_;
+    rect(0, 0, (float)W_, (float)H_, 0.02f, 0.03f, 0.05f, 0.55f);
+    rect(mr.x - pad, mr.y - 26 * sc_, mr.w + 2 * pad, mr.h + 26 * sc_ + pad, 0.06f, 0.09f, 0.14f, 0.96f);
+    drawOutlineRect(mr.x - pad, mr.y - 26 * sc_, mr.w + 2 * pad, mr.h + 26 * sc_ + pad, 1.5f * sc_, 0.25f, 0.72f, 0.95f, 0.9f);
+    std::string hdr = (terrain_.loaded ? ("MAP: " + terrain_.name) : "MAP: Flat Test Arena") + "  |  Tap anywhere to TELEPORT";
+    text(mr.x, mr.y - 20 * sc_, fit(hdr, mr.w, 1.35f * sc_), 1.35f * sc_, 0.85f, 0.95f, 1.0f);
+
+    float x0, z0, x1, z1;
+    getSurveyBounds(x0, z0, x1, z1);
+
+    // Рисуем фон карты (текстуру террейна или сетку плоской арены)
+    if (terrain_.loaded && terrain_.surveyTex)
+    {
+        flushUI();
+        float wx = std::max(10.0f, terrain_.field.worldX), wz = std::max(10.0f, terrain_.field.worldZ);
+        float u0 = x0 / wx, u1 = x1 / wx, v0 = z0 / wz, v1 = z1 / wz;
+        float quad[4 * 8] = {
+            mr.x,        mr.y,        0, 0,0,1, u0, v0,
+            mr.x + mr.w, mr.y,        0, 0,0,1, u1, v0,
+            mr.x + mr.w, mr.y + mr.h, 0, 0,0,1, u1, v1,
+            mr.x,        mr.y + mr.h, 0, 0,0,1, u0, v1
+        };
+        uint16_t idx[6] = {0, 1, 2, 0, 2, 3};
+        float savedMvp[16];
+        std::memcpy(savedMvp, mvp_, sizeof(mvp_));
+        std::memset(mvp_, 0, sizeof(mvp_));
+        mvp_[0] = 2.0f / (float)W_; mvp_[5] = -2.0f / (float)H_; mvp_[10] = -1.0f;
+        mvp_[12] = -1.0f; mvp_[13] = 1.0f; mvp_[15] = 1.0f;
+        glDisable(GL_DEPTH_TEST);
+        glUseProgram(progTex_);
+        glUniform1f(locTexEmissive_, 1.0f);
+        drawTexturedBatch(quad, idx, 6, terrain_.surveyTex, 1.0f, 1.0f, 1.0f, 1.0f, false, 4);
+        glUniform1f(locTexEmissive_, 0.0f);
+        std::memcpy(mvp_, savedMvp, sizeof(mvp_));
+    }
+    else
+    {
+        rect(mr.x, mr.y, mr.w, mr.h, 0.14f, 0.22f, 0.15f, 1.0f);
+        for (int g = 1; g < 8; g++)
+        {
+            float gx = mr.x + mr.w * ((float)g / 8.0f), gy = mr.y + mr.h * ((float)g / 8.0f);
+            rect(gx, mr.y, 1.0f, mr.h, 0.24f, 0.34f, 0.25f, 0.6f);
+            rect(mr.x, gy, mr.w, 1.0f, 0.24f, 0.34f, 0.25f, 0.6f);
+        }
+    }
+    drawOutlineRect(mr.x, mr.y, mr.w, mr.h, 1.2f * sc_, 0.35f, 0.55f, 0.72f, 0.85f);
+
+    auto toMap = [&](float wx, float wz, float& sx, float& sy) {
+        sx = mr.x + ((wx - x0) / std::max(1.0f, x1 - x0)) * mr.w;
+        sy = mr.y + ((wz - z0) / std::max(1.0f, z1 - z0)) * mr.h;
+    };
+
+    // Локальные и заспавненные удалённые машины
+    std::vector<int> drawnRemoteSources;
+    for (size_t i = 0; i < actors_.size(); i++)
+    {
+        const Actor& a = actors_[i];
+        mini::Stats st = a.sim.stats();
+        float sx = 0, sy = 0;
+        toMap(st.com_x, st.com_z, sx, sy);
+        if (!mr.hit(sx, sy)) continue;
+
+        float cr = 1.0f, cg = 0.72f, cb = 0.18f;
+        std::string lbl;
+        if ((int)i == activeActor_ && !a.isRemote)
+        {
+            cr = 0.22f; cg = 0.98f; cb = 0.48f;
+            lbl = "YOU";
+        }
+        else if (a.isRemote)
+        {
+            MpColorRGB(a.netColor, cr, cg, cb);
+            lbl = a.netUsername.empty() ? "Player" : a.netUsername;
+            drawnRemoteSources.push_back(a.netSourceId);
+        }
+        else
+        {
+            lbl = (a.ai.mode != rorai::AI_OFF) ? "AI" : fit(a.name, 70 * sc_, 1.15f * sc_);
+        }
+
+        float fx = 1, fz = 0; a.sim.forward(fx, fz);
+        float rx = -fz, rz = fx;
+        float sz = ((int)i == activeActor_) ? 7.0f * sc_ : 5.5f * sc_;
+        float tipX = sx + fx * sz * 1.4f, tipY = sy + fz * sz * 1.4f;
+        float p1x = sx - fx * sz + rx * sz * 0.8f, p1y = sy - fz * sz + rz * sz * 0.8f;
+        float p2x = sx - fx * sz - rx * sz * 0.8f, p2y = sy - fz * sz - rz * sz * 0.8f;
+        float tv[18] = {
+            tipX, tipY, cr, cg, cb, 1.0f,
+            p1x,  p1y,  cr, cg, cb, 1.0f,
+            p2x,  p2y,  cr, cg, cb, 1.0f
+        };
+        uiVerts_.insert(uiVerts_.end(), tv, tv + 18);
+
+        if (!lbl.empty())
+        {
+            float lw = textWidth(lbl, 1.2f * sc_);
+            float lx = std::min(mr.x + mr.w - lw - 4 * sc_, std::max(mr.x + 2 * sc_, sx + 9 * sc_));
+            float ly = std::min(mr.y + mr.h - 15 * sc_, std::max(mr.y + 2 * sc_, sy - 6 * sc_));
+            rect(lx - 2 * sc_, ly - 2 * sc_, lw + 4 * sc_, 14 * sc_, 0.04f, 0.06f, 0.10f, 0.78f);
+            text(lx, ly, lbl, 1.2f * sc_, cr, cg, cb);
+        }
+    }
+
+    // Удалённые MP-игроки, чьи моды не установлены у нас (по сырым позициям VehicleState)
+    if (net_.state() == rornet::NetClient::ST_CONNECTED)
+    {
+        auto mpUsers = net_.usersSnapshot();
+        auto streams = net_.streamsSnapshot();
+        for (const auto& kv : streams)
+        {
+            const auto& rd = kv.second;
+            bool already = false;
+            for (int sid : drawnRemoteSources) if (sid == rd.source) { already = true; break; }
+            if (already) continue;
+            float sx = 0, sy = 0;
+            toMap(rd.refX, rd.refZ, sx, sy);
+            if (!mr.hit(sx, sy)) continue;
+            std::string uname = "Player"; int ucol = 0;
+            for (const auto& u : mpUsers)
+                if ((int)u.uniqueid == rd.source) { uname = u.username; ucol = u.colournum; break; }
+            float cr, cg, cb; MpColorRGB(ucol, cr, cg, cb);
+            float d = 5.0f * sc_;
+            rect(sx - d, sy - d, d * 2, d * 2, cr, cg, cb, 1.0f);
+            float lw = textWidth(uname, 1.2f * sc_);
+            float lx = std::min(mr.x + mr.w - lw - 4 * sc_, std::max(mr.x + 2 * sc_, sx + 8 * sc_));
+            float ly = std::min(mr.y + mr.h - 15 * sc_, std::max(mr.y + 2 * sc_, sy - 6 * sc_));
+            rect(lx - 2 * sc_, ly - 2 * sc_, lw + 4 * sc_, 14 * sc_, 0.04f, 0.06f, 0.10f, 0.78f);
+            text(lx, ly, uname, 1.2f * sc_, cr, cg, cb);
+        }
     }
 }
 

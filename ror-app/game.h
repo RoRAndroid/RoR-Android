@@ -28,7 +28,7 @@ public:
         KA_GAS = 0, KA_BRAKE, KA_LEFT, KA_RIGHT, KA_HANDBRAKE, KA_PARKBRAKE,
         KA_HORN, KA_STARTER, KA_IGNITION, KA_GEAR_MODE, KA_SHIFT_UP, KA_SHIFT_DN, KA_CLUTCH,
         KA_LIGHTS, KA_BLINK_L, KA_BLINK_R, KA_BLINK_HZ, KA_BEACON,
-        KA_DIFF, KA_TCASE, KA_LINK, KA_CAM, KA_NEXT_CAR, KA_WIRE, KA_RESET, KA_GRAB,
+        KA_DIFF, KA_TCASE, KA_LINK, KA_CAM, KA_NEXT_CAR, KA_WIRE, KA_RESET, KA_GRAB, KA_MAP,
         KA_COUNT
     };
 
@@ -95,6 +95,7 @@ private:
         B_ENG_IGN, B_ENG_START, B_GB_MODE, B_SHIFT_UP, B_SHIFT_DN, B_CLUTCH,
         B_LIGHTS, B_BLINK, B_BEACON,
         B_DIFF_TOG, B_TCASE_4WD, B_TCASE_LO, B_LINK_HOOK, B_LINK_TIE, B_LINK_ROPE,
+        B_MAP_TOG, B_MAP_ZOOM,
         B_REPO_DL_BASE = 1500,
         B_CMD_HOLD_BASE = 2000,
         B_BIND_ROW_BASE = 2200,
@@ -129,7 +130,7 @@ private:
                 51, 47, 29, 32, 62, 44,
                 36, 43, 37, 45, 52, 54, 59,
                 42, 55, 56, 76, 41,
-                38, 48, 40, 31, 50, 30, 46, 35
+                38, 48, 40, 31, 50, 30, 46, 35, 49
             };
             for (int i = 0; i < KA_COUNT; i++) keyBinds[i] = def[i];
         }
@@ -218,6 +219,9 @@ private:
     void uploadDynVBO(const void* data, size_t bytes);
     void uploadDynIBO(const void* data, size_t bytes);
     void drawTerrain();
+    void drawSurveyMap();
+    void getSurveyBounds(float& x0, float& z0, float& x1, float& z1) const;
+    Rect surveyMapRect() const;
     void flushLines();
     void flushTris();
     void tri3(const float* a, const float* b, const float* c, float r, float g, float bl);
@@ -315,6 +319,11 @@ private:
     int camMode_ = CAM_CHASE;
     size_t cineIdx_ = 0;
     bool showWire_ = false;
+    bool showMap_ = false;
+    float mapZoom_ = 1.0f;
+    float mapCenterX_ = 0.0f, mapCenterZ_ = 0.0f;
+    float mapToastTimer_ = 0.0f;
+    std::string mapToastMsg_;
     bool showCtrlPanel_ = false;
     bool showCmdPanel_ = false;
     int cmdPage_ = 0;
