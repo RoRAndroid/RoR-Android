@@ -67,14 +67,23 @@ for f in "$ROR_SRC/resources/sounds"/default_*.wav; do
 done
 BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
 JAR="$(ls "$ANDROID_HOME"/platforms/android-*/android.jar | sort -V | tail -n 1)"
+command -v javac >/dev/null || die "нет javac (нужен JDK для NetHelper.java)"
+[ -x "$BT/d8" ] || die "нет d8 в $BT"
+mkdir -p "$WORK/java" "$WORK/dex"
+javac -Xlint:-options -source 1.8 -target 1.8 -classpath "$JAR" -d "$WORK/java" "$HERE/NetHelper.java"
+"$BT/d8" --min-api "$API" --lib "$JAR" --output "$WORK/dex" $(find "$WORK/java" -name '*.class')
+[ -f "$WORK/dex/classes.dex" ] || die "classes.dex не собрался"
+cp "$WORK/dex/classes.dex" "$WORK/stage/classes.dex"
+
 cat > "$WORK/AndroidManifest.xml" <<'XML'
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.rorandroid.drive">
     <uses-feature android:glEsVersion="0x00020000" android:required="true" />
+    <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
-    <application android:label="RoR Android" android:hasCode="false"
+    <application android:label="RoR Android" android:hasCode="true"
         android:extractNativeLibs="true" android:requestLegacyExternalStorage="true">
         <activity android:name="android.app.NativeActivity" android:label="RoR Android"
             android:exported="true" android:screenOrientation="sensorLandscape"
@@ -91,7 +100,7 @@ cat > "$WORK/AndroidManifest.xml" <<'XML'
 XML
 "$BT/aapt2" link -o "$WORK/base.apk" -I "$JAR" --manifest "$WORK/AndroidManifest.xml" -A "$WORK/assets" \
   --min-sdk-version "$API" --target-sdk-version "$TARGET_SDK" --version-code 1 --version-name 0.1
-( cd "$WORK/stage" && zip -q -r "$WORK/base.apk" lib )
+( cd "$WORK/stage" && zip -q -r "$WORK/base.apk" lib classes.dex )
 "$BT/zipalign" -f -p 4 "$WORK/base.apk" "$WORK/aligned.apk"
 keytool -genkeypair -keystore "$WORK/debug.keystore" -storepass android -keypass android \
   -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \

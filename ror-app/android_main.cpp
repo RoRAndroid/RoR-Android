@@ -23,7 +23,10 @@ namespace {
 struct App
 {
     android_app* app = nullptr;
+    JavaVM* vm = nullptr;
     JNIEnv* env = nullptr;
+    jclass netCls = nullptr;
+    jmethodID mHttpGet = nullptr, mDlFile = nullptr, mCurBytes = nullptr, mTotBytes = nullptr;
     EGLDisplay dpy = EGL_NO_DISPLAY;
     EGLSurface surf = EGL_NO_SURFACE;
     EGLContext ctx = EGL_NO_CONTEXT;
@@ -45,6 +48,33 @@ bool clearEx()
 {
     if (g.env->ExceptionCheck()) { g.env->ExceptionClear(); return true; }
     return false;
+}
+
+void initNetHelper()
+{
+    JNIEnv* env = g.env;
+    jobject act = g.app->activity->clazz;
+    jclass ac = env->GetObjectClass(act);
+    jmethodID getCL = ac ? env->GetMethodID(ac, "getClassLoader", "()Ljava/lang/ClassLoader;") : nullptr;
+    jobject cl = getCL ? env->CallObjectMethod(act, getCL) : nullptr;
+    jclass clCls = env->FindClass("java/lang/ClassLoader");
+    jmethodID loadCls = (cl && clCls) ? env->GetMethodID(clCls, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;") : nullptr;
+    if (loadCls)
+    {
+        jstring cname = env->NewStringUTF("org.rorandroid.drive.NetHelper");
+        jclass loc = (jclass)env->CallObjectMethod(cl, loadCls, cname);
+        if (!clearEx() && loc)
+        {
+            g.netCls = (jclass)env->NewGlobalRef(loc);
+            g.mHttpGet  = env->GetStaticMethodID(g.netCls, "httpGet", "(Ljava/lang/String;)Ljava/lang/String;");
+            g.mDlFile   = env->GetStaticMethodID(g.netCls, "downloadFile", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;");
+            g.mCurBytes = env->GetStaticMethodID(g.netCls, "getCurBytes", "()J");
+            g.mTotBytes = env->GetStaticMethodID(g.netCls, "getTotalBytes", "()J");
+            clearEx();
+        }
+        if (cname) env->DeleteLocalRef(cname);
+    }
+    clearEx();
 }
 
 bool checkStorage()
@@ -203,23 +233,129 @@ int32_t onInput(android_app*, AInputEvent* e)
         }
         return 1;
     }
-    if (AInputEvent_getType(e) == AINPUT_EVENT_TYPE_KEY && AKeyEvent_getKeyCode(e) == AKEYCODE_BACK)
+    if (AInputEvent_getType(e) == AINPUT_EVENT_TYPE_KEY)
     {
-        if (AKeyEvent_getAction(e) == AKEY_EVENT_ACTION_UP) return g.game.back() ? 1 : 0;
-        return g.game.inDrive() ? 1 : 0;   // нажатие «назад» в игре съедаем, в меню отдаём системе
+        int kc = AKeyEvent_getKeyCode(e);
+        int act = AKeyEvent_getAction(e);
+        if (kc == AKEYCODE_BACK)
+        {
+            if (act == AKEY_EVENT_ACTION_UP) return g.game.back() ? 1 : 0;
+            return g.game.inDrive() ? 1 : 0;
+        }
+        if (g.game.isCapturingKey())
+        {
+            if (kc == AKEYCODE_BACK)
+            {
+                if (act == AKEY_EVENT_ACTION_UP) g.game.cancelKeyCapture();
+                return 1;
+            }
+            if (act == AKEY_EVENT_ACTION_DOWN && AKeyEvent_getRepeatCount(e) == 0)
+                g.game.keyEvent(kc, true);
+            return 1;
+        }
+        if (g.game.inDrive())
+        {
+            if ((act == AKEY_EVENT_ACTION_DOWN || act == AKEY_EVENT_ACTION_UP) && AKeyEvent_getRepeatCount(e) == 0)
+            {
+                g.game.keyEvent(kc, act == AKEY_EVENT_ACTION_DOWN);
+                return 1;
+            }
+            if (act == AKEY_EVENT_ACTION_DOWN) return 1;
+        }
+        else if (act == AKEY_EVENT_ACTION_DOWN)
+        {
+            if (kc == AKEYCODE_DEL) { g.game.keyBackspace(); return 1; }
+            if (kc == AKEYCODE_SPACE) { g.game.keyChar(' '); return 1; }
+            if (kc >= AKEYCODE_A && kc <= AKEYCODE_Z) { g.game.keyChar((char)('a' + (kc - AKEYCODE_A))); return 1; }
+            if (kc >= AKEYCODE_0 && kc <= AKEYCODE_9) { g.game.keyChar((char)('0' + (kc - AKEYCODE_0))); return 1; }
+            if (kc == AKEYCODE_MINUS) { g.game.keyChar('-'); return 1; }
+            if (kc == AKEYCODE_PERIOD) { g.game.keyChar('.'); return 1; }
+        }
     }
     return 0;
 }
 
 } // namespace
 
+bool PlatformHttpGet(const std::string& url, std::string& outBody, std::string& outErr)
+{
+    if (!g.vm || !g.netCls || !g.mHttpGet) { outErr = "NetHelper not ready"; return false; }
+    JNIEnv* env = nullptr; bool att = false;
+    if (g.vm->GetEnv((void**)&env, JNI_VERSION_1_6) == JNI_EDETACHED)
+    {
+        if (g.vm->AttachCurrentThread(&env, nullptr) != 0) { outErr = "JNI attach failed"; return false; }
+        att = true;
+    }
+    jstring jurl = env->NewStringUTF(url.c_str());
+    jstring jres = (jstring)env->CallStaticObjectMethod(g.netCls, g.mHttpGet, jurl);
+    env->DeleteLocalRef(jurl);
+    bool ok = false;
+    if (env->ExceptionCheck()) { env->ExceptionClear(); outErr = "JNI exception"; }
+    else if (jres)
+    {
+        const char* utf = env->GetStringUTFChars(jres, nullptr);
+        if (utf)
+        {
+            if (std::strncmp(utf, "OK:", 3) == 0) { outBody = utf + 3; ok = true; }
+            else if (std::strncmp(utf, "ERR:", 4) == 0) outErr = utf + 4;
+            else outErr = utf;
+            env->ReleaseStringUTFChars(jres, utf);
+        }
+        env->DeleteLocalRef(jres);
+    }
+    if (att) g.vm->DetachCurrentThread();
+    return ok;
+}
+
+bool PlatformHttpDownload(const std::string& url, const std::string& destPath, std::string& outErr)
+{
+    if (!g.vm || !g.netCls || !g.mDlFile) { outErr = "NetHelper not ready"; return false; }
+    JNIEnv* env = nullptr; bool att = false;
+    if (g.vm->GetEnv((void**)&env, JNI_VERSION_1_6) == JNI_EDETACHED)
+    {
+        if (g.vm->AttachCurrentThread(&env, nullptr) != 0) { outErr = "JNI attach failed"; return false; }
+        att = true;
+    }
+    jstring jurl = env->NewStringUTF(url.c_str());
+    jstring jdst = env->NewStringUTF(destPath.c_str());
+    jstring jres = (jstring)env->CallStaticObjectMethod(g.netCls, g.mDlFile, jurl, jdst);
+    env->DeleteLocalRef(jurl); env->DeleteLocalRef(jdst);
+    bool ok = false;
+    if (env->ExceptionCheck()) { env->ExceptionClear(); outErr = "JNI exception"; }
+    else if (jres)
+    {
+        const char* utf = env->GetStringUTFChars(jres, nullptr);
+        if (utf)
+        {
+            if (std::strcmp(utf, "OK") == 0) ok = true;
+            else if (std::strncmp(utf, "ERR:", 4) == 0) outErr = utf + 4;
+            else outErr = utf;
+            env->ReleaseStringUTFChars(jres, utf);
+        }
+        env->DeleteLocalRef(jres);
+    }
+    if (att) g.vm->DetachCurrentThread();
+    return ok;
+}
+
+void PlatformHttpProgress(long long& outCur, long long& outTotal)
+{
+    outCur = 0; outTotal = 0;
+    if (!g.env || !g.netCls || !g.mCurBytes || !g.mTotBytes) return;
+    outCur = (long long)g.env->CallStaticLongMethod(g.netCls, g.mCurBytes);
+    outTotal = (long long)g.env->CallStaticLongMethod(g.netCls, g.mTotBytes);
+    clearEx();
+}
+
 void android_main(android_app* app)
 {
     PlatformLog("android_main start");
     g.app = app;
+    g.vm = app->activity->vm;
     app->onAppCmd = onCmd;
     app->onInputEvent = onInput;
     app->activity->vm->AttachCurrentThread(&g.env, nullptr);
+    initNetHelper();
 
     // Папки модов: общая (удобно закидывать из файлового менеджера) и папка приложения.
     g.dirs.push_back("/sdcard/RoR-Android/mods"); g.dirs.push_back("/sdcard/RoR-Android/terrains");

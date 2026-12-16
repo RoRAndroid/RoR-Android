@@ -181,6 +181,7 @@ struct SimNode
     float friction = 1.0f;
     float override_weight = 0;
     float minimass = 50.0f;
+    int lockgroup = -1;
     std::string name;
 };
 
@@ -192,6 +193,9 @@ struct SimBeam
     float deform = 1e30f;
     float plastic = 0.0f;
     bool is_virtual = false;
+    bool is_rope = false;
+    bool is_support = false;
+    float longbound = 4.0f;
     bool hydro = false;
     bool hydro_dir = false;
     bool hydro_speed_coupled = false;
@@ -238,7 +242,8 @@ struct SimAnim
     enum Src {
         NONE = 0, STEERING_WHEEL, ACCEL, BRAKES, CLUTCH, PARKING,
         SPEEDO, TACHO, SHIFT_LR, SHIFT_BF, SEQ_SHIFT,
-        GEAR_NEUTRAL, GEAR_REVERSE, ROLL, PITCH
+        GEAR_NEUTRAL, GEAR_REVERSE, GEAR_FORWARD, ROLL, PITCH,
+        IGNITION, DIFFLOCK, TORQUE
     };
     enum Mode {
         ROT_X = 1, ROT_Y = 2, ROT_Z = 4,
@@ -248,6 +253,7 @@ struct SimAnim
     int mode = 0;
     float ratio = 1.0f;
     float lower = -1e9f, upper = 1e9f;
+    int param = 0;
 };
 
 struct SimProp
@@ -261,7 +267,25 @@ struct SimProp
     float wox = 0, woy = 0, woz = 0;
     bool wheel_off_set = false;
     float wheel_rot_deg = 160.0f;
+    char beacon_type = 0; // 0=none, 'b'=beacon, 'r'=redbeacon, 'p'=lightbar
+    float br = 1.0f, bg = 0.5f, bb = 0.0f;
     std::vector<SimAnim> anims;
+};
+
+struct SimFlare
+{
+    enum Type : char {
+        HEADLIGHT = 'f', HIGH_BEAM = 'h', FOG_LIGHT = 'g', SIDELIGHT = 's',
+        TAIL_LIGHT = 't', BRAKE_LIGHT = 'b', REVERSE_LIGHT = 'R',
+        BLINKER_LEFT = 'l', BLINKER_RIGHT = 'r', USER = 'u', DASHBOARD = 'd'
+    };
+    int ref = -1, nx = -1, ny = -1;
+    float ox = 0, oy = 0, oz = 0;
+    Type type = HEADLIGHT;
+    int control_num = -1;
+    float blink_delay = 0.0f;
+    float size = 0.5f;
+    float cr = 1.0f, cg = 0.96f, cb = 0.85f;
 };
 
 struct SimFlexbody
@@ -278,6 +302,68 @@ struct SimCinecam
 {
     float x = 0, y = 0, z = 0;
     int nodes[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
+};
+
+struct SimCommandBeam
+{
+    int key = 0;
+    int beam_idx = -1;
+    int state_idx = -1;
+    float speed = 0.0f;
+    float boundary = 1.0f;
+    float center = 1.0f;
+    float engine_coupling = 1.0f;
+    bool is_contraction = false;
+    bool force_restricted = false;
+    bool autocenter = false;
+    bool needs_engine = true;
+    bool is_1press = false;
+    bool is_1press_center = false;
+};
+
+struct SimRotator
+{
+    int axis1 = -1, axis2 = -1;
+    int nodes1[4] = {-1, -1, -1, -1};
+    int nodes2[4] = {-1, -1, -1, -1};
+    int left_key = 0, right_key = 0;
+    float rate = 0.0f;
+    float force = 1e7f;
+    float tolerance = 0.0f;
+    float engine_coupling = 1.0f;
+    bool needs_engine = false;
+};
+
+struct SimCommandKeyPair
+{
+    int key1 = 0, key2 = 0;
+    std::string description;
+};
+
+struct SimHook
+{
+    int node = -1, beam_idx = -1, group = -1, lockgroup = -1;
+    bool selflock = false, autolock = false, nodisable = false;
+    float maxforce = 1e7f, lockrange = 0.4f, lockspeed = 0.01f, timer_preset = 5.0f, min_length = 0.0f;
+};
+
+struct SimRopable { int node = -1, group = -1; bool multilock = false; };
+
+struct SimTie
+{
+    int root_node = -1, beam_idx = -1, group = -1;
+    float contract_speed = 0.0f, max_stress = 100000.0f, min_length = 0.0f, max_reach = 5.0f;
+    bool no_self_lock = false;
+};
+
+struct SimRope { int root_node = -1, end_node = -1, beam_idx = -1, group = 0; };
+
+struct SimTransferCase
+{
+    bool present = false;
+    int a1 = 0, a2 = -1;
+    bool has_2wd = true, has_2wd_lo = false;
+    std::vector<float> gear_ratios;
 };
 
 struct RigModel
@@ -302,7 +388,20 @@ struct RigModel
     float cinecam_x = 0, cinecam_y = 0, cinecam_z = 0;
     EngineDef engine;
     std::vector<DiffDef> wheel_diffs;
+    std::vector<DiffDef> axle_diffs;
+    SimTransferCase transfercase;
     bool has_axles = false;
+    bool lockgroup_default_nolock = false;
+    std::vector<SimCommandBeam> command_beams;
+    int num_command_states = 0;
+    std::vector<SimRotator> rotators;
+    std::vector<SimCommandKeyPair> command_pairs;
+    std::vector<SimHook> hooks;
+    std::vector<SimRopable> ropables;
+    std::vector<SimTie> ties;
+    std::vector<SimRope> ropes;
+    std::vector<SimFlare> flares;
+    bool is_police = false;
     float brake_force = 30000.0f;
     float handbrake_force = 60000.0f;
     bool tc_on = false; float tc_ratio = 1.0f, tc_pulse_time = 1.0f / 2000.0f;
@@ -390,9 +489,11 @@ class RigSim
 {
 public:
     enum DragMode { DRAG_AREA, DRAG_ROR };
-    struct N { V3 pos, vel, force; float mass; bool tyre; float friction; std::string name; };
+    struct N { V3 pos, vel, force; float mass; bool tyre; float friction; int lockgroup; std::string name; };
     struct B { int n1, n2; float k, d, L, ref; bool hydro, dir, speed; float hspeed;
-              bool deformable = false, broken = false; float maxpos = 1e30f, maxneg = -1e30f, minmax = 1e30f, strength = 1e30f, plastic = 0; };
+              bool is_rope = false, is_support = false; float longbound = 4.0f;
+              bool deformable = false, broken = false, disabled = false;
+              float maxpos = 1e30f, maxneg = -1e30f, minmax = 1e30f, strength = 1e30f, plastic = 0, stress = 0; };
     struct W { int a1, a2, base, rays; float radius, mass; int prop; bool braked; float speed;
               int braking = 0, arm = -1, near_node = -1;
               float avg_speed = 0, last_retorque = 0, last_torque = 0, torque = 0, tc_coef = 1.0f, alb_coef = 1.0f; };
@@ -410,13 +511,17 @@ public:
 
     float minX = 0, maxX = 0, minY = 0, maxY = 0, minZ = 0, maxZ = 0;
 
-    void init(const RigModel& m, const TerrainField* terr = nullptr, float spawnX = 0.0f, float spawnZ = 0.0f)
+    void init(const RigModel& m, const TerrainField* terr = nullptr, float spawnX = 0.0f, float spawnZ = 0.0f, bool start_engine = true)
     {
         terrain = terr;
         nodes_.clear(); beams_.clear(); wheels_.clear(); submesh_tris_.clear();
         cine_tracks_.clear();
+        cmd_beams_.clear(); cmd_states_.clear(); rotators_.clear(); cmd_pairs_ = m.command_pairs;
+        std::memset(cmd_key_input_, 0, sizeof(cmd_key_input_));
+        std::memset(cmd_key_val_, 0, sizeof(cmd_key_val_));
+        hooks_.clear(); ropables_ = m.ropables; ties_.clear(); ropes_.clear();
         active_grab = GrabPin(); pinned_grabs.clear(); last_grab_force_ = 0.0f;
-        total_mass_ = 0.0f;
+        total_mass_ = 0.0f; cmd_pump_work_ = 0.0f;
 
         float shiftY = 0.0f;
         if (terrain && terrain->active)
@@ -428,30 +533,31 @@ public:
         for (const SimNode& s : m.nodes)
         {
             float nm = (std::isfinite(s.mass) && s.mass >= 0.5f) ? s.mass : 5.0f;
-            nodes_.push_back(N{{s.x + spawnX, s.y + shiftY, s.z + spawnZ}, {0, 0, 0}, {0, 0, 0}, nm, s.tyre, s.friction, s.name});
+            nodes_.push_back(N{{s.x + spawnX, s.y + shiftY, s.z + spawnZ}, {0, 0, 0}, {0, 0, 0}, nm, s.tyre, s.friction, s.lockgroup, s.name});
             total_mass_ += nm;
         }
         if (total_mass_ < 100.0f) total_mass_ = 1000.0f;
-        for (const SimBeam& b : m.beams)
-            if (!b.is_virtual)
+        std::vector<int> beamRemap(m.beams.size(), -1);
+        for (size_t bi = 0; bi < m.beams.size(); bi++)
+        {
+            const SimBeam& b = m.beams[bi];
+            if (b.is_virtual) continue;
+            B nb{b.n1, b.n2, b.k, b.d, b.L, b.L, b.hydro, b.hydro_dir, b.hydro_speed_coupled, b.hydro_speed};
+            nb.is_rope = b.is_rope; nb.is_support = b.is_support; nb.longbound = b.longbound;
+            if (b.deformable)
             {
-                B nb{b.n1, b.n2, b.k, b.d, b.L, b.L, b.hydro, b.hydro_dir, b.hydro_speed_coupled, b.hydro_speed};
-                if (b.deformable)
-                {
-                    nb.deformable = true;
-                    nb.maxpos = b.deform; nb.maxneg = -b.deform;
-                    nb.strength = b.strength; nb.plastic = b.plastic;
-                    nb.minmax = std::fmin(b.deform, b.strength);
-                }
-                beams_.push_back(nb);
+                nb.deformable = true; nb.maxpos = b.deform; nb.maxneg = -b.deform;
+                nb.strength = b.strength; nb.plastic = b.plastic; nb.minmax = std::fmin(b.deform, b.strength);
             }
+            beamRemap[bi] = (int)beams_.size();
+            beams_.push_back(nb);
+        }
         submesh_tris_ = m.submesh_tris;
         bool any_driven = false;
         for (const SimWheel& w : m.wheel_list) if (w.propulsion != 0) any_driven = true;
         for (const SimWheel& w : m.wheel_list)
         {
-            W nw{w.axis1, w.axis2, w.base, w.rays, w.radius, w.mass,
-                 any_driven ? w.propulsion : 1, w.braked, 0.0f};
+            W nw{w.axis1, w.axis2, w.base, w.rays, w.radius, w.mass, any_driven ? w.propulsion : 1, w.braked, 0.0f};
             nw.braking = w.braking; nw.arm = w.arm;
             if (w.arm >= 0)
             {
@@ -461,25 +567,81 @@ public:
             wheels_.push_back(nw);
         }
 
+        cmd_states_.assign((size_t)std::max(0, m.num_command_states), CmdState{});
+        for (const SimCommandBeam& cb : m.command_beams)
+        {
+            SimCommandBeam c2 = cb;
+            if (c2.beam_idx >= 0 && c2.beam_idx < (int)beamRemap.size()) c2.beam_idx = beamRemap[c2.beam_idx];
+            if (c2.beam_idx >= 0 && c2.key >= 1 && c2.key <= 96) cmd_beams_.push_back(c2);
+        }
+        for (const SimRotator& sr : m.rotators) rotators_.push_back(RotState{sr, 0.0f});
+        for (const SimHook& hk : m.hooks)
+        {
+            HookState hs; hs.def = hk;
+            if (hs.def.beam_idx >= 0 && hs.def.beam_idx < (int)beamRemap.size()) hs.def.beam_idx = beamRemap[hs.def.beam_idx];
+            if (hs.def.beam_idx >= 0 && hs.def.beam_idx < (int)beams_.size()) beams_[hs.def.beam_idx].disabled = true;
+            hooks_.push_back(hs);
+        }
+        for (const SimTie& ti : m.ties)
+        {
+            TieState ts; ts.def = ti;
+            if (ts.def.beam_idx >= 0 && ts.def.beam_idx < (int)beamRemap.size()) ts.def.beam_idx = beamRemap[ts.def.beam_idx];
+            if (ts.def.beam_idx >= 0 && ts.def.beam_idx < (int)beams_.size()) beams_[ts.def.beam_idx].disabled = true;
+            ties_.push_back(ts);
+        }
+        for (const SimRope& rp : m.ropes)
+        {
+            RopeState rps; rps.def = rp;
+            if (rps.def.beam_idx >= 0 && rps.def.beam_idx < (int)beamRemap.size()) rps.def.beam_idx = beamRemap[rps.def.beam_idx];
+            ropes_.push_back(rps);
+        }
+
+        flares_ = m.flares;
+        headlights_ = 0; foglights_ = false; beacons_ = false; blink_ = 0; blink_autoreset_ = false;
         has_eng_ = m.engine.present;
         has_axles_ = m.has_axles;
+        tcase_ = m.transfercase;
+        tcase_4wd_ = (!tcase_.present || !tcase_.has_2wd);
+        tcase_gear_idx_ = 0;
         brake_force_ = m.brake_force; handbrake_force_ = m.handbrake_force;
         tc_on_ = m.tc_on; tc_ratio_ = m.tc_ratio; tc_pulse_time_ = m.tc_pulse_time;
         alb_on_ = m.alb_on; alb_ratio_ = m.alb_ratio; alb_minspeed_ = m.alb_minspeed; alb_pulse_time_ = m.alb_pulse_time;
         tc_timer_ = alb_timer_ = 0.0f; tc_pulse_ = alb_pulse_ = false;
         proped_.clear(); wdiffs_.clear(); adiffs_.clear();
-        step_counter_ = 0; acc_ = 0; brake_in_ = 0; last_mode_ = 1; broken_ = 0;
+        step_counter_ = 0; acc_ = 0; brake_in_ = 0; clutch_in_ = 0; last_mode_ = 1; broken_ = 0;
         step_tyre_slip_ = tyre_slip_avg_ = pending_creak_ = pending_break_ = 0.0f;
         if (has_eng_)
         {
-            eng_ = DriveEngine(); eng_.init(m.engine);
+            eng_ = DriveEngine(); eng_.init(m.engine, start_engine);
+            if (tcase_.present && !tcase_.gear_ratios.empty()) eng_.setTCaseRatio(tcase_.gear_ratios[0]);
             for (size_t i = 0; i < wheels_.size(); i++) if (wheels_[i].prop != 0) proped_.push_back((int)i);
-            if (m.has_axles) for (const DiffDef& d : m.wheel_diffs) wdiffs_.push_back(DiffState{d.a, d.b, 0.0f, d.kinds});
+            if (m.has_axles) for (const DiffDef& d : m.wheel_diffs) wdiffs_.push_back(DiffState{d.a, d.b, 0.0f, 0, d.kinds});
             else
                 for (size_t i = 1; i < proped_.size(); i++)
-                    if (i % 2) wdiffs_.push_back(DiffState{proped_[i - 1], proped_[i], 0.0f, {'v'}});
-            for (size_t i = 1; i < wdiffs_.size(); i++)
-                adiffs_.push_back(DiffState{(int)i - 1, (int)i, 0.0f, {has_axles_ ? 'l' : 'v'}});
+                    if (i % 2) wdiffs_.push_back(DiffState{proped_[i - 1], proped_[i], 0.0f, 0, {'v'}});
+            if (tcase_.present && tcase_.a1 >= 0 && tcase_.a1 < (int)wdiffs_.size())
+            {
+                for (size_t i = 0; i < wheels_.size(); i++) wheels_[i].prop = 0;
+                wheels_[wdiffs_[tcase_.a1].a].prop = 1; wheels_[wdiffs_[tcase_.a1].b].prop = 1;
+                if (!tcase_.has_2wd && tcase_.a2 >= 0 && tcase_.a2 < (int)wdiffs_.size())
+                { wheels_[wdiffs_[tcase_.a2].a].prop = 1; wheels_[wdiffs_[tcase_.a2].b].prop = 1; }
+                proped_.clear();
+                for (size_t i = 0; i < wheels_.size(); i++) if (wheels_[i].prop != 0) proped_.push_back((int)i);
+            }
+            if (!m.axle_diffs.empty())
+                for (const DiffDef& d : m.axle_diffs) adiffs_.push_back(DiffState{d.a, d.b, 0.0f, 0, d.kinds});
+            else
+                for (size_t i = 1; i < wdiffs_.size(); i++)
+                {
+                    if (tcase_.present)
+                    {
+                        int ta1 = std::min(tcase_.a1, tcase_.a2), ta2 = std::max(tcase_.a1, tcase_.a2);
+                        if (ta1 == (int)i - 1 && ta2 == (int)i) continue;
+                    }
+                    adiffs_.push_back(DiffState{(int)i - 1, (int)i, 0.0f, 0, {has_axles_ ? 'l' : 'v'}});
+                }
+            if (tcase_.present && tcase_.a2 >= 0 && tcase_.a2 < (int)wdiffs_.size())
+                tcase_diff_ = DiffState{tcase_.a1, tcase_.a2, 0.0f, 0, {'l'}};
         }
         steer_state_ = 0.0f;
         wheel_speed_ = 0.0f;
@@ -573,6 +735,11 @@ public:
             float diff = controls.steer - steer_state_;
             float rate = std::exp(-std::fmin(std::fabs(diff), 1.0f)) * diff;
             steer_state_ += 10.0f * dt * rate;
+        }
+        if (blink_ == 1 || blink_ == 2)
+        {
+            if (std::fabs(steer_state_) > 0.25f) blink_autoreset_ = true;
+            else if (blink_autoreset_ && std::fabs(steer_state_) < 0.10f) { blink_ = 0; blink_autoreset_ = false; }
         }
 
         const bool useTerr = (terrain && terrain->active);
@@ -670,7 +837,7 @@ public:
 
         for (B& b : beams_)
         {
-            if (b.broken) continue;
+            if (b.broken || b.disabled) continue;
             N& a = nodes_[b.n1]; N& c = nodes_[b.n2];
             V3 dis = a.pos - c.pos;
             float dislen = dot(dis, dis);
@@ -679,7 +846,15 @@ public:
             dislen *= inv;
             float v = dot(a.vel - c.vel, dis) * inv;
             float diff = dislen - b.L;
-            float slen = -b.k * diff - b.d * v;
+            float kk = b.k, dd = b.d;
+            if (b.is_support && diff > 0.0f)
+            {
+                kk = 0.0f; dd *= 0.1f;
+                if (diff > b.L * b.longbound) { b.broken = true; b.disabled = true; broken_++; continue; }
+            }
+            else if (b.is_rope && diff < 0.0f) { kk = 0.0f; dd *= 0.1f; }
+            float slen = -kk * diff - dd * v;
+            b.stress = slen;
             if (b.deformable)
             {
                 float len = std::fabs(slen);
@@ -717,12 +892,14 @@ public:
                             b.strength -= deform * b.k;
                         }
                     }
-                    if (len > b.strength) { b.broken = true; broken_++; slen = 0.0f; }
+                    if (len > b.strength) { b.broken = true; b.disabled = true; broken_++; slen = 0.0f; }
                 }
             }
             V3 f = dis * (slen * inv);
             a.force += f; c.force -= f;
         }
+
+        if (!cmd_beams_.empty() || !rotators_.empty()) calcCommands(dt);
 
         tyre_slip_avg_ = tyre_slip_avg_ * 0.992f + step_tyre_slip_ * 0.008f;
         step_tyre_slip_ = 0.0f;
@@ -843,6 +1020,143 @@ public:
     float injectorRatio() const { return has_eng_ ? eng_.injectorRatio() : 0.0f; }
     bool engineRunning() const { return has_eng_ ? eng_.running() : false; }
     float engineTorque() const { return has_eng_ ? eng_.torque() : 0.0f; }
+    bool engineContact() const { return has_eng_ ? eng_.contact() : false; }
+    bool engineStarter() const { return has_eng_ ? eng_.starter() : false; }
+    int gearboxMode() const { return has_eng_ ? (int)eng_.gearboxMode() : 0; }
+    void toggleGearboxMode() { if (has_eng_) eng_.toggleGearboxMode(); }
+    void toggleContact() { if (has_eng_) eng_.toggleContact(); }
+    void setStarter(bool s) { if (has_eng_) eng_.setStarter(s); }
+    void quickStartEngine() { if (has_eng_ && !eng_.running()) eng_.startEngine(); }
+
+    const std::vector<SimFlare>& flares() const { return flares_; }
+    int headlightMode() const { return headlights_; }
+    void toggleHeadlights() { headlights_ = (headlights_ + 1) % 3; }
+    bool foglights() const { return foglights_; }
+    void toggleFoglights() { foglights_ = !foglights_; }
+    bool beacons() const { return beacons_; }
+    void toggleBeacons() { beacons_ = !beacons_; }
+    int blinkMode() const { return blink_; }
+    void toggleBlink(int b) { blink_ = (blink_ == b) ? 0 : b; blink_autoreset_ = false; }
+    void cycleBlink() { blink_ = (blink_ + 1) % 4; blink_autoreset_ = false; }
+    uint32_t lightMask() const
+    {
+        uint32_t m = 0;
+        if (headlights_ >= 1) m |= (1u << 10) | (1u << 13);
+        if (headlights_ >= 2) m |= (1u << 11);
+        if (foglights_)       m |= (1u << 12);
+        if (brake_in_ > 0.05f || controls.brake > 0.05f) m |= (1u << 14);
+        if (has_eng_ && eng_.gear() < 0 && eng_.running()) m |= (1u << 15);
+        if (beacons_)         m |= (1u << 16);
+        if (blink_ == 1)      m |= (1u << 17);
+        else if (blink_ == 2) m |= (1u << 18);
+        else if (blink_ == 3) m |= (1u << 19);
+        return m;
+    }
+    bool computeHeadlightBeam(float outPos[3], float outDir[3], float& outRange, float& outPow) const
+    {
+        if (headlights_ <= 0 || nodes_.empty()) { outPow = 0.0f; return false; }
+        float ox, oy, oz, fx, fy, fz, ux, uy, uz, rx, ry, rz;
+        chassisFrame(ox, oy, oz, fx, fy, fz, ux, uy, uz, rx, ry, rz);
+        V3 sumP{0, 0, 0}; int cnt = 0;
+        for (const SimFlare& fl : flares_)
+        {
+            if (fl.type != SimFlare::HEADLIGHT && fl.type != SimFlare::HIGH_BEAM) continue;
+            if (fl.ref < 0 || fl.nx < 0 || fl.ny < 0 ||
+                fl.ref >= (int)nodes_.size() || fl.nx >= (int)nodes_.size() || fl.ny >= (int)nodes_.size()) continue;
+            V3 dx = nodes_[fl.nx].pos - nodes_[fl.ref].pos;
+            V3 dy = nodes_[fl.ny].pos - nodes_[fl.ref].pos;
+            V3 nm = norm(cross(dy, dx));
+            float ozEff = (std::fabs(fl.oz - 1.0f) < 1e-4f) ? 0.03f : std::fmax(-0.25f, std::fmin(0.25f, fl.oz));
+            sumP += nodes_[fl.ref].pos + dx * fl.ox + dy * fl.oy + nm * ozEff;
+            cnt++;
+        }
+        if (cnt > 0) { outPos[0] = sumP.x / cnt; outPos[1] = sumP.y / cnt; outPos[2] = sumP.z / cnt; }
+        else { outPos[0] = ox + fx * 1.6f; outPos[1] = oy + fy * 1.6f; outPos[2] = oz + fz * 1.6f; }
+        float pitchDown = (headlights_ >= 2) ? -0.05f : -0.11f;
+        V3 dir = norm(V3{fx + ux * pitchDown, fy + uy * pitchDown, fz + uz * pitchDown});
+        outDir[0] = dir.x; outDir[1] = dir.y; outDir[2] = dir.z;
+        outRange = (headlights_ >= 2) ? 135.0f : 78.0f;
+        outPow   = (headlights_ >= 2) ? 1.55f : 1.05f;
+        return true;
+    }
+    void shift(int delta) { if (has_eng_) eng_.shift(delta); }
+    void setManualClutch(float v) { clutch_in_ = v; if (has_eng_) eng_.setManualClutch(v); }
+    bool consumeShiftSound() { return has_eng_ ? eng_.consumeShiftSound() : false; }
+    bool consumeGearSlideSound() { return has_eng_ ? eng_.consumeGearSlideSound() : false; }
+    bool consumeAirPurgeSound() { return has_eng_ ? eng_.consumeAirPurgeSound() : false; }
+    float commandPumpWork() const { return cmd_pump_work_; }
+
+    const std::vector<SimCommandKeyPair>& commandPairs() const { return cmd_pairs_; }
+    void clearCommandInputs() { std::memset(cmd_key_input_, 0, sizeof(cmd_key_input_)); }
+    void setCommandInput(int key, float val) { if (key >= 1 && key <= 96) cmd_key_input_[key] = val; }
+
+    bool hasWheelDiffs() const { return !wdiffs_.empty(); }
+    bool hasAxleDiffs() const { return !adiffs_.empty() || (tcase_.present && tcase_.a2 >= 0); }
+    bool hasTransferCase() const { return tcase_.present; }
+    bool anyDiffLocked() const
+    {
+        for (const auto& d : wdiffs_) if (!d.kinds.empty() && d.kinds[d.kind_idx] == 'l') return true;
+        for (const auto& d : adiffs_) if (!d.kinds.empty() && d.kinds[d.kind_idx] == 'l') return true;
+        return false;
+    }
+    void toggleWheelDiffMode() { for (auto& d : wdiffs_) if (d.kinds.size() > 1) d.kind_idx = (d.kind_idx + 1) % (int)d.kinds.size(); }
+    void toggleAxleDiffMode()  { for (auto& d : adiffs_) if (d.kinds.size() > 1) d.kind_idx = (d.kind_idx + 1) % (int)d.kinds.size(); }
+    const char* wheelDiffName() const
+    {
+        for (const auto& d : wdiffs_)
+            if (!d.kinds.empty())
+            {
+                char k = d.kinds[d.kind_idx];
+                return k=='l' ? "LOCKED" : (k=='o' ? "OPEN" : (k=='v' ? "VISCOUS" : "SPLIT"));
+            }
+        return "NONE";
+    }
+    void toggleTransferCaseMode()
+    {
+        if (!tcase_.present || tcase_.a2 < 0 || !tcase_.has_2wd || tcase_.a2 >= (int)wdiffs_.size()) return;
+        tcase_4wd_ = !tcase_4wd_;
+        int p = tcase_4wd_ ? 1 : 0;
+        wheels_[wdiffs_[tcase_.a2].a].prop = p; wheels_[wdiffs_[tcase_.a2].b].prop = p;
+        proped_.clear();
+        for (size_t i = 0; i < wheels_.size(); i++) if (wheels_[i].prop != 0) proped_.push_back((int)i);
+    }
+    void toggleTransferCaseRatio()
+    {
+        if (!tcase_.present || tcase_.gear_ratios.size() <= 1 || !has_eng_) return;
+        tcase_gear_idx_ = (tcase_gear_idx_ + 1) % (int)tcase_.gear_ratios.size();
+        eng_.setTCaseRatio(tcase_.gear_ratios[tcase_gear_idx_]);
+    }
+    std::string transferCaseName() const
+    {
+        if (!tcase_.present) return "";
+        std::string s = tcase_4wd_ ? "4WD" : "2WD";
+        if (tcase_.gear_ratios.size() > 1) s += (tcase_gear_idx_ == 0) ? " Hi" : " Lo";
+        return s;
+    }
+
+    struct CmdState { int8_t auto_mode = 0; bool pressed_center = false; bool move_lock = false; };
+    struct RotState { SimRotator def; float angle = 0.0f; };
+    struct HookState { SimHook def; int state = 0; int target_actor = -1; int target_node = -1; float timer = 0.0f; float L = 0.0f; };
+    struct TieState  { SimTie def; bool tied = false; bool tying = false; int target_actor = -1; int target_ropable = -1; float L = 0.0f; };
+    struct RopeState { SimRope def; int state = 0; int target_actor = -1; int target_ropable = -1; };
+
+    bool hasHooks() const { return !hooks_.empty(); }
+    bool hasTies()  const { return !ties_.empty(); }
+    bool hasRopes() const { return !ropes_.empty(); }
+    bool anyLinkLocked() const
+    {
+        for (const auto& h : hooks_) if (h.state != 0) return true;
+        for (const auto& t : ties_)  if (t.tied || t.tying) return true;
+        for (const auto& r : ropes_) if (r.state != 0) return true;
+        return false;
+    }
+    std::vector<HookState>& hooksMut() { return hooks_; }
+    std::vector<TieState>&  tiesMut()  { return ties_; }
+    std::vector<RopeState>& ropesMut() { return ropes_; }
+    const std::vector<HookState>& hooks() const { return hooks_; }
+    const std::vector<TieState>&  ties()  const { return ties_; }
+    const std::vector<RopeState>& ropes() const { return ropes_; }
+    const std::vector<SimRopable>& ropables() const { return ropables_; }
     bool isShifting() const { return has_eng_ ? eng_.isShifting() : false; }
     float tyreSlipAvg() const { return tyre_slip_avg_; }
     bool albActive() const { for (const W& w : wheels_) if (w.alb_coef < 0.99f) return true; return false; }
@@ -1103,8 +1417,124 @@ private:
         addBoxObst(cx, cz, fx, fz, rx, rz, 85.0f, 0.0f, 0.6f, 9.0f, 2.4f, 0.75f, 0.35f, 0.3f, false, 120.0f);
     }
 
-    struct DiffState { int a, b; float delta; std::vector<char> kinds; };
+    struct DiffState { int a, b; float delta; int kind_idx = 0; std::vector<char> kinds; };
     static constexpr float kRadPerSecToRpm = 9.5492965f;
+
+    void calcCommands(float dt)
+    {
+        float crankfactor = 1.0f;
+        bool engReady = true;
+        if (has_eng_)
+        {
+            engReady = eng_.running() && (eng_.rpm() > eng_.idleRpm() * 0.95f);
+            crankfactor = eng_.crankFactor();
+        }
+        for (CmdState& cs : cmd_states_) cs.move_lock = false;
+
+        for (int k = 1; k <= 96; k++)
+        {
+            cmd_key_val_[k] = cmd_key_input_[k];
+            if (cmd_key_val_[k] >= 0.5f)
+            {
+                for (const SimCommandBeam& cb : cmd_beams_)
+                    if (cb.key == k && cb.state_idx >= 0 && cb.state_idx < (int)cmd_states_.size())
+                    {
+                        cmd_states_[cb.state_idx].move_lock = true;
+                        if (cb.autocenter) cmd_states_[cb.state_idx].auto_mode = 0;
+                    }
+            }
+        }
+
+        float work = 0.0f;
+        for (const SimCommandBeam& cb : cmd_beams_)
+        {
+            if (cb.beam_idx < 0 || cb.beam_idx >= (int)beams_.size()) continue;
+            B& b = beams_[cb.beam_idx];
+            if (b.broken || b.ref <= 0.0f || b.L <= 0.0f) continue;
+            CmdState& st = cmd_states_[cb.state_idx];
+            int dir = cb.is_contraction ? -1 : 1;
+            float cf = cb.force_restricted ? std::fmin(crankfactor, 1.0f) : crankfactor;
+            float v = cmd_key_val_[cb.key];
+
+            if (cb.autocenter && !st.move_lock)
+            {
+                float cur = b.L / b.ref;
+                if (std::fabs(cur - cb.center) < 0.0001f) st.auto_mode = 0;
+                else
+                {
+                    int prev = st.auto_mode;
+                    st.auto_mode = (cur > cb.center) ? -1 : 1;
+                    if (prev != 0 && prev != st.auto_mode) { b.L = cb.center * b.ref; st.auto_mode = 0; }
+                }
+            }
+
+            float clen = b.L / b.ref;
+            if ((dir > 0 && clen < cb.boundary) || (dir < 0 && clen > cb.boundary))
+            {
+                float dl = b.L;
+                if (cb.is_1press_center)
+                {
+                    if (dir * st.auto_mode > 0 && dir * clen > dir * cb.center && !st.pressed_center) { st.pressed_center = true; st.auto_mode = 0; }
+                    else if (dir * st.auto_mode < 0 && dir * clen > dir * cb.center && st.pressed_center) { st.pressed_center = false; }
+                }
+                if (cb.is_1press || cb.is_1press_center)
+                {
+                    bool key = (v > 0.5f);
+                    if (dir * st.auto_mode <= 0 && key) st.auto_mode = (int8_t)(dir * 1);
+                    else if (st.auto_mode == dir * 1 && !key) st.auto_mode = (int8_t)(dir * 2);
+                    else if (st.auto_mode == dir * 2 && key) st.auto_mode = (int8_t)(dir * 3);
+                    else if (st.auto_mode == dir * 3 && !key) st.auto_mode = 0;
+                }
+                if (dir * st.auto_mode > 0) v = 1.0f;
+                if (cb.needs_engine && has_eng_ && (!eng_.running() || !engReady)) continue;
+                float effCf = (cb.engine_coupling > 0.0f) ? cf : 1.0f;
+                b.L = std::fmax(0.05f, b.L + (float)dir * cb.speed * v * effCf * dt);
+                dl = std::fabs(dl - b.L);
+                if (v > 0.0f && cb.engine_coupling > 0.0f) work += std::fabs(b.stress) * dl * cb.engine_coupling;
+            }
+            else if ((cb.is_1press || cb.is_1press_center) && dir * st.auto_mode > 0) st.auto_mode = 0;
+        }
+
+        for (RotState& rs : rotators_)
+        {
+            const SimRotator& rd = rs.def;
+            if (rd.axis1 < 0 || rd.axis2 < 0) continue;
+            float v = 0.0f;
+            if (rd.left_key >= 1 && rd.left_key <= 96) v -= cmd_key_val_[rd.left_key];
+            if (rd.right_key >= 1 && rd.right_key <= 96) v += cmd_key_val_[rd.right_key];
+            if (v != 0.0f && (!rd.needs_engine || !has_eng_ || (eng_.running() && engReady)))
+            {
+                float effCf = (rd.engine_coupling > 0.0f) ? crankfactor : 1.0f;
+                rs.angle += rd.rate * v * effCf * dt;
+                if (rd.engine_coupling > 0.0f) work += std::fabs(v) * 0.5f;
+            }
+            V3 ax1 = nodes_[rd.axis1].pos, ax2 = nodes_[rd.axis2].pos;
+            V3 axis = norm(ax1 - ax2);
+            if (dot(axis, axis) < 0.5f) continue;
+            const float th = rs.angle + 1.5707963268f;
+            const float ct = std::cos(th), st2 = std::sin(th);
+            for (int k = 0; k < 2; k++)
+            {
+                int n1a = rd.nodes1[k], n2a = rd.nodes2[k], n1b = rd.nodes1[k + 2], n2b = rd.nodes2[k + 2];
+                if (n1a < 0 || n2a < 0 || n1b < 0 || n2b < 0) continue;
+                V3 r1 = ax1 - nodes_[n1a].pos; r1 -= axis * dot(axis, r1);
+                V3 r2 = ax2 - nodes_[n2a].pos; r2 -= axis * dot(axis, r2);
+                float r1l = std::sqrt(dot(r1, r1)), r2l = std::sqrt(dot(r2, r2));
+                V3 u1 = (r1l > 1e-6f) ? r1 * (1.0f / r1l) : V3{0, 0, 0};
+                V3 u2 = (r2l > 1e-6f) ? r2 * (1.0f / r2l) : V3{0, 0, 0};
+                V3 th1 = u1 * ct + cross(axis, u1) * st2 + axis * (dot(axis, u1) * (1.0f - ct));
+                float aerr = std::asin(std::fmax(-1.0f, std::fmin(1.0f, dot(th1, u2))));
+                V3 d1 = cross(u1, axis), d2 = cross(u2, axis);
+                if (r1l <= rd.tolerance) r1l = 0.0f;
+                if (r2l <= rd.tolerance) r2l = 0.0f;
+                V3 f1 = d1 * (aerr * r1l * rd.force), f2 = d2 * (aerr * r2l * rd.force);
+                nodes_[n1a].force += f1; nodes_[n2a].force -= f2;
+                nodes_[n1b].force -= f1; nodes_[n2b].force += f2;
+            }
+        }
+        cmd_pump_work_ = work;
+        if (has_eng_) eng_.setHydropumpWork(work);
+    }
 
     void driveInputs(float dt)
     {
@@ -1115,7 +1545,7 @@ private:
         ramp(acc_, controls.throttle, 4.0f, 8.0f);
         ramp(brake_in_, controls.brake, 6.0f, 10.0f);
         int mode = controls.neutral ? 0 : (controls.reverse ? -1 : 1);
-        if (mode != last_mode_)
+        if (eng_.gearboxMode() == DriveEngine::GB_AUTO && mode != last_mode_)
         {
             eng_.autoShiftSet(mode == 0 ? DriveEngine::NEUTRAL : (mode < 0 ? DriveEngine::REAR : DriveEngine::DRIVE));
             last_mode_ = mode;
@@ -1132,19 +1562,21 @@ private:
             if (has_axles_) torque *= 2.0f;
             for (int i : proped_) wheels_[i].torque += torque;
         }
-        for (DiffState& ad : adiffs_)
-        {
+        auto runAxleDiff = [&](DiffState& ad) {
             W *a1 = &wheels_[wdiffs_[ad.a].a], *a2 = &wheels_[wdiffs_[ad.a].b];
             W *b1 = &wheels_[wdiffs_[ad.b].a], *b2 = &wheels_[wdiffs_[ad.b].b];
             DiffData d;
             d.speed[0] = (a1->speed + a2->speed) * 0.5f; d.speed[1] = (b1->speed + b2->speed) * 0.5f;
             d.delta_rotation = ad.delta; d.out_torque[0] = d.out_torque[1] = 0.0f;
             d.in_torque = a1->torque + a2->torque + b1->torque + b2->torque; d.dt = dt;
-            CalcDiff(ad.kinds.empty() ? 'l' : ad.kinds[0], d);
+            char k = ad.kinds.empty() ? 'l' : ad.kinds[ad.kind_idx % (int)ad.kinds.size()];
+            CalcDiff(k, d);
             ad.delta = d.delta_rotation;
             a1->torque = a2->torque = d.out_torque[0] * 0.5f;
             b1->torque = b2->torque = d.out_torque[1] * 0.5f;
-        }
+        };
+        for (DiffState& ad : adiffs_) runAxleDiff(ad);
+        if (tcase_.present && tcase_4wd_ && tcase_.a2 >= 0 && tcase_.a2 < (int)wdiffs_.size()) runAxleDiff(tcase_diff_);
         for (DiffState& wd : wdiffs_)
         {
             W& w1 = wheels_[wd.a]; W& w2 = wheels_[wd.b];
@@ -1152,7 +1584,8 @@ private:
             d.speed[0] = w1.speed; d.speed[1] = w2.speed;
             d.delta_rotation = wd.delta; d.out_torque[0] = d.out_torque[1] = 0.0f;
             d.in_torque = w1.torque + w2.torque; d.dt = dt;
-            CalcDiff(wd.kinds.empty() ? 'o' : wd.kinds[0], d);
+            char k = wd.kinds.empty() ? 'o' : wd.kinds[wd.kind_idx % (int)wd.kinds.size()];
+            CalcDiff(k, d);
             wd.delta = d.delta_rotation;
             w1.torque = d.out_torque[0]; w2.torque = d.out_torque[1];
         }
@@ -1263,12 +1696,24 @@ private:
         (void)wheel_speed_acc;
     }
 
-    bool has_eng_ = false, has_axles_ = false;
-    int last_mode_ = 1;
+    bool has_eng_ = false, has_axles_ = false, tcase_4wd_ = true;
+    int last_mode_ = 1, tcase_gear_idx_ = 0;
     DriveEngine eng_;
+    SimTransferCase tcase_;
+    DiffState tcase_diff_;
     std::vector<int> proped_;
     std::vector<DiffState> wdiffs_, adiffs_;
-    float brake_force_ = 30000.0f, handbrake_force_ = 60000.0f, acc_ = 0.0f, brake_in_ = 0.0f;
+    std::vector<SimCommandBeam> cmd_beams_;
+    std::vector<CmdState> cmd_states_;
+    std::vector<RotState> rotators_;
+    std::vector<SimCommandKeyPair> cmd_pairs_;
+    float cmd_key_input_[97] = {0}, cmd_key_val_[97] = {0};
+    float cmd_pump_work_ = 0.0f;
+    std::vector<HookState> hooks_;
+    std::vector<SimRopable> ropables_;
+    std::vector<TieState> ties_;
+    std::vector<RopeState> ropes_;
+    float brake_force_ = 30000.0f, handbrake_force_ = 60000.0f, acc_ = 0.0f, brake_in_ = 0.0f, clutch_in_ = 0.0f;
     float drag_k_ = DEFAULT_DRAG, obst_max_h_ = 0.0f;
     float total_mass_ = 1000.0f, last_grab_force_ = 0.0f;
     int broken_ = 0;
@@ -1287,6 +1732,9 @@ private:
     float left_sign_ = 1.0f;
     bool has_cinecam_ = false;
     float cine_lf_ = 0, cine_lu_ = 0, cine_lr_ = 0;
+    std::vector<SimFlare> flares_;
+    int headlights_ = 0, blink_ = 0;
+    bool foglights_ = false, beacons_ = false, blink_autoreset_ = false;
 };
 
 struct ActorPairCache
@@ -1358,6 +1806,203 @@ inline void CollideVehicles(RigSim& A, RigSim& B, ActorPairCache& cache, bool re
         }
         a.force += f;
         b.force -= f;
+    }
+}
+
+inline void ClearLinksToActor(std::vector<RigSim*>& sims, int removedIdx)
+{
+    for (int i = 0; i < (int)sims.size(); i++)
+    {
+        for (auto& h : sims[i]->hooksMut())
+            if (h.target_actor == removedIdx || i == removedIdx) { h.state = 0; h.target_actor = -1; h.target_node = -1; }
+        for (auto& t : sims[i]->tiesMut())
+            if (t.target_actor == removedIdx || i == removedIdx) { t.tied = t.tying = false; t.target_actor = -1; t.target_ropable = -1; }
+        for (auto& r : sims[i]->ropesMut())
+            if (r.target_actor == removedIdx || i == removedIdx) { r.state = 0; r.target_actor = -1; r.target_ropable = -1; }
+    }
+}
+
+inline bool ToggleHooks(std::vector<RigSim*>& sims, int actorIdx)
+{
+    if (actorIdx < 0 || actorIdx >= (int)sims.size()) return false;
+    RigSim& A = *sims[actorIdx];
+    const auto& nA = A.nodes();
+    bool any = false;
+    for (auto& h : A.hooksMut())
+    {
+        if (h.state != 0)
+        { h.state = 0; h.target_actor = -1; h.target_node = -1; h.timer = h.def.timer_preset; any = true; }
+        else if (h.timer <= 0.0f && h.def.node >= 0 && h.def.node < (int)nA.size())
+        {
+            V3 hp = nA[h.def.node].pos;
+            float bestD2 = h.def.lockrange * h.def.lockrange;
+            int bestAct = -1, bestNode = -1;
+            for (int j = 0; j < (int)sims.size(); j++)
+            {
+                if (j == actorIdx && !h.def.selflock) continue;
+                const auto& nB = sims[j]->nodes();
+                for (int ni = 0; ni < (int)nB.size(); ni++)
+                {
+                    if ((j == actorIdx && ni == h.def.node) || nB[ni].lockgroup == 9999) continue;
+                    if (h.def.lockgroup >= 0 && nB[ni].lockgroup != h.def.lockgroup) continue;
+                    float d2 = dot(nB[ni].pos - hp, nB[ni].pos - hp);
+                    if (d2 < bestD2) { bestD2 = d2; bestAct = j; bestNode = ni; }
+                }
+            }
+            if (bestAct >= 0) { h.state = 1; h.target_actor = bestAct; h.target_node = bestNode; h.L = std::sqrt(bestD2); any = true; }
+        }
+    }
+    return any;
+}
+
+inline bool ToggleTies(std::vector<RigSim*>& sims, int actorIdx)
+{
+    if (actorIdx < 0 || actorIdx >= (int)sims.size()) return false;
+    RigSim& A = *sims[actorIdx];
+    const auto& nA = A.nodes();
+    bool any = false;
+    for (auto& t : A.tiesMut())
+    {
+        if (t.tied || t.tying) { t.tied = t.tying = false; t.target_actor = -1; t.target_ropable = -1; any = true; }
+        else if (t.def.root_node >= 0 && t.def.root_node < (int)nA.size())
+        {
+            V3 rp = nA[t.def.root_node].pos;
+            float bestD2 = t.def.max_reach * t.def.max_reach;
+            int bestAct = -1, bestRop = -1;
+            for (int j = 0; j < (int)sims.size(); j++)
+            {
+                if (j == actorIdx && t.def.no_self_lock) continue;
+                const auto& rps = sims[j]->ropables(); const auto& nB = sims[j]->nodes();
+                for (int ri = 0; ri < (int)rps.size(); ri++)
+                {
+                    if (t.def.group >= 0 && rps[ri].group != t.def.group) continue;
+                    int ni = rps[ri].node;
+                    if (ni < 0 || ni >= (int)nB.size()) continue;
+                    float d2 = dot(nB[ni].pos - rp, nB[ni].pos - rp);
+                    if (d2 < bestD2) { bestD2 = d2; bestAct = j; bestRop = ri; }
+                }
+            }
+            if (bestAct >= 0) { t.tied = t.tying = true; t.target_actor = bestAct; t.target_ropable = bestRop; t.L = std::sqrt(bestD2); any = true; }
+        }
+    }
+    return any;
+}
+
+inline bool ToggleRopes(std::vector<RigSim*>& sims, int actorIdx)
+{
+    if (actorIdx < 0 || actorIdx >= (int)sims.size()) return false;
+    RigSim& A = *sims[actorIdx];
+    const auto& nA = A.nodes();
+    bool any = false;
+    for (auto& r : A.ropesMut())
+    {
+        if (r.state != 0) { r.state = 0; r.target_actor = -1; r.target_ropable = -1; any = true; }
+        else if (r.def.end_node >= 0 && r.def.end_node < (int)nA.size())
+        {
+            V3 ep = nA[r.def.end_node].pos;
+            float bestD2 = 1.6f * 1.6f;
+            int bestAct = -1, bestRop = -1;
+            for (int j = 0; j < (int)sims.size(); j++)
+            {
+                if (j == actorIdx) continue;
+                const auto& rps = sims[j]->ropables(); const auto& nB = sims[j]->nodes();
+                for (int ri = 0; ri < (int)rps.size(); ri++)
+                {
+                    int ni = rps[ri].node;
+                    if (ni < 0 || ni >= (int)nB.size()) continue;
+                    float d2 = dot(nB[ni].pos - ep, nB[ni].pos - ep);
+                    if (d2 < bestD2) { bestD2 = d2; bestAct = j; bestRop = ri; }
+                }
+            }
+            if (bestAct >= 0) { r.state = 2; r.target_actor = bestAct; r.target_ropable = bestRop; any = true; }
+        }
+    }
+    return any;
+}
+
+inline void StepActorLinks(std::vector<RigSim*>& sims, float dt)
+{
+    for (int i = 0; i < (int)sims.size(); i++)
+    {
+        RigSim& A = *sims[i];
+        auto& nA = A.nodesMut();
+        const auto& bA = A.beams();
+
+        for (auto& h : A.hooksMut())
+        {
+            h.timer = std::fmax(0.0f, h.timer - dt);
+            if (h.state == 0) continue;
+            if (h.target_actor < 0 || h.target_actor >= (int)sims.size() || h.def.node < 0 || h.def.node >= (int)nA.size()) { h.state = 0; continue; }
+            auto& nB = sims[h.target_actor]->nodesMut();
+            if (h.target_node < 0 || h.target_node >= (int)nB.size()) { h.state = 0; continue; }
+            V3 dis = nA[h.def.node].pos - nB[h.target_node].pos;
+            float d2 = dot(dis, dis);
+            float k = (h.def.beam_idx >= 0 && h.def.beam_idx < (int)bA.size()) ? bA[h.def.beam_idx].k : 9000000.0f;
+            float damp = (h.def.beam_idx >= 0 && h.def.beam_idx < (int)bA.size()) ? bA[h.def.beam_idx].d : 1200.0f;
+            float slen = 0.0f;
+            if (d2 > 1e-10f)
+            {
+                float dist = std::sqrt(d2), diff = dist - h.L;
+                float v = dot(nA[h.def.node].vel - nB[h.target_node].vel, dis) / dist;
+                slen = (diff >= 0.0f) ? (-k * diff - damp * v) : (-damp * 0.1f * v);
+                V3 f = dis * (slen / dist);
+                nA[h.def.node].force += f; nB[h.target_node].force -= f;
+            }
+            if (h.state == 1)
+            {
+                if (h.L < h.def.min_length) h.state = 2;
+                else if (h.L > h.def.lockspeed && std::fabs(slen) < h.def.maxforce) h.L -= h.def.lockspeed;
+                else if (std::fabs(slen) < h.def.maxforce) { h.L = 0.001f; h.state = 2; }
+                else if (h.def.nodisable) h.state = 2;
+                else { h.state = 0; h.target_actor = -1; h.target_node = -1; h.timer = h.def.timer_preset; }
+            }
+        }
+
+        for (auto& t : A.tiesMut())
+        {
+            if (!t.tied) continue;
+            if (t.target_actor < 0 || t.target_actor >= (int)sims.size() || t.def.root_node < 0 || t.def.root_node >= (int)nA.size()) { t.tied = t.tying = false; continue; }
+            const auto& rps = sims[t.target_actor]->ropables();
+            if (t.target_ropable < 0 || t.target_ropable >= (int)rps.size()) { t.tied = t.tying = false; continue; }
+            int targetNode = rps[t.target_ropable].node;
+            auto& nB = sims[t.target_actor]->nodesMut();
+            if (targetNode < 0 || targetNode >= (int)nB.size()) { t.tied = t.tying = false; continue; }
+            V3 dis = nA[t.def.root_node].pos - nB[targetNode].pos;
+            float d2 = dot(dis, dis);
+            float k = (t.def.beam_idx >= 0 && t.def.beam_idx < (int)bA.size()) ? bA[t.def.beam_idx].k : 9000000.0f;
+            float damp = (t.def.beam_idx >= 0 && t.def.beam_idx < (int)bA.size()) ? bA[t.def.beam_idx].d : 12000.0f;
+            float slen = 0.0f;
+            if (d2 > 1e-10f)
+            {
+                float dist = std::sqrt(d2), diff = dist - t.L;
+                float v = dot(nA[t.def.root_node].vel - nB[targetNode].vel, dis) / dist;
+                slen = (diff >= 0.0f) ? (-k * diff - damp * v) : (-damp * 0.1f * v);
+                V3 f = dis * (slen / dist);
+                nA[t.def.root_node].force += f; nB[targetNode].force -= f;
+            }
+            if (t.tying)
+            {
+                float clen = t.L / std::fmax(0.01f, t.def.max_reach);
+                if (clen > t.def.min_length && t.L > 0.05f) t.L = std::fmax(0.05f, t.L - t.def.contract_speed * dt);
+                else t.tying = false;
+                if (std::fabs(slen) > t.def.max_stress) t.tying = false;
+            }
+        }
+
+        for (auto& r : A.ropesMut())
+        {
+            if (r.state != 2) continue;
+            if (r.target_actor < 0 || r.target_actor >= (int)sims.size() || r.def.end_node < 0 || r.def.end_node >= (int)nA.size()) { r.state = 0; continue; }
+            const auto& rps = sims[r.target_actor]->ropables();
+            if (r.target_ropable < 0 || r.target_ropable >= (int)rps.size()) { r.state = 0; continue; }
+            int targetNode = rps[r.target_ropable].node;
+            auto& nB = sims[r.target_actor]->nodesMut();
+            if (targetNode < 0 || targetNode >= (int)nB.size()) { r.state = 0; continue; }
+            nA[r.def.end_node].pos = nB[targetNode].pos;
+            nA[r.def.end_node].vel = nB[targetNode].vel;
+            nB[targetNode].force += nA[r.def.end_node].force;
+            nA[r.def.end_node].force = V3{0, 0, 0};
+        }
     }
 }
 

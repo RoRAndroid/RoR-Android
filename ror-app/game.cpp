@@ -14,21 +14,40 @@
 
 namespace {
 
+const float kIdentMat4[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+
 const char* kVS3D =
-    "attribute vec3 aPos; attribute vec3 aCol; uniform mat4 uMVP; varying vec3 vCol;\n"
-    "void main(){ gl_Position = uMVP * vec4(aPos,1.0); vCol = aCol; }\n";
+    "attribute vec3 aPos; attribute vec3 aCol; uniform mat4 uMVP; varying vec3 vCol; varying vec3 vWorldPos;\n"
+    "void main(){ vWorldPos = aPos; gl_Position = uMVP * vec4(aPos,1.0); vCol = aCol; }\n";
 const char* kFS3D =
-    "precision mediump float; varying vec3 vCol;\n"
-    "void main(){ gl_FragColor = vec4(vCol,1.0); }\n";
+    "precision mediump float; uniform float uAmbient;\n"
+    "uniform vec3 uHeadPos; uniform vec3 uHeadDir; uniform float uHeadRange; uniform float uHeadPow;\n"
+    "varying vec3 vCol; varying vec3 vWorldPos;\n"
+    "void main(){\n"
+    "  vec3 lit = vec3(uAmbient);\n"
+    "  if (uHeadPow > 0.01) {\n"
+    "    vec3 toF = vWorldPos - uHeadPos; float dist = length(toF);\n"
+    "    if (dist > 0.1 && dist < uHeadRange) {\n"
+    "      float spot = dot(toF / dist, uHeadDir);\n"
+    "      float cone = clamp((spot - 0.78) / 0.18, 0.0, 1.0);\n"
+    "      float att = 1.0 - dist / uHeadRange;\n"
+    "      lit += vec3(1.0, 0.96, 0.85) * (uHeadPow * cone * att * att);\n"
+    "    }\n"
+    "  }\n"
+    "  gl_FragColor = vec4(vCol * min(lit, vec3(1.5)), 1.0);\n"
+    "}\n";
 
 const char* kVSTex =
     "attribute vec3 aPos; attribute vec3 aNorm; attribute vec2 aUV;\n"
-    "uniform mat4 uMVP; varying vec2 vUV; varying float vShade;\n"
+    "uniform mat4 uMVP; uniform mat4 uModel;\n"
+    "varying vec2 vUV; varying float vShade; varying vec3 vWorldPos;\n"
     "void main(){\n"
+    "  vWorldPos = (uModel * vec4(aPos, 1.0)).xyz;\n"
     "  gl_Position = uMVP * vec4(aPos, 1.0);\n"
     "  vUV = aUV;\n"
-    "  float nl = length(aNorm);\n"
-    "  vec3 n = (nl > 1e-4) ? (aNorm / nl) : vec3(0.0, 1.0, 0.0);\n"
+    "  vec3 wn = (uModel * vec4(aNorm, 0.0)).xyz;\n"
+    "  float nl = length(wn);\n"
+    "  vec3 n = (nl > 1e-4) ? (wn / nl) : vec3(0.0, 1.0, 0.0);\n"
     "  float d = dot(n, vec3(0.42, 0.84, 0.34));\n"
     "  vShade = 0.45 + 0.55 * (0.65 * max(d, 0.0) + 0.35 * abs(d));\n"
     "}\n";
@@ -36,12 +55,25 @@ const char* kVSTex =
 const char* kFSTex =
     "precision mediump float;\n"
     "uniform sampler2D uTex; uniform vec4 uColor; uniform float uAlphaTest;\n"
-    "varying vec2 vUV; varying float vShade;\n"
+    "uniform float uAmbient; uniform float uEmissive;\n"
+    "uniform vec3 uHeadPos; uniform vec3 uHeadDir; uniform float uHeadRange; uniform float uHeadPow;\n"
+    "varying vec2 vUV; varying float vShade; varying vec3 vWorldPos;\n"
     "void main(){\n"
     "  vec4 t = texture2D(uTex, vUV);\n"
+    "  if (uEmissive > 0.5) { gl_FragColor = vec4(t.rgb * uColor.rgb, t.a * uColor.a); return; }\n"
     "  if (uAlphaTest > 0.5 && t.a < 0.35) discard;\n"
     "  float a = (uColor.a < 0.99) ? (t.a * uColor.a) : 1.0;\n"
-    "  gl_FragColor = vec4(t.rgb * uColor.rgb * vShade, a);\n"
+    "  vec3 lit = vec3(uAmbient * vShade);\n"
+    "  if (uHeadPow > 0.01) {\n"
+    "    vec3 toF = vWorldPos - uHeadPos; float dist = length(toF);\n"
+    "    if (dist > 0.1 && dist < uHeadRange) {\n"
+    "      float spot = dot(toF / dist, uHeadDir);\n"
+    "      float cone = clamp((spot - 0.78) / 0.18, 0.0, 1.0);\n"
+    "      float att = 1.0 - dist / uHeadRange;\n"
+    "      lit += vec3(1.0, 0.96, 0.85) * (uHeadPow * cone * att * att);\n"
+    "    }\n"
+    "  }\n"
+    "  gl_FragColor = vec4(t.rgb * uColor.rgb * min(lit, vec3(1.6)), a);\n"
     "}\n";
 
 const char* kVSUI =
@@ -144,6 +176,48 @@ float wrapPi(float a)
     return a - 3.14159265f;
 }
 
+std::string SanitizeAscii(const std::string& s)
+{
+    std::string out;
+    out.reserve(s.size());
+    for (unsigned char c : s)
+    {
+        if (c == '\n' || c == '\t' || (c >= 32 && c <= 126)) out.push_back((char)c);
+        else if (c >= 192) out.push_back('?');
+    }
+    return out;
+}
+
+const char* KeyActionName(int a)
+{
+    static const char* kNames[Game::KA_COUNT] = {
+        "Gas / Throttle", "Brake / Reverse", "Steer Left", "Steer Right",
+        "Handbrake (Hold)", "Park Brake Toggle", "Horn / Siren", "Starter (Hold)",
+        "Ignition On/Off", "Gearbox Mode", "Shift Up / +", "Shift Down / -", "Clutch (Hold)",
+        "Headlights", "Blink Left", "Blink Right", "Hazard Lights", "Beacons",
+        "Diff Lock", "Transfer Case", "Hook/Tie Lock", "Switch Camera",
+        "Next Vehicle", "Wireframe", "Reset Vehicle", "Node Grabber"
+    };
+    return (a >= 0 && a < Game::KA_COUNT) ? kNames[a] : "?";
+}
+
+std::string KeyCodeName(int kc)
+{
+    if (kc >= 29 && kc <= 54) return std::string(1, (char)('A' + (kc - 29)));
+    if (kc >= 7 && kc <= 16) return std::string(1, (char)('0' + (kc - 7)));
+    if (kc >= 131 && kc <= 142) return "F" + std::to_string(kc - 130);
+    switch (kc)
+    {
+    case 19: return "UP"; case 20: return "DOWN"; case 21: return "LEFT"; case 22: return "RIGHT";
+    case 55: return ","; case 56: return "."; case 59: return "LSHIFT"; case 60: return "RSHIFT";
+    case 61: return "TAB"; case 62: return "SPACE"; case 66: return "ENTER"; case 67: return "DEL";
+    case 69: return "-"; case 70: return "="; case 71: return "["; case 72: return "]";
+    case 73: return "\\"; case 74: return ";"; case 75: return "'"; case 76: return "/";
+    case 113: return "LCTRL"; case 114: return "RCTRL";
+    default: return "KEY#" + std::to_string(kc);
+    }
+}
+
 void uploadStaticMeshGPU(const std::vector<ogremesh::MeshVert>& lv, const std::vector<uint16_t>& idx,
                          unsigned& outVbo, unsigned& outIbo, int& outIdxCount)
 {
@@ -230,10 +304,18 @@ void Game::loadSettings()
             else if (k == "fov1st") cfg_.fov1stDeg = std::min(95.0f, std::max(35.0f, (float)std::atof(v.c_str())));
             else if (k == "fov3rd") cfg_.fov3rdDeg = std::min(85.0f, std::max(40.0f, (float)std::atof(v.c_str())));
             else if (k == "fpsLimit") { int lim = std::atoi(v.c_str()); cfg_.fpsLimit = (lim <= 0) ? 0 : std::min(240, std::max(15, lim)); }
+            else if (k == "timeOfDay") cfg_.timeOfDay = std::min(2, std::max(0, std::atoi(v.c_str())));
             else if (k == "course") cfg_.enableCourse = (std::atoi(v.c_str()) != 0);
             else if (k == "rorDrag") cfg_.rorDrag = (std::atoi(v.c_str()) != 0);
             else if (k == "vividTheme") cfg_.vividTheme = (std::atoi(v.c_str()) != 0);
             else if (k == "enableSound") cfg_.enableSound = (std::atoi(v.c_str()) != 0);
+            else if (k == "spawnEngineOn") cfg_.spawnEngineOn = (std::atoi(v.c_str()) != 0);
+            else if (k == "enableKeyboard") cfg_.enableKeyboard = (std::atoi(v.c_str()) != 0);
+            else if (k.rfind("bind_", 0) == 0)
+            {
+                int idx = std::atoi(k.c_str() + 5), kc = std::atoi(v.c_str());
+                if (idx >= 0 && idx < KA_COUNT && kc > 0 && kc < 256) cfg_.keyBinds[idx] = kc;
+            }
         }
         return;
     }
@@ -250,10 +332,14 @@ void Game::saveSettings() const
           << "fov1st=" << cfg_.fov1stDeg << "\n"
           << "fov3rd=" << cfg_.fov3rdDeg << "\n"
           << "fpsLimit=" << cfg_.fpsLimit << "\n"
+          << "timeOfDay=" << cfg_.timeOfDay << "\n"
           << "course=" << (cfg_.enableCourse ? 1 : 0) << "\n"
           << "rorDrag=" << (cfg_.rorDrag ? 1 : 0) << "\n"
           << "vividTheme=" << (cfg_.vividTheme ? 1 : 0) << "\n"
-          << "enableSound=" << (cfg_.enableSound ? 1 : 0) << "\n";
+          << "enableSound=" << (cfg_.enableSound ? 1 : 0) << "\n"
+          << "spawnEngineOn=" << (cfg_.spawnEngineOn ? 1 : 0) << "\n"
+          << "enableKeyboard=" << (cfg_.enableKeyboard ? 1 : 0) << "\n";
+        for (int i = 0; i < KA_COUNT; i++) f << "bind_" << i << "=" << cfg_.keyBinds[i] << "\n";
         if (f.good()) return;
     }
 }
@@ -267,21 +353,33 @@ void Game::gfxInit()
     progTex_ = linkProgram(kVSTex, kFSTex, gfxError_);
     if (!prog3d_ || !progUI_ || !progTex_) { gfxReady_ = false; PlatformLog(gfxError_.c_str()); return; }
 
-    loc3Pos_ = glGetAttribLocation(prog3d_, "aPos");
-    loc3Col_ = glGetAttribLocation(prog3d_, "aCol");
-    loc3Mvp_ = glGetUniformLocation(prog3d_, "uMVP");
+    loc3Pos_       = glGetAttribLocation(prog3d_, "aPos");
+    loc3Col_       = glGetAttribLocation(prog3d_, "aCol");
+    loc3Mvp_       = glGetUniformLocation(prog3d_, "uMVP");
+    loc3Amb_       = glGetUniformLocation(prog3d_, "uAmbient");
+    loc3HeadPos_   = glGetUniformLocation(prog3d_, "uHeadPos");
+    loc3HeadDir_   = glGetUniformLocation(prog3d_, "uHeadDir");
+    loc3HeadRange_ = glGetUniformLocation(prog3d_, "uHeadRange");
+    loc3HeadPow_   = glGetUniformLocation(prog3d_, "uHeadPow");
 
     locUIPos_ = glGetAttribLocation(progUI_, "aPos");
     locUICol_ = glGetAttribLocation(progUI_, "aCol");
     locUIScr_ = glGetUniformLocation(progUI_, "uScr");
 
-    locTexPos_   = glGetAttribLocation(progTex_, "aPos");
-    locTexNorm_  = glGetAttribLocation(progTex_, "aNorm");
-    locTexUV_    = glGetAttribLocation(progTex_, "aUV");
-    locTexMvp_   = glGetUniformLocation(progTex_, "uMVP");
-    locTexSamp_  = glGetUniformLocation(progTex_, "uTex");
-    locTexCol_   = glGetUniformLocation(progTex_, "uColor");
-    locTexAlpha_ = glGetUniformLocation(progTex_, "uAlphaTest");
+    locTexPos_       = glGetAttribLocation(progTex_, "aPos");
+    locTexNorm_      = glGetAttribLocation(progTex_, "aNorm");
+    locTexUV_        = glGetAttribLocation(progTex_, "aUV");
+    locTexMvp_       = glGetUniformLocation(progTex_, "uMVP");
+    locTexModel_     = glGetUniformLocation(progTex_, "uModel");
+    locTexSamp_      = glGetUniformLocation(progTex_, "uTex");
+    locTexCol_       = glGetUniformLocation(progTex_, "uColor");
+    locTexAlpha_     = glGetUniformLocation(progTex_, "uAlphaTest");
+    locTexAmb_       = glGetUniformLocation(progTex_, "uAmbient");
+    locTexEmissive_  = glGetUniformLocation(progTex_, "uEmissive");
+    locTexHeadPos_   = glGetUniformLocation(progTex_, "uHeadPos");
+    locTexHeadDir_   = glGetUniformLocation(progTex_, "uHeadDir");
+    locTexHeadRange_ = glGetUniformLocation(progTex_, "uHeadRange");
+    locTexHeadPow_   = glGetUniformLocation(progTex_, "uHeadPow");
 
     std::vector<uint8_t> white = {255, 255, 255, 255};
     whiteTex_ = tex::UploadTextureGL(1, 1, white);
@@ -296,6 +394,17 @@ void Game::gfxInit()
         dash[i]=r; dash[i+1]=g; dash[i+2]=b; dash[i+3]=255;
     }
     renderdashTex_ = tex::UploadTextureGL(128, 128, dash);
+    {
+        const int GS = 64; std::vector<uint8_t> glow(GS * GS * 4);
+        for (int y = 0; y < GS; y++) for (int x = 0; x < GS; x++) {
+            float r = std::hypot(((float)x + 0.5f) / GS * 2.0f - 1.0f, ((float)y + 0.5f) / GS * 2.0f - 1.0f);
+            float core = std::max(0.0f, 1.0f - r * 2.2f), halo = std::max(0.0f, 1.0f - r);
+            float a = std::min(1.0f, core * core * 0.9f + halo * halo * halo * 0.65f);
+            size_t i = (size_t)(y * GS + x) * 4;
+            glow[i+0] = glow[i+1] = glow[i+2] = 255; glow[i+3] = (uint8_t)(a * 255.0f);
+        }
+        glowTex_ = tex::UploadTextureGL(GS, GS, glow);
+    }
     glGenBuffers(1, &dynVbo_);
     glGenBuffers(1, &dynIbo_);
     dynVboCap_ = dynIboCap_ = 0;
@@ -312,7 +421,7 @@ Game::~Game()
 void Game::gfxLost()
 {
     gfxReady_ = false;
-    whiteTex_ = 0; renderdashTex_ = 0; dynVbo_ = 0; dynIbo_ = 0; dynVboCap_ = 0; dynIboCap_ = 0;
+    whiteTex_ = 0; renderdashTex_ = 0; glowTex_ = 0; dynVbo_ = 0; dynIbo_ = 0; dynVboCap_ = 0; dynIboCap_ = 0;
     for (Actor& a : actors_)
     {
         a.submeshTex = 0; a.submeshVbo = 0; a.submeshIbo = 0; a.submeshGpuInited = false;
@@ -632,11 +741,12 @@ void Game::uploadDynIBO(const void* data, size_t bytes)
 }
 
 void Game::drawStaticSub(unsigned vbo, unsigned ibo, int idxCount, unsigned texId, const float* matMvp,
-                         float r, float g, float b, float a, bool alphaTest)
+                         float r, float g, float b, float a, bool alphaTest, const float* modelMat)
 {
     if (!vbo || !ibo || idxCount <= 0) return;
     glUseProgram(progTex_);
     glUniformMatrix4fv(locTexMvp_, 1, GL_FALSE, matMvp);
+    glUniformMatrix4fv(locTexModel_, 1, GL_FALSE, modelMat ? modelMat : kIdentMat4);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, texId ? texId : whiteTex_);
     glUniform1i(locTexSamp_, 0);
@@ -661,20 +771,15 @@ void Game::drawStaticSub(unsigned vbo, unsigned ibo, int idxCount, unsigned texI
 }
 
 void Game::drawTexturedBatch(const float* verts, const uint16_t* idx, int idxCount, unsigned texId,
-                             float r, float g, float b, float a, bool alphaTest, int vertCount)
+                             float r, float g, float b, float a, bool alphaTest, int vertCount, const float* modelMat)
 {
     if (!verts || !idx || idxCount <= 0 || !dynVbo_ || !dynIbo_) return;
     int vCount = vertCount;
-    if (vCount <= 0)
-    {
-        uint16_t mx = 0;
-        for (int i = 0; i < idxCount; i++) if (idx[i] > mx) mx = idx[i];
-        vCount = (int)mx + 1;
-    }
+    if (vCount <= 0) { uint16_t mx = 0; for (int i = 0; i < idxCount; i++) if (idx[i] > mx) mx = idx[i]; vCount = (int)mx + 1; }
     if (vCount <= 0) return;
-
     glUseProgram(progTex_);
     glUniformMatrix4fv(locTexMvp_, 1, GL_FALSE, mvp_);
+    glUniformMatrix4fv(locTexModel_, 1, GL_FALSE, modelMat ? modelMat : kIdentMat4);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, texId ? texId : whiteTex_);
     glUniform1i(locTexSamp_, 0);
@@ -704,6 +809,7 @@ void Game::drawTerrain()
     if (!terrain_.loaded || !terrain_.vbo || !terrain_.ibo || terrain_.idxCount <= 0) return;
     glUseProgram(progTex_);
     glUniformMatrix4fv(locTexMvp_, 1, GL_FALSE, mvp_);
+    glUniformMatrix4fv(locTexModel_, 1, GL_FALSE, kIdentMat4);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, terrain_.groundTex ? terrain_.groundTex : whiteTex_);
     glUniform1i(locTexSamp_, 0);
@@ -763,9 +869,9 @@ void Game::drawTerrain()
             float dotU = dx * camUp_[0] + dy * camUp_[1] + dz * camUp_[2];
             if (std::fabs(dotU) > std::max(0.0f, dotF) * tanV + inst.boundR * secV + 10.0f) continue;
 
-            float objMvp[16];
-            mul4(mvp_, inst.modelMat, objMvp);
+            float objMvp[16]; mul4(mvp_, inst.modelMat, objMvp);
             glUniformMatrix4fv(locTexMvp_, 1, GL_FALSE, objMvp);
+            glUniformMatrix4fv(locTexModel_, 1, GL_FALSE, inst.modelMat);
             bool hasTransp = false;
             for (const auto& sub : terrain_.protos[inst.protoIdx].subs)
             {
@@ -793,9 +899,9 @@ void Game::drawTerrain()
             for (int oi : transpIdx_)
             {
                 const auto& inst = terrain_.objects[oi];
-                float objMvp[16];
-                mul4(mvp_, inst.modelMat, objMvp);
+                float objMvp[16]; mul4(mvp_, inst.modelMat, objMvp);
                 glUniformMatrix4fv(locTexMvp_, 1, GL_FALSE, objMvp);
+                glUniformMatrix4fv(locTexModel_, 1, GL_FALSE, inst.modelMat);
                 for (const auto& sub : terrain_.protos[inst.protoIdx].subs)
                 {
                     if (!sub.vbo || !sub.ibo || sub.idxCount <= 0 || !sub.transparent) continue;
@@ -857,13 +963,15 @@ void Game::drawOutlineRect(float x, float y, float w, float h, float th, float r
     rect(x + w - th, y + th, th, std::max(0.0f, h - 2 * th), r, g, b, a);
 }
 
-float Game::textWidth(const std::string& s, float scale)
+float Game::textWidth(const std::string& raw, float scale)
 {
+    std::string s = SanitizeAscii(raw);
     return (float)stb_easy_font_width(const_cast<char*>(s.c_str())) * scale;
 }
 
-void Game::text(float x, float y, const std::string& s, float scale, float r, float g, float b, float a)
+void Game::text(float x, float y, const std::string& raw, float scale, float r, float g, float b, float a)
 {
+    std::string s = SanitizeAscii(raw);
     static char buf[200000];
     unsigned char col[4] = {255, 255, 255, 255};
     size_t start = 0; float yy = y;
@@ -1386,9 +1494,10 @@ void Game::pollMapLoad()
     {
         actors_[i].sim.course = cfg_.enableCourse;
         actors_[i].sim.drag_mode = cfg_.rorDrag ? mini::RigSim::DRAG_ROR : mini::RigSim::DRAG_AREA;
-        actors_[i].sim.init(actors_[i].model, tf, baseX + (float)i * 3.8f, baseZ);
+        actors_[i].sim.init(actors_[i].model, tf, baseX + (float)i * 3.8f, baseZ, cfg_.spawnEngineOn);
         actors_[i].unstable = false;
     }
+    loadMapWaypoints();
 }
 
 bool Game::selectMap(int mapIdx)
@@ -1414,13 +1523,37 @@ bool Game::selectMap(int mapIdx)
     {
         actors_[i].sim.course = cfg_.enableCourse;
         actors_[i].sim.drag_mode = cfg_.rorDrag ? mini::RigSim::DRAG_ROR : mini::RigSim::DRAG_AREA;
-        actors_[i].sim.init(actors_[i].model, tf, (float)i * 3.8f, 0.0f);
+        actors_[i].sim.init(actors_[i].model, tf, (float)i * 3.8f, 0.0f, cfg_.spawnEngineOn);
         actors_[i].unstable = false;
     }
+    loadMapWaypoints();
     return true;
 }
 
-bool Game::spawnVehicle(size_t index, bool addToScene)
+std::string Game::wpFilePath() const
+{
+    std::string dir = (storageOk || dirs_.size() < 3) ? (dirs_.empty() ? "." : dirs_[0]) : dirs_[2];
+    std::string mname = terrain_.loaded ? terrain_.name : "flat_arena";
+    std::string safe;
+    for (char c : mname)
+        safe.push_back((std::isalnum((unsigned char)c) || c == '_' || c == '-') ? c : '_');
+    return dir + "/waypoints_" + safe + ".txt";
+}
+
+void Game::loadMapWaypoints()
+{
+    waypoints_.clear();
+    hasLastWp_ = false;
+    recWaypoints_ = false;
+    rorai::LoadWaypoints(wpFilePath(), waypoints_);
+}
+
+void Game::saveMapWaypoints() const
+{
+    if (!waypoints_.empty()) rorai::SaveWaypoints(wpFilePath(), waypoints_);
+}
+
+bool Game::spawnVehicle(size_t index, bool addToScene, rorai::AIMode aiMode)
 {
     if (index >= scan_.entries.size()) return false;
     const ModEntry& e = scan_.entries[index];
@@ -1454,14 +1587,30 @@ bool Game::spawnVehicle(size_t index, bool addToScene)
     a.name = a.model.name.empty() ? e.label : a.model.name;
     a.sim.course = cfg_.enableCourse;
     a.sim.drag_mode = cfg_.rorDrag ? mini::RigSim::DRAG_ROR : mini::RigSim::DRAG_AREA;
-    a.sim.init(a.model, terrain_.loaded ? &terrain_.field : nullptr, spawnX, spawnZ);
+    a.sim.init(a.model, terrain_.loaded ? &terrain_.field : nullptr, spawnX, spawnZ, cfg_.spawnEngineOn);
     loadActorAssets(a);
     a.audioId = sound_.registerActor(a.entry, a.model);
     a.prevGear = a.sim.gear();
-    a.starterTimer = 0.55f;
+    a.starterTimer = cfg_.spawnEngineOn ? 0.55f : 0.0f;
+    if (aiMode != rorai::AI_OFF)
+    {
+        if (aiMode == rorai::AI_LOOP && waypoints_.empty())
+        {
+            float fx = -1, fz = 0; a.sim.forward(fx, fz);
+            waypoints_ = rorai::MakeDefaultLoop(spawnX, spawnZ, fx, fz);
+        }
+        a.ai.reset(aiMode, 45.0f);
+        if (!a.sim.engineRunning()) a.sim.quickStartEngine();
+    }
+    showCtrlPanel_ = false; showCmdPanel_ = false; cmdPage_ = 0;
+    std::memset(keys_, 0, sizeof(keys_)); handbrakeToggle_ = false;
 
+    int prevActive = activeActor_;
     actors_.push_back(std::move(a));
-    activeActor_ = (int)actors_.size() - 1;
+    if (aiMode == rorai::AI_OFF || !addToScene || actors_.size() == 1)
+        activeActor_ = (int)actors_.size() - 1;
+    else
+        activeActor_ = std::max(0, std::min(prevActive, (int)actors_.size() - 1));
     rebuildPairCaches();
 
     const Actor& cur = actors_[activeActor_];
@@ -1506,13 +1655,26 @@ void Game::layout()
         float gw = S * 1.45f, gh = S * 1.65f;
         float bw = S * 1.25f, bh = S * 1.15f;
         float hw = S * 1.05f, hh = S * 0.78f;
+        const Actor* act = actors_.empty() ? nullptr : &actors_[activeActor_];
+        int gbMode = act ? act->sim.gearboxMode() : 0;
         btns_.push_back({{W_ - m - gw, H_ - m - gh, gw, gh}, "GAS", B_GAS, ST_GAS});
         btns_.push_back({{W_ - m - gw - pad - bw, H_ - m - bh, bw, bh}, "BRAKE", B_BRAKE, ST_BRAKE});
-        const char* gLabel = (!actors_.empty() && actors_[activeActor_].gearMode > 0) ? "D"
-                           : ((!actors_.empty() && actors_[activeActor_].gearMode == 0) ? "N" : "R");
-        btns_.push_back({{W_ - m - gw - pad - bw, H_ - m - bh - pad * 0.8f - S * 0.68f, bw, S * 0.68f}, gLabel, B_GEAR, ST_GEAR});
+        float gearY = H_ - m - bh - pad * 0.8f - S * 0.68f;
+        if (gbMode == 0)
+        {
+            const char* gLabel = (act && act->gearMode > 0) ? "D" : ((act && act->gearMode == 0) ? "N" : "R");
+            btns_.push_back({{W_ - m - gw - pad - bw, gearY, bw, S * 0.68f}, gLabel, B_GEAR, ST_GEAR});
+        }
+        else
+        {
+            float shW = (bw - pad * 0.5f) * 0.5f;
+            btns_.push_back({{W_ - m - gw - pad - bw, gearY, shW, S * 0.68f}, "G-", B_SHIFT_DN, ST_GEAR});
+            btns_.push_back({{W_ - m - gw - pad - bw + shW + pad * 0.5f, gearY, shW, S * 0.68f}, "G+", B_SHIFT_UP, ST_GEAR});
+        }
         btns_.push_back({{W_ - m - gw - pad * 2 - bw - hw, H_ - m - hh, hw, hh}, "HAND", B_HAND, ST_HAND});
         btns_.push_back({{W_ - m - gw - pad * 2 - bw - hw, H_ - m - hh * 1.88f - pad * 0.6f, hw, hh * 0.78f}, "HORN", B_HORN, ST_DEFAULT});
+        if (gbMode == 2)
+            btns_.push_back({{W_ - m - gw - pad * 3 - bw - hw * 2, H_ - m - hh, hw, hh}, "CLUTCH", B_CLUTCH, ST_ACCENT});
 
         // Компактные верхние пилюли
         float topH = std::max(26.0f * sc_, 34.0f * sc_ * std::min(1.1f, bs));
@@ -1520,8 +1682,7 @@ void Game::layout()
         btns_.push_back({{m, m, topW, topH}, "MENU", B_MENU, ST_DEFAULT});
         btns_.push_back({{m + topW + pad * 0.6f, m, topW, topH}, "RESET", B_RESET, ST_DANGER});
 
-        static char camLabel[16];
-        const Actor* act = actors_.empty() ? nullptr : &actors_[activeActor_];
+        char camLabel[24];
         if (camMode_ == CAM_CHASE) std::snprintf(camLabel, sizeof(camLabel), "CHASE");
         else if (camMode_ == CAM_CINE)
         {
@@ -1538,16 +1699,82 @@ void Game::layout()
         btns_.push_back({{m + topW + pad * 0.6f, row2y, topW, topH}, "WIRE", B_WIRE, ST_DEFAULT});
 
         float row3y = row2y + topH + pad * 0.55f;
+        float r3x = m;
         if (actors_.size() > 1)
         {
-            static char carLbl[16];
+            char carLbl[24];
             std::snprintf(carLbl, sizeof(carLbl), "CAR %d/%zu", activeActor_ + 1, actors_.size());
-            btns_.push_back({{m, row3y, topW, topH}, carLbl, B_NEXT_CAR, ST_ACCENT});
-            btns_.push_back({{m + topW + pad * 0.6f, row3y, topW, topH}, "+CAR", B_ADD_CAR, ST_ACCENT});
+            btns_.push_back({{r3x, row3y, topW, topH}, carLbl, B_NEXT_CAR, ST_ACCENT});
+            r3x += topW + pad * 0.6f;
         }
-        else
+        btns_.push_back({{r3x, row3y, topW * 0.78f, topH}, "+CAR", B_ADD_CAR, ST_ACCENT});
+        r3x += topW * 0.78f + pad * 0.6f;
+        btns_.push_back({{r3x, row3y, topW * 0.78f, topH}, "CTRL", B_CTRL_TOG, ST_GEAR});
+        r3x += topW * 0.78f + pad * 0.6f;
+        if (act && !act->sim.commandPairs().empty())
+            btns_.push_back({{r3x, row3y, topW * 0.78f, topH}, "CMD", B_CMD_TOG, ST_HAND});
+
+        if (showCtrlPanel_ && act)
         {
-            btns_.push_back({{m, row3y, topW, topH}, "+CAR", B_ADD_CAR, ST_ACCENT});
+            float py = row3y + topH + pad * 0.65f;
+            float pw = topW * 1.48f, ph = topH * 0.90f, px = m;
+            auto addCtrl = [&](const std::string& lbl, int bid, int stl) {
+                if (py + ph > H_ - m - S - 10 * sc_) { py = row3y + topH + pad * 0.65f; px += pw + pad * 0.5f; }
+                btns_.push_back({{px, py, pw, ph}, lbl, bid, stl});
+                py += ph + pad * 0.45f;
+            };
+            if (act->sim.hasEngine())
+            {
+                addCtrl(act->sim.engineContact() ? "IGN: ON" : "IGN: OFF", B_ENG_IGN, act->sim.engineContact() ? ST_GAS : ST_DANGER);
+                if (act->sim.engineContact() && !act->sim.engineRunning()) addCtrl("START", B_ENG_START, ST_HAND);
+                addCtrl(gbMode == 0 ? "GB: AUTO" : (gbMode == 1 ? "GB: SEMI" : "GB: MAN"), B_GB_MODE, ST_ACCENT);
+            }
+            {
+                int hl = act->sim.headlightMode(), bl = act->sim.blinkMode();
+                addCtrl(hl == 0 ? "LIGHTS: OFF" : (hl == 1 ? "LIGHTS: LOW" : "LIGHTS: HI"), B_LIGHTS, hl > 0 ? ST_HAND : ST_DEFAULT);
+                addCtrl(bl == 0 ? "BLINK: OFF" : (bl == 1 ? "BLINK: L" : (bl == 2 ? "BLINK: R" : "HAZARD")), B_BLINK, bl > 0 ? ST_HAND : ST_DEFAULT);
+                addCtrl(act->sim.beacons() ? "BEACON: ON" : "BEACON: OFF", B_BEACON, act->sim.beacons() ? ST_HAND : ST_DEFAULT);
+            }
+            if (act->sim.hasWheelDiffs() || act->sim.hasAxleDiffs())
+                addCtrl(std::string("DIFF: ") + act->sim.wheelDiffName(), B_DIFF_TOG, act->sim.anyDiffLocked() ? ST_HAND : ST_DEFAULT);
+            if (act->sim.hasTransferCase())
+            {
+                addCtrl(act->sim.transferCaseName(), B_TCASE_4WD, ST_ACCENT);
+                addCtrl("HI / LO", B_TCASE_LO, ST_DEFAULT);
+            }
+            if (act->sim.hasHooks()) addCtrl("HOOK LOCK", B_LINK_HOOK, act->sim.anyLinkLocked() ? ST_GAS : ST_HAND);
+            if (act->sim.hasTies())  addCtrl("TIE LOCK",  B_LINK_TIE,  act->sim.anyLinkLocked() ? ST_GAS : ST_HAND);
+            if (act->sim.hasRopes()) addCtrl("ROPE LOCK", B_LINK_ROPE, act->sim.anyLinkLocked() ? ST_GAS : ST_HAND);
+            const char* aiLbl = act->ai.mode == rorai::AI_LOOP ? "AI: LOOP" : (act->ai.mode == rorai::AI_CHASE ? "AI: CHASE" : "AI: OFF");
+            addCtrl(aiLbl, B_AI_TOG, act->ai.mode != rorai::AI_OFF ? ST_GAS : ST_DEFAULT);
+            addCtrl(recWaypoints_ ? "REC WP: ON" : "REC WP", B_WP_REC, recWaypoints_ ? ST_DANGER : ST_ACCENT);
+            if (!waypoints_.empty()) addCtrl("CLR WP", B_WP_CLR, ST_DANGER);
+        }
+
+        if (showCmdPanel_ && act && !act->sim.commandPairs().empty())
+        {
+            const auto& pairs = act->sim.commandPairs();
+            const int perPage = 4;
+            int totalPages = ((int)pairs.size() + perPage - 1) / perPage;
+            if (cmdPage_ >= totalPages) cmdPage_ = std::max(0, totalPages - 1);
+            int start = cmdPage_ * perPage, end = std::min((int)pairs.size(), start + perPage);
+
+            float cw = std::min(W_ * 0.40f, 225.0f * sc_), ch = topH * 0.88f, bsq = ch * 1.15f;
+            float cx = W_ - m - cw, cy = row3y + (grabMode_ ? (topH * 1.85f) : 0.0f);
+            for (int pi = start; pi < end; pi++)
+            {
+                const auto& cp = pairs[pi];
+                float bx = cx + cw - bsq * 2 - pad * 0.4f;
+                btns_.push_back({{bx, cy, bsq, ch}, "-", B_CMD_HOLD_BASE + cp.key1, ST_ACCENT});
+                btns_.push_back({{bx + bsq + pad * 0.4f, cy, bsq, ch}, "+", B_CMD_HOLD_BASE + cp.key2, ST_ACCENT});
+                cy += ch + pad * 0.45f;
+            }
+            if (totalPages > 1)
+            {
+                float pw2 = (cw - pad * 0.5f) * 0.5f;
+                btns_.push_back({{cx, cy, pw2, ch * 0.85f}, "< PREV", B_CMD_PREV, ST_DEFAULT});
+                btns_.push_back({{cx + pw2 + pad * 0.5f, cy, pw2, ch * 0.85f}, "NEXT >", B_CMD_NEXT, ST_DEFAULT});
+            }
         }
 
         // Верхний правый блок
@@ -1573,54 +1800,142 @@ void Game::layout()
     else
     {
         float bh = 38 * sc_;
-        float tabW = 104 * sc_;
+        float tabW = 86 * sc_;
         float tabY = 48 * sc_;
         btns_.push_back({{m, tabY, tabW, bh}, "VEHICLES", B_TAB_VEH, ST_ACCENT});
-        btns_.push_back({{m + tabW + 8 * sc_, tabY, tabW, bh}, "MAPS", B_TAB_MAPS, ST_ACCENT});
-        btns_.push_back({{m + (tabW + 8 * sc_) * 2, tabY, tabW, bh}, "SETTINGS", B_TAB_SET, ST_ACCENT});
+        btns_.push_back({{m + (tabW + 6 * sc_), tabY, tabW, bh}, "MAPS", B_TAB_MAPS, ST_ACCENT});
+        btns_.push_back({{m + (tabW + 6 * sc_) * 2, tabY, tabW, bh}, "REPO", B_TAB_REPO, ST_ACCENT});
+        btns_.push_back({{m + (tabW + 6 * sc_) * 3, tabY, tabW, bh}, "SETTINGS", B_TAB_SET, ST_ACCENT});
 
         btns_.push_back({{W_ - m - 110 * sc_, m, 110 * sc_, bh}, "RESCAN", B_RESCAN, ST_DEFAULT});
         if (!storageOk) btns_.push_back({{W_ - m * 2 - 110 * sc_ - 185 * sc_, m, 185 * sc_, bh}, "ALLOW STORAGE", B_PERM, ST_HAND});
         if (!actors_.empty())
-            btns_.push_back({{W_ - m - 125 * sc_, tabY, 125 * sc_, bh}, "RESUME", B_RESUME_DRV, ST_GAS});
+            btns_.push_back({{W_ - m - 120 * sc_, tabY, 120 * sc_, bh}, "RESUME", B_RESUME_DRV, ST_GAS});
 
         if (menuTab_ == TAB_VEHICLES)
         {
             float rowY = tabY + bh + 10 * sc_;
-            btns_.push_back({{m, rowY, 180 * sc_, 34 * sc_}, spawnAddMode_ ? "MODE: + ADD CAR" : "MODE: REPLACE", B_SPAWN_MODE, ST_ACCENT});
+            const char* smLbl = spawnMode_ == SP_REPLACE ? "MODE: REPLACE"
+                              : (spawnMode_ == SP_ADD ? "MODE: + ADD CAR"
+                              : (spawnMode_ == SP_AI_LOOP ? "MODE: + AI LOOP" : "MODE: + AI CHASE"));
+            btns_.push_back({{m, rowY, 200 * sc_, 34 * sc_}, smLbl, B_SPAWN_MODE, ST_ACCENT});
             if (!actors_.empty())
-                btns_.push_back({{m + 190 * sc_, rowY, 130 * sc_, 34 * sc_}, "CLEAR CARS", B_CLEAR_CARS, ST_DANGER});
+                btns_.push_back({{m + 210 * sc_, rowY, 130 * sc_, 34 * sc_}, "CLEAR CARS", B_CLEAR_CARS, ST_DANGER});
+        }
+        else if (menuTab_ == TAB_REPO)
+        {
+            float rowY = tabY + bh + 10 * sc_;
+            if (repo_.inDetail())
+            {
+                btns_.push_back({{m, rowY, 96 * sc_, 34 * sc_}, "< BACK", B_REPO_BACK, ST_DEFAULT});
+                float listTop = 136 * sc_, fy = listTop + 110 * sc_;
+                for (size_t fi = 0; fi < repo_.files_.size() && fi < 6; fi++)
+                {
+                    if (fy + 38 * sc_ > H_ - 72 * sc_) break;
+                    const auto& rf = repo_.files_[fi];
+                    btns_.push_back({{W_ - m - 128 * sc_, fy, 120 * sc_, 32 * sc_},
+                                     repo_.downloading() ? "BUSY" : (rf.installed ? "REINSTALL" : "INSTALL"),
+                                     B_REPO_DL_BASE + (int)fi, rf.installed ? ST_ACCENT : ST_GAS});
+                    fy += 42 * sc_;
+                }
+            }
+            else
+            {
+                float x0 = m;
+                float catW = 148 * sc_, srtW = 112 * sc_, refW = 92 * sc_;
+                btns_.push_back({{x0, rowY, catW, 34 * sc_}, fit(repo_.categoryLabel(), catW - 10 * sc_, 1.3f * sc_), B_REPO_CAT, ST_ACCENT});
+                x0 += catW + 6 * sc_;
+                btns_.push_back({{x0, rowY, srtW, 34 * sc_}, repo_.sortLabel(), B_REPO_SORT, ST_DEFAULT});
+                x0 += srtW + 6 * sc_;
+                float srchW = std::max(100 * sc_, W_ - m - refW - 6 * sc_ - x0 - (repo_.search_.empty() ? 0.0f : 38 * sc_));
+                std::string srLbl = repo_.search_.empty() ? "SEARCH..." : ("Q: " + repo_.search_);
+                btns_.push_back({{x0, rowY, srchW, 34 * sc_}, fit(srLbl, srchW - 10 * sc_, 1.3f * sc_), B_REPO_SRCH, showRepoKb_ ? ST_GAS : ST_DEFAULT});
+                x0 += srchW + 6 * sc_;
+                if (!repo_.search_.empty())
+                {
+                    btns_.push_back({{x0, rowY, 32 * sc_, 34 * sc_}, "X", B_REPO_CLR, ST_DANGER});
+                    x0 += 38 * sc_;
+                }
+                btns_.push_back({{W_ - m - refW, rowY, refW, 34 * sc_}, "REFRESH", B_REPO_REF, ST_GEAR});
+
+                if (showRepoKb_)
+                {
+                    float kbH = 128 * sc_, footerH = 72 * sc_;
+                    float y0 = H_ - footerH - kbH + 4 * sc_;
+                    float kh = 28 * sc_, gap = 3 * sc_;
+                    static const char* rows[3] = {"1234567890", "qwertyuiop", "asdfghjkl"};
+                    for (int ri = 0; ri < 3; ri++)
+                    {
+                        const char* rstr = rows[ri];
+                        int n = (int)std::strlen(rstr);
+                        float kw = std::min(46 * sc_, (W_ - 2 * m - (n - 1) * gap) / (float)n);
+                        float sx = (W_ - (kw * n + (n - 1) * gap)) * 0.5f;
+                        for (int ci = 0; ci < n; ci++)
+                            btns_.push_back({{sx + ci * (kw + gap), y0 + ri * (kh + gap), kw, kh}, std::string(1, rstr[ci]), B_KB_CHAR_BASE + rstr[ci], ST_DEFAULT});
+                    }
+                    const char* r4 = "zxcvbnm";
+                    int n4 = 7;
+                    float kw = 40 * sc_, spW = 68 * sc_, bkW = 60 * sc_, dnW = 64 * sc_;
+                    float tot4 = n4 * kw + spW + bkW + dnW + 9 * gap;
+                    float sx = (W_ - tot4) * 0.5f, y3 = y0 + 3 * (kh + gap);
+                    for (int ci = 0; ci < n4; ci++)
+                        btns_.push_back({{sx + ci * (kw + gap), y3, kw, kh}, std::string(1, r4[ci]), B_KB_CHAR_BASE + r4[ci], ST_DEFAULT});
+                    sx += n4 * (kw + gap);
+                    btns_.push_back({{sx, y3, spW, kh}, "SPACE", B_KB_CHAR_BASE + ' ', ST_DEFAULT}); sx += spW + gap;
+                    btns_.push_back({{sx, y3, bkW, kh}, "DEL", B_KB_BKSP, ST_DANGER}); sx += bkW + gap;
+                    btns_.push_back({{sx, y3, dnW, kh}, "DONE", B_KB_DONE, ST_GAS});
+                }
+            }
         }
         else if (menuTab_ == TAB_SETTINGS)
         {
-            float listTop = tabY + bh + 12 * sc_;
-            float listBottom = H_ - 72 * sc_;
-            float rowH = 34 * sc_;
-            float contentH = 8 * rowH + 64 * sc_;
-            float maxScroll = std::max(0.0f, contentH - (listBottom - listTop));
-            scroll_ = std::min(std::max(scroll_, 0.0f), maxScroll);
-
-            float bw = 44 * sc_, bh2 = 25 * sc_;
-            float rx = W_ - m - bw * 2 - 12 * sc_;
-            auto addPair = [&](int idx, int idM, int idP) {
-                float y = listTop + (float)idx * rowH - scroll_;
-                if (y < listTop - 1.0f || y + (rowH - 4 * sc_) > listBottom + 1.0f) return;
-                btns_.push_back({{rx, y + 2.5f * sc_, bw, bh2}, "-", idM, ST_DEFAULT});
-                btns_.push_back({{rx + bw + 8 * sc_, y + 2.5f * sc_, bw, bh2}, "+", idP, ST_DEFAULT});
-            };
-            auto addToggle = [&](int idx, int id, const char* lbl) {
-                float y = listTop + (float)idx * rowH - scroll_;
-                if (y < listTop - 1.0f || y + (rowH - 4 * sc_) > listBottom + 1.0f) return;
-                btns_.push_back({{rx, y + 2.5f * sc_, bw * 2 + 8 * sc_, bh2}, lbl, id, ST_ACCENT});
-            };
-            addPair(0, B_SET_SZ_M, B_SET_SZ_P);
-            addPair(1, B_SET_OP_M, B_SET_OP_P);
-            addPair(2, B_SET_FOV_M, B_SET_FOV_P);
-            addPair(3, B_SET_FPS_M, B_SET_FPS_P);
-            addToggle(4, B_SET_OBS, cfg_.enableCourse ? "ON" : "OFF");
-            addToggle(5, B_SET_DRAG, cfg_.rorDrag ? "ROR" : "AREA");
-            addToggle(6, B_SET_THEME, cfg_.vividTheme ? "VIVID" : "CALM");
-            addToggle(7, B_SET_SOUND, cfg_.enableSound ? "ON" : "MUTED");
+            float listTop = tabY + bh + 12 * sc_, listBottom = H_ - 72 * sc_, rowH = 34 * sc_;
+            if (showBindsMenu_)
+            {
+                btns_.push_back({{m, listTop, 96 * sc_, 32 * sc_}, "< BACK", B_BIND_BACK, ST_DEFAULT});
+                btns_.push_back({{W_ - m - 140 * sc_, listTop, 140 * sc_, 32 * sc_}, "DEFAULTS", B_BIND_DEF, ST_DANGER});
+                float bTop = listTop + 38 * sc_;
+                float maxScroll = std::max(0.0f, (float)KA_COUNT * rowH - std::max(1.0f, listBottom - bTop));
+                scroll_ = std::min(std::max(scroll_, 0.0f), maxScroll);
+                float kw = 110 * sc_, kh = 26 * sc_;
+                for (int i = 0; i < KA_COUNT; i++)
+                {
+                    float y = bTop + (float)i * rowH - scroll_;
+                    if (y < bTop - 1.0f || y + (rowH - 4 * sc_) > listBottom + 1.0f) continue;
+                    bool cap = (captureBindIdx_ == i);
+                    btns_.push_back({{W_ - m - kw - 12 * sc_, y + 2.0f * sc_, kw, kh},
+                                     cap ? "PRESS KEY..." : KeyCodeName(cfg_.keyBinds[i]), B_BIND_ROW_BASE + i, cap ? ST_HAND : ST_ACCENT});
+                }
+            }
+            else
+            {
+                float maxScroll = std::max(0.0f, (12 * rowH + 64 * sc_) - (listBottom - listTop));
+                scroll_ = std::min(std::max(scroll_, 0.0f), maxScroll);
+                float bw = 44 * sc_, bh2 = 25 * sc_, rx = W_ - m - bw * 2 - 12 * sc_;
+                auto addPair = [&](int idx, int idM, int idP) {
+                    float y = listTop + (float)idx * rowH - scroll_;
+                    if (y < listTop - 1.0f || y + (rowH - 4 * sc_) > listBottom + 1.0f) return;
+                    btns_.push_back({{rx, y + 2.5f * sc_, bw, bh2}, "-", idM, ST_DEFAULT});
+                    btns_.push_back({{rx + bw + 8 * sc_, y + 2.5f * sc_, bw, bh2}, "+", idP, ST_DEFAULT});
+                };
+                auto addToggle = [&](int idx, int id, const char* lbl) {
+                    float y = listTop + (float)idx * rowH - scroll_;
+                    if (y < listTop - 1.0f || y + (rowH - 4 * sc_) > listBottom + 1.0f) return;
+                    btns_.push_back({{rx, y + 2.5f * sc_, bw * 2 + 8 * sc_, bh2}, lbl, id, ST_ACCENT});
+                };
+                addPair(0, B_SET_SZ_M, B_SET_SZ_P);
+                addPair(1, B_SET_OP_M, B_SET_OP_P);
+                addPair(2, B_SET_FOV_M, B_SET_FOV_P);
+                addPair(3, B_SET_FPS_M, B_SET_FPS_P);
+                addToggle(4, B_SET_TOD, cfg_.timeOfDay == 0 ? "DAY" : (cfg_.timeOfDay == 1 ? "DUSK" : "NIGHT"));
+                addToggle(5, B_SET_OBS, cfg_.enableCourse ? "ON" : "OFF");
+                addToggle(6, B_SET_DRAG, cfg_.rorDrag ? "ROR" : "AREA");
+                addToggle(7, B_SET_THEME, cfg_.vividTheme ? "VIVID" : "CALM");
+                addToggle(8, B_SET_SOUND, cfg_.enableSound ? "ON" : "MUTED");
+                addToggle(9, B_SET_ENG_SPAWN, cfg_.spawnEngineOn ? "ON" : "OFF");
+                addToggle(10, B_SET_KBD, cfg_.enableKeyboard ? "ON" : "OFF");
+                addToggle(11, B_SET_BINDS, "VIEW / EDIT");
+            }
         }
     }
 }
@@ -1666,7 +1981,7 @@ void Game::buttonPressed(int id)
     case B_ADD_CAR:
         grabNode_ = -1; holdGrab_ = false; grabTouchId_ = -1;
         if (!actors_.empty()) actors_[activeActor_].sim.active_grab.node = -1;
-        spawnAddMode_ = true;
+        spawnMode_ = SP_ADD;
         menuTab_ = TAB_VEHICLES;
         scroll_ = 0;
         state_ = MENU;
@@ -1719,15 +2034,18 @@ void Game::buttonPressed(int id)
     case B_RESET:
         if (!actors_.empty())
         {
+            std::vector<mini::RigSim*> sims;
+            for (auto& a : actors_) sims.push_back(&a.sim);
+            mini::ClearLinksToActor(sims, activeActor_);
             Actor& act = actors_[activeActor_];
             float sx = terrain_.loaded ? terrain_.startX : (float)activeActor_ * 3.8f;
             float sz = terrain_.loaded ? terrain_.startZ : 0.0f;
             act.sim.course = cfg_.enableCourse;
             act.sim.drag_mode = cfg_.rorDrag ? mini::RigSim::DRAG_ROR : mini::RigSim::DRAG_AREA;
-            act.sim.init(act.model, terrain_.loaded ? &terrain_.field : nullptr, sx, sz);
+            act.sim.init(act.model, terrain_.loaded ? &terrain_.field : nullptr, sx, sz, cfg_.spawnEngineOn);
             act.unstable = false; accum_ = 0;
             act.prevGear = act.sim.gear();
-            act.starterTimer = 0.55f;
+            act.starterTimer = cfg_.spawnEngineOn ? 0.55f : 0.0f;
             grabNode_ = -1; hoverNode_ = -1; grabTouchId_ = -1; holdGrab_ = false;
         }
         break;
@@ -1744,10 +2062,50 @@ void Game::buttonPressed(int id)
     case B_RESCAN: rescan(); break;
     case B_PERM: if (requestStorage) requestStorage(); break;
 
-    case B_TAB_VEH:  menuTab_ = TAB_VEHICLES; scroll_ = 0; break;
-    case B_TAB_MAPS: menuTab_ = TAB_MAPS; scroll_ = 0; break;
-    case B_TAB_SET:  menuTab_ = TAB_SETTINGS; scroll_ = 0; break;
-    case B_SPAWN_MODE: spawnAddMode_ = !spawnAddMode_; break;
+    case B_TAB_VEH:  menuTab_ = TAB_VEHICLES; showRepoKb_ = false; showBindsMenu_ = false; captureBindIdx_ = -1; scroll_ = 0; break;
+    case B_TAB_MAPS: menuTab_ = TAB_MAPS; showRepoKb_ = false; showBindsMenu_ = false; captureBindIdx_ = -1; scroll_ = 0; break;
+    case B_TAB_REPO:
+        menuTab_ = TAB_REPO; showRepoKb_ = false; showBindsMenu_ = false; captureBindIdx_ = -1; scroll_ = 0;
+        if (!repo_.loaded() && !repo_.busy()) repo_.refreshList();
+        break;
+    case B_TAB_SET:  menuTab_ = TAB_SETTINGS; showRepoKb_ = false; captureBindIdx_ = -1; scroll_ = 0; break;
+    case B_SPAWN_MODE: spawnMode_ = (spawnMode_ + 1) % 4; break;
+    case B_REPO_REF: repo_.closeDetail(); repo_.refreshList(); scroll_ = 0; break;
+    case B_REPO_CAT: repo_.cycleCategory(); scroll_ = 0; break;
+    case B_REPO_SORT: repo_.cycleSort(); scroll_ = 0; break;
+    case B_REPO_SRCH: showRepoKb_ = !showRepoKb_; break;
+    case B_REPO_CLR: repo_.search_.clear(); repo_.applyFilterAndSort(); scroll_ = 0; break;
+    case B_REPO_BACK: repo_.closeDetail(); scroll_ = 0; break;
+    case B_KB_BKSP: keyBackspace(); break;
+    case B_KB_CLR: repo_.search_.clear(); repo_.applyFilterAndSort(); scroll_ = 0; break;
+    case B_KB_DONE: showRepoKb_ = false; break;
+    case B_AI_TOG:
+        if (!actors_.empty())
+        {
+            Actor& act = actors_[activeActor_];
+            if (act.ai.mode == rorai::AI_OFF)
+            {
+                if (waypoints_.empty())
+                {
+                    float fx = -1, fz = 0; act.sim.forward(fx, fz);
+                    mini::Stats st = act.sim.stats();
+                    waypoints_ = rorai::MakeDefaultLoop(st.com_x, st.com_z, fx, fz);
+                }
+                act.ai.reset(rorai::AI_LOOP, 45.0f);
+            }
+            else if (act.ai.mode == rorai::AI_LOOP) act.ai.reset(rorai::AI_CHASE, 55.0f);
+            else act.ai.reset(rorai::AI_OFF, 45.0f);
+        }
+        break;
+    case B_WP_REC:
+        recWaypoints_ = !recWaypoints_;
+        if (recWaypoints_) { hasLastWp_ = false; }
+        else saveMapWaypoints();
+        break;
+    case B_WP_CLR:
+        waypoints_.clear();
+        hasLastWp_ = false;
+        break;
     case B_CLEAR_CARS:
         if (!mapLoading_.load() && !mapUploading_) pendingClearCars_ = true;
         break;
@@ -1776,8 +2134,118 @@ void Game::buttonPressed(int id)
     case B_SET_DRAG: cfg_.rorDrag = !cfg_.rorDrag; saveSettings(); break;
     case B_SET_THEME: cfg_.vividTheme = !cfg_.vividTheme; saveSettings(); break;
     case B_SET_SOUND: cfg_.enableSound = !cfg_.enableSound; sound_.setEnabled(cfg_.enableSound); saveSettings(); break;
-    default: break;
+    case B_SET_TOD: cfg_.timeOfDay = (cfg_.timeOfDay + 1) % 3; saveSettings(); break;
+    case B_SET_ENG_SPAWN: cfg_.spawnEngineOn = !cfg_.spawnEngineOn; saveSettings(); break;
+    case B_SET_KBD: cfg_.enableKeyboard = !cfg_.enableKeyboard; std::memset(keys_, 0, sizeof(keys_)); saveSettings(); break;
+    case B_SET_BINDS: showBindsMenu_ = true; captureBindIdx_ = -1; scroll_ = 0; break;
+    case B_BIND_BACK: showBindsMenu_ = false; captureBindIdx_ = -1; scroll_ = 0; break;
+    case B_BIND_DEF: cfg_.resetBinds(); captureBindIdx_ = -1; saveSettings(); break;
+    case B_LIGHTS: if (!actors_.empty()) actors_[activeActor_].sim.toggleHeadlights(); break;
+    case B_BLINK:  if (!actors_.empty()) actors_[activeActor_].sim.cycleBlink(); break;
+    case B_BEACON: if (!actors_.empty()) actors_[activeActor_].sim.toggleBeacons(); break;
+    case B_CTRL_TOG: showCtrlPanel_ = !showCtrlPanel_; break;
+    case B_CMD_TOG: showCmdPanel_ = !showCmdPanel_; cmdPage_ = 0; break;
+    case B_CMD_PREV: if (cmdPage_ > 0) cmdPage_--; break;
+    case B_CMD_NEXT: cmdPage_++; break;
+    case B_ENG_IGN: if (!actors_.empty()) actors_[activeActor_].sim.toggleContact(); break;
+    case B_GB_MODE:
+        if (!actors_.empty())
+        {
+            actors_[activeActor_].sim.toggleGearboxMode();
+            int g = actors_[activeActor_].sim.gear();
+            actors_[activeActor_].gearMode = (g < 0 ? -1 : (g == 0 ? 0 : 1));
+        }
+        break;
+    case B_SHIFT_UP: if (!actors_.empty()) actors_[activeActor_].sim.shift(1); break;
+    case B_SHIFT_DN: if (!actors_.empty()) actors_[activeActor_].sim.shift(-1); break;
+    case B_DIFF_TOG:
+        if (!actors_.empty()) { actors_[activeActor_].sim.toggleWheelDiffMode(); actors_[activeActor_].sim.toggleAxleDiffMode(); }
+        break;
+    case B_TCASE_4WD: if (!actors_.empty()) actors_[activeActor_].sim.toggleTransferCaseMode(); break;
+    case B_TCASE_LO:  if (!actors_.empty()) actors_[activeActor_].sim.toggleTransferCaseRatio(); break;
+    case B_LINK_HOOK:
+        if (!actors_.empty()) { std::vector<mini::RigSim*> s; for (auto& a : actors_) s.push_back(&a.sim); mini::ToggleHooks(s, activeActor_); }
+        break;
+    case B_LINK_TIE:
+        if (!actors_.empty()) { std::vector<mini::RigSim*> s; for (auto& a : actors_) s.push_back(&a.sim); mini::ToggleTies(s, activeActor_); }
+        break;
+    case B_LINK_ROPE:
+        if (!actors_.empty()) { std::vector<mini::RigSim*> s; for (auto& a : actors_) s.push_back(&a.sim); mini::ToggleRopes(s, activeActor_); }
+        break;
+    default:
+        if (id >= B_REPO_DL_BASE && id < B_REPO_DL_BASE + 20)
+        {
+            int fi = id - B_REPO_DL_BASE;
+            bool isMap = repo_.isSelectedTerrain();
+            std::string dstDir;
+            if (storageOk || dirs_.size() < 3)
+                dstDir = (isMap && dirs_.size() >= 2) ? dirs_[1] : (dirs_.empty() ? "/sdcard/RoR-Android/mods" : dirs_[0]);
+            else
+                dstDir = (isMap && dirs_.size() >= 4) ? dirs_[3] : dirs_[2];
+            repo_.startDownload(fi, dstDir);
+        }
+        else if (id >= B_BIND_ROW_BASE && id < B_BIND_ROW_BASE + KA_COUNT)
+        {
+            int bi = id - B_BIND_ROW_BASE;
+            captureBindIdx_ = (captureBindIdx_ == bi) ? -1 : bi;
+        }
+        else if (id >= B_KB_CHAR_BASE && id < B_KB_CHAR_BASE + 128) keyChar((char)(id - B_KB_CHAR_BASE));
+        break;
     }
+}
+
+void Game::keyChar(char ch)
+{
+    if (menuTab_ == TAB_REPO && !repo_.inDetail() && repo_.search_.size() < 32)
+    {
+        repo_.search_.push_back(ch);
+        repo_.applyFilterAndSort();
+        scroll_ = 0;
+    }
+}
+
+void Game::keyBackspace()
+{
+    if (menuTab_ == TAB_REPO && !repo_.inDetail() && !repo_.search_.empty())
+    {
+        repo_.search_.pop_back();
+        repo_.applyFilterAndSort();
+        scroll_ = 0;
+    }
+}
+
+void Game::keyEvent(int kc, bool down)
+{
+    if (captureBindIdx_ >= 0 && captureBindIdx_ < KA_COUNT)
+    {
+        if (down && kc > 0 && kc < 256) { cfg_.keyBinds[captureBindIdx_] = kc; captureBindIdx_ = -1; saveSettings(); }
+        return;
+    }
+    if (!cfg_.enableKeyboard) return;
+    if (kc >= 0 && kc < 256) keys_[kc] = down;
+    if (!down || !inDrive() || actors_.empty()) return;
+    auto isFree = [&](int code) { for (int i = 0; i < KA_COUNT; i++) if (cfg_.keyBinds[i] == code) return false; return true; };
+    const int* kb = cfg_.keyBinds;
+    if (kc == kb[KA_IGNITION]) buttonPressed(B_ENG_IGN);
+    else if (kc == kb[KA_PARKBRAKE]) handbrakeToggle_ = !handbrakeToggle_;
+    else if (kc == kb[KA_GEAR_MODE]) buttonPressed(B_GB_MODE);
+    else if (kc == kb[KA_SHIFT_DN]) { if (actors_[activeActor_].sim.gearboxMode() == 0) actors_[activeActor_].gearMode = std::max(-1, actors_[activeActor_].gearMode - 1); else buttonPressed(B_SHIFT_DN); }
+    else if (kc == kb[KA_SHIFT_UP] || (kc == 33 && isFree(33))) { if (actors_[activeActor_].sim.gearboxMode() == 0) actors_[activeActor_].gearMode = std::min(1, actors_[activeActor_].gearMode + 1); else buttonPressed(B_SHIFT_UP); }
+    else if (kc == kb[KA_LIGHTS]) buttonPressed(B_LIGHTS);
+    else if (kc == kb[KA_BLINK_L]) actors_[activeActor_].sim.toggleBlink(1);
+    else if (kc == kb[KA_BLINK_R]) actors_[activeActor_].sim.toggleBlink(2);
+    else if (kc == kb[KA_BLINK_HZ]) actors_[activeActor_].sim.toggleBlink(3);
+    else if (kc == kb[KA_BEACON]) buttonPressed(B_BEACON);
+    else if (kc == kb[KA_CAM]) buttonPressed(B_CAM);
+    else if (kc == kb[KA_NEXT_CAR] || (kc == 61 && isFree(61))) buttonPressed(B_NEXT_CAR);
+    else if (kc == kb[KA_WIRE]) buttonPressed(B_WIRE);
+    else if (kc == kb[KA_RESET]) buttonPressed(B_RESET);
+    else if (kc == kb[KA_GRAB]) buttonPressed(B_GRAB);
+    else if (kc == kb[KA_DIFF]) buttonPressed(B_DIFF_TOG);
+    else if (kc == kb[KA_TCASE]) buttonPressed(B_TCASE_4WD);
+    else if (kc == kb[KA_LINK]) { buttonPressed(B_LINK_HOOK); buttonPressed(B_LINK_TIE); buttonPressed(B_LINK_ROPE); }
+    else if (kc == 70 && isFree(70)) buttonPressed(B_ZOOMIN);
+    else if (kc == 69 && isFree(69)) buttonPressed(B_ZOOMOUT);
 }
 
 void Game::touch(int id, int action, float x, float y)
@@ -1820,7 +2288,8 @@ void Game::touch(int id, int action, float x, float y)
                     cursorY_ = hoverSY_;
                 }
             }
-            else if (t.btn != B_GAS && t.btn != B_BRAKE && t.btn != B_HAND && t.btn != B_LEFT && t.btn != B_RIGHT)
+            else if (t.btn != B_GAS && t.btn != B_BRAKE && t.btn != B_HAND && t.btn != B_LEFT && t.btn != B_RIGHT &&
+                     t.btn != B_HORN && t.btn != B_ENG_START && t.btn != B_CLUTCH && t.btn < B_CMD_HOLD_BASE)
                 buttonPressed(t.btn);
         }
         return;
@@ -1865,7 +2334,7 @@ void Game::touch(int id, int action, float x, float y)
                 if (y >= listTop && row >= 0 && (size_t)row < scan_.entries.size() && pendingSpawnIdx_ < 0 && !mapLoading_.load() && !mapUploading_)
                 {
                     pendingSpawnIdx_ = row;
-                    pendingSpawnAdd_ = spawnAddMode_;
+                    pendingSpawnAdd_ = (spawnMode_ != SP_REPLACE);
                     pendingSpawnWait_ = 1;
                     status_ = "Spawning " + scan_.entries[row].label + " ...";
                 }
@@ -1879,6 +2348,19 @@ void Game::touch(int id, int action, float x, float y)
                 {
                     pendingMapIdx_ = row - 1;
                     status_ = (row == 0) ? "Switching to Flat Test Arena..." : ("Preparing map: " + scan_.terrains[row - 1].label + " ...");
+                }
+            }
+            else if (menuTab_ == TAB_REPO && !repo_.inDetail() && !repo_.busy())
+            {
+                float listTop = 136 * sc_;
+                float rowH = 58 * sc_;
+                float listBottom = H_ - 72 * sc_ - (showRepoKb_ ? 132 * sc_ : 0.0f);
+                int row = (int)((y - listTop + scroll_) / rowH);
+                if (y >= listTop && y <= listBottom && row >= 0 && row < (int)repo_.filtered_.size())
+                {
+                    showRepoKb_ = false;
+                    scroll_ = 0;
+                    repo_.openResource(repo_.filtered_[row], dirs_);
                 }
             }
         }
@@ -1908,6 +2390,11 @@ bool Game::back()
         state_ = MENU;
         return true;
     }
+    if (state_ == MENU && menuTab_ == TAB_SETTINGS && showBindsMenu_)
+    {
+        if (captureBindIdx_ >= 0) { captureBindIdx_ = -1; return true; }
+        showBindsMenu_ = false; scroll_ = 0; return true;
+    }
     if (state_ == MENU && menuTab_ != TAB_VEHICLES) { menuTab_ = TAB_VEHICLES; return true; }
     return false;
 }
@@ -1916,6 +2403,8 @@ void Game::updateControls()
 {
     if (actors_.empty()) return;
     mini::Controls ctl; bool gas = false, brake = false, left = false, right = false, hand = false;
+    bool starterHeld = false, clutchHeld = false;
+    actors_[activeActor_].sim.clearCommandInputs();
     for (auto& kv : touches_)
     {
         const Touch& t = kv.second;
@@ -1923,11 +2412,29 @@ void Game::updateControls()
         {
             if (!b.r.hit(t.x, t.y)) continue;
             if (b.id == B_GAS) gas = true;
-            if (b.id == B_BRAKE) brake = true;
-            if (b.id == B_HAND) hand = true;
-            if (b.id == B_LEFT) left = true;
-            if (b.id == B_RIGHT) right = true;
+            else if (b.id == B_BRAKE) brake = true;
+            else if (b.id == B_HAND) hand = true;
+            else if (b.id == B_LEFT) left = true;
+            else if (b.id == B_RIGHT) right = true;
+            else if (b.id == B_ENG_START) starterHeld = true;
+            else if (b.id == B_CLUTCH) clutchHeld = true;
+            else if (b.id >= B_CMD_HOLD_BASE && b.id <= B_CMD_HOLD_BASE + 96)
+                actors_[activeActor_].sim.setCommandInput(b.id - B_CMD_HOLD_BASE, 1.0f);
         }
+    }
+    if (cfg_.enableKeyboard)
+    {
+        auto isFree = [&](int code) { for (int i = 0; i < KA_COUNT; i++) if (cfg_.keyBinds[i] == code) return false; return true; };
+        const int* kb = cfg_.keyBinds;
+        if (keys_[kb[KA_GAS]]   || (keys_[19] && isFree(19))) gas = true;
+        if (keys_[kb[KA_BRAKE]] || (keys_[20] && isFree(20))) brake = true;
+        if (keys_[kb[KA_LEFT]]  || (keys_[21] && isFree(21))) left = true;
+        if (keys_[kb[KA_RIGHT]] || (keys_[22] && isFree(22))) right = true;
+        if (keys_[kb[KA_HANDBRAKE]] || handbrakeToggle_) hand = true;
+        if (keys_[kb[KA_STARTER]] || (keys_[66] && isFree(66))) starterHeld = true;
+        if (keys_[kb[KA_CLUTCH]]  || (keys_[60] && isFree(60))) clutchHeld = true;
+        for (int fk = 0; fk < 12; fk++)
+            if (keys_[131 + fk]) actors_[activeActor_].sim.setCommandInput(fk + 1, 1.0f);
     }
     ctl.throttle = gas ? 1.0f : 0.0f;
     ctl.brake = brake ? 1.0f : 0.0f;
@@ -1936,16 +2443,44 @@ void Game::updateControls()
     ctl.neutral = (actors_[activeActor_].gearMode == 0);
     ctl.handbrake = hand;
 
+    std::vector<const mini::RigSim*> allSims;
+    allSims.reserve(actors_.size());
+    for (const Actor& a : actors_) allSims.push_back(&a.sim);
+    const mini::RigSim* playerSim = &actors_[activeActor_].sim;
+
     for (size_t i = 0; i < actors_.size(); i++)
     {
-        if ((int)i == activeActor_) actors_[i].sim.controls = ctl;
+        if ((int)i == activeActor_ && actors_[i].ai.mode == rorai::AI_OFF)
+        {
+            actors_[i].sim.controls = ctl;
+            actors_[i].sim.setStarter(starterHeld);
+            actors_[i].sim.setManualClutch(clutchHeld ? 1.0f : 0.0f);
+        }
+        else if (actors_[i].ai.mode != rorai::AI_OFF)
+        {
+            actors_[i].sim.clearCommandInputs();
+            actors_[i].sim.setStarter(false);
+            actors_[i].ai.update(actors_[i].sim, waypoints_, allSims, playerSim, 1.0f / 60.0f);
+        }
         else
         {
+            actors_[i].sim.clearCommandInputs();
+            actors_[i].sim.setStarter(false);
             actors_[i].sim.controls.throttle = 0;
             actors_[i].sim.controls.brake = 0.25f;
             actors_[i].sim.controls.steer = 0;
             actors_[i].sim.controls.reverse = (actors_[i].gearMode < 0);
             actors_[i].sim.controls.neutral = (actors_[i].gearMode == 0);
+        }
+    }
+
+    if (recWaypoints_)
+    {
+        mini::Stats st = actors_[activeActor_].sim.stats();
+        if (st.finite && (!hasLastWp_ || std::hypot(st.com_x - lastWpX_, st.com_z - lastWpZ_) >= 10.0f))
+        {
+            waypoints_.push_back({st.com_x, st.com_y, st.com_z, -1.0f});
+            lastWpX_ = st.com_x; lastWpZ_ = st.com_z; hasLastWp_ = true;
         }
     }
 
@@ -1976,6 +2511,11 @@ void Game::stepPhysics(double dt)
             for (size_t j = i + 1; j < actors_.size(); j++, pi++)
                 if (pi < pairCaches_.size() && !actors_[i].unstable && !actors_[j].unstable)
                     mini::CollideVehicles(actors_[i].sim, actors_[j].sim, pairCaches_[pi], rebuildPairs);
+
+        std::vector<mini::RigSim*> sims;
+        sims.reserve(actors_.size());
+        for (Actor& a : actors_) sims.push_back(&a.sim);
+        mini::StepActorLinks(sims, mini::kPhysicsDt);
 
         for (Actor& a : actors_)
             if (!a.unstable) a.sim.step();
@@ -2017,7 +2557,7 @@ void Game::drawButton(const Btn& b, bool pressed, bool active)
     rect(b.r.x, b.r.y, b.r.w, 3.0f * sc_, ar, ag, ab, std::min(1.0f, fillA + 0.18f));
     drawOutlineRect(b.r.x, b.r.y, b.r.w, b.r.h, 1.5f * sc_, ar, ag, ab, std::min(1.0f, fillA + 0.12f));
 
-    float ts = (std::strlen(b.label) == 1 ? 3.5f : 1.75f) * sc_;
+    float ts = (b.label.size() == 1 ? 3.5f : 1.75f) * sc_;
     if (state_ == DRIVE) ts *= std::min(1.25f, std::max(0.70f, cfg_.btnScale));
     float tw = textWidth(b.label, ts);
     if (tw > b.r.w - 6 * sc_ && tw > 1.0f) ts *= (b.r.w - 6 * sc_) / tw;
@@ -2028,14 +2568,37 @@ void Game::drawButton(const Btn& b, bool pressed, bool active)
 void Game::drawSettingsTab(float listTop, float listBottom, float m)
 {
     float rowH = 34 * sc_;
-    float contentH = 8 * rowH + 64 * sc_;
-    float viewH = std::max(1.0f, listBottom - listTop);
+    if (showBindsMenu_)
+    {
+        text(m + 104 * sc_, listTop + 8 * sc_, captureBindIdx_ >= 0 ? "Press any key to assign (Back=Cancel)" : "Key Bindings (F1-F12 = Commands)", 1.45f * sc_, 0.95f, 0.96f, 0.72f);
+        float bTop = listTop + 38 * sc_, viewH = std::max(1.0f, listBottom - bTop);
+        float contentH = (float)KA_COUNT * rowH, maxScroll = std::max(0.0f, contentH - viewH);
+        scroll_ = std::min(std::max(scroll_, 0.0f), maxScroll);
+        for (int i = 0; i < KA_COUNT; i++)
+        {
+            float y = bTop + (float)i * rowH - scroll_, boxH = rowH - 4 * sc_;
+            if (y < bTop - 1.0f || y + boxH > listBottom + 1.0f) continue;
+            bool cap = (captureBindIdx_ == i);
+            rect(m, y, W_ - 2 * m, boxH, cap ? 0.25f : 0.12f, cap ? 0.20f : 0.16f, cap ? 0.10f : 0.23f, 0.94f);
+            drawOutlineRect(m, y, W_ - 2 * m, boxH, 1.2f * sc_, cap ? 0.95f : 0.24f, cap ? 0.65f : 0.34f, cap ? 0.2f : 0.48f, 0.8f);
+            text(m + 12 * sc_, y + 8 * sc_, KeyActionName(i), 1.45f * sc_, 0.92f, 0.95f, 1.0f);
+        }
+        if (maxScroll > 1.0f)
+        {
+            float trackH = viewH - 8 * sc_, thumbH = std::max(24 * sc_, trackH * (viewH / contentH));
+            float thumbY = bTop + 4 * sc_ + (trackH - thumbH) * (scroll_ / maxScroll);
+            rect(W_ - m + 3 * sc_, bTop + 4 * sc_, 3 * sc_, trackH, 0.15f, 0.20f, 0.28f, 0.6f);
+            rect(W_ - m + 3 * sc_, thumbY, 3 * sc_, thumbH, 0.35f, 0.80f, 0.96f, 0.9f);
+        }
+        return;
+    }
+
+    float contentH = 12 * rowH + 64 * sc_, viewH = std::max(1.0f, listBottom - listTop);
     float maxScroll = std::max(0.0f, contentH - viewH);
     scroll_ = std::min(std::max(scroll_, 0.0f), maxScroll);
 
     auto row = [&](int idx, const char* title, const char* val) {
-        float y = listTop + (float)idx * rowH - scroll_;
-        float boxH = rowH - 4 * sc_;
+        float y = listTop + (float)idx * rowH - scroll_, boxH = rowH - 4 * sc_;
         if (y < listTop - 1.0f || y + boxH > listBottom + 1.0f) return;
         rect(m, y, W_ - 2 * m, boxH, 0.12f, 0.16f, 0.23f, 0.92f);
         drawOutlineRect(m, y, W_ - 2 * m, boxH, 1.2f * sc_, 0.24f, 0.34f, 0.48f, 0.7f);
@@ -2053,12 +2616,16 @@ void Game::drawSettingsTab(float listTop, float listBottom, float m)
     row(1, "Button Opacity", v2);
     row(2, "1st-Person FOV", v3);
     row(3, "FPS Limit", v4);
-    row(4, "Arena Crates & Ramp", cfg_.enableCourse ? "Enabled" : "Disabled");
-    row(5, "Air Drag Model", cfg_.rorDrag ? "RoR Classic" : "Area Realistic");
-    row(6, "Button Colors", cfg_.vividTheme ? "Vivid" : "Calm Classic");
-    row(7, "Engine & Car Audio", cfg_.enableSound ? "Enabled" : "Muted");
+    row(4, "Time of Day", cfg_.timeOfDay == 0 ? "Daylight" : (cfg_.timeOfDay == 1 ? "Sunset / Dusk" : "Night (Headlights)"));
+    row(5, "Arena Crates & Ramp", cfg_.enableCourse ? "Enabled" : "Disabled");
+    row(6, "Air Drag Model", cfg_.rorDrag ? "RoR Classic" : "Area Realistic");
+    row(7, "Button Colors", cfg_.vividTheme ? "Vivid" : "Calm Classic");
+    row(8, "Engine & Car Audio", cfg_.enableSound ? "Enabled" : "Muted");
+    row(9, "Engine On Spawn", cfg_.spawnEngineOn ? "Running (Quick)" : "Off (Cold Start)");
+    row(10, "Keyboard Controls", cfg_.enableKeyboard ? "Enabled" : "Disabled");
+    row(11, "Key Bindings", "Customize / View");
 
-    float py = listTop + 8 * rowH + 6 * sc_ - scroll_;
+    float py = listTop + 12 * rowH + 6 * sc_ - scroll_;
     if (py >= listTop && py + 50 * sc_ <= listBottom)
     {
         text(m, py, "Button Preview:", 1.4f * sc_, 0.75f, 0.85f, 0.95f);
@@ -2154,6 +2721,10 @@ void Game::drawMenu()
             text(m, listTop + rowH + 12 * sc_, "Tip: put RoR map .zip files (.terrn2) into /sdcard/RoR-Android/terrains (or mods) and press RESCAN.",
                  1.4f * sc_, 0.72f, 0.80f, 0.90f);
     }
+    else if (menuTab_ == TAB_REPO)
+    {
+        drawRepoTab(136 * sc_, listBottom, m);
+    }
     else
     {
         drawSettingsTab(98 * sc_, listBottom, m);
@@ -2161,12 +2732,23 @@ void Game::drawMenu()
 
     rect(0, listBottom, (float)W_, footerH, 0.05f, 0.07f, 0.11f, 0.97f);
     rect(0, listBottom, (float)W_, 1.5f * sc_, 0.25f, 0.35f, 0.48f, 0.8f);
-    std::string st = gfxError_.empty() ? status_ : "GRAPHICS ERROR:\n" + gfxError_;
+    std::string st = gfxError_.empty() ? (menuTab_ == TAB_REPO ? repo_.status_ : status_) : ("GRAPHICS ERROR:\n" + gfxError_);
     if ((mapLoading_.load() || mapUploading_) && gfxError_.empty())
     {
         char lb[160];
         std::snprintf(lb, sizeof(lb), "%s %d%% (please wait)", mapUploading_ ? "Uploading map..." : "Loading map...", mapLoadPct_.load());
         st = lb;
+    }
+    else if (menuTab_ == TAB_REPO && repo_.downloading() && gfxError_.empty())
+    {
+        long long curB = 0, totB = 0;
+        PlatformHttpProgress(curB, totB);
+        char db[160];
+        if (totB > 0)
+            std::snprintf(db, sizeof(db), "%s (%.1f / %.1f MB, %lld%%)", repo_.status_.c_str(), curB / 1048576.0, totB / 1048576.0, (curB * 100) / totB);
+        else
+            std::snprintf(db, sizeof(db), "%s (%.1f MB)", repo_.status_.c_str(), curB / 1048576.0);
+        st = db;
     }
     text(m, listBottom + 8 * sc_, st, 1.25f * sc_, 0.82f, 0.94f, 0.86f);
     if (!storageOk) text(m, listBottom + footerH - 17 * sc_, "Storage access not granted: tap ALLOW STORAGE", 1.15f * sc_, 1, 0.8f, 0.3f);
@@ -2175,10 +2757,72 @@ void Game::drawMenu()
     {
         bool act = (b.id == B_TAB_VEH && menuTab_ == TAB_VEHICLES) ||
                    (b.id == B_TAB_MAPS && menuTab_ == TAB_MAPS) ||
+                   (b.id == B_TAB_REPO && menuTab_ == TAB_REPO) ||
                    (b.id == B_TAB_SET && menuTab_ == TAB_SETTINGS) ||
-                   (b.id == B_SPAWN_MODE && spawnAddMode_);
+                   (b.id == B_SPAWN_MODE && spawnMode_ != SP_REPLACE);
         drawButton(b, false, act);
     }
+}
+
+void Game::drawRepoTab(float listTop, float listBottom, float m)
+{
+    if (repo_.inDetail())
+    {
+        const auto& it = repo_.items_[repo_.selectedItemIdx_];
+        rect(m, listTop, W_ - 2 * m, 98 * sc_, 0.11f, 0.15f, 0.22f, 0.94f);
+        drawOutlineRect(m, listTop, W_ - 2 * m, 98 * sc_, 1.2f * sc_, 0.24f, 0.72f, 0.94f, 0.7f);
+        text(m + 12 * sc_, listTop + 8 * sc_, fit(it.title + " " + it.version, W_ - 2 * m - 24 * sc_, 1.8f * sc_), 1.8f * sc_, 1.0f, 0.95f, 0.55f);
+        text(m + 12 * sc_, listTop + 34 * sc_, fit("By " + it.authors + " | DL: " + std::to_string(it.downloads), W_ - 2 * m - 24 * sc_, 1.3f * sc_), 1.3f * sc_, 0.45f, 0.88f, 0.96f);
+        text(m + 12 * sc_, listTop + 56 * sc_, fit(it.tagLine, W_ - 2 * m - 24 * sc_, 1.3f * sc_), 1.3f * sc_, 0.88f, 0.92f, 0.96f);
+
+        float fy = listTop + 110 * sc_;
+        if (repo_.files_.empty())
+            text(m + 12 * sc_, fy, repo_.busy() ? "Loading files..." : "No files found.", 1.5f * sc_, 0.8f, 0.85f, 0.92f);
+        for (size_t fi = 0; fi < repo_.files_.size() && fi < 6; fi++)
+        {
+            if (fy + 38 * sc_ > listBottom) break;
+            const auto& rf = repo_.files_[fi];
+            rect(m, fy, W_ - 2 * m, 34 * sc_, 0.13f, 0.18f, 0.26f, 0.92f);
+            char fb[96];
+            std::snprintf(fb, sizeof(fb), "%s (%.2f MB)%s", rf.filename.c_str(), rf.size / 1048576.0, rf.installed ? " [INSTALLED]" : "");
+            text(m + 12 * sc_, fy + 8 * sc_, fit(fb, W_ - 2 * m - 155 * sc_, 1.4f * sc_), 1.4f * sc_, 1, 1, 1);
+            fy += 42 * sc_;
+        }
+        return;
+    }
+
+    float viewBottom = listBottom - (showRepoKb_ ? 132 * sc_ : 0.0f);
+    float rowH = 58 * sc_;
+    float total = rowH * (float)repo_.filtered_.size();
+    float maxScroll = std::max(0.0f, total - std::max(1.0f, viewBottom - listTop));
+    scroll_ = std::min(std::max(scroll_, 0.0f), maxScroll);
+
+    if (repo_.filtered_.empty())
+    {
+        text(m + 8 * sc_, listTop + 14 * sc_, repo_.busy() ? "Fetching repository catalog..." : repo_.status_, 1.5f * sc_, 0.85f, 0.9f, 0.95f);
+    }
+    for (size_t vi = 0; vi < repo_.filtered_.size(); vi++)
+    {
+        float y = listTop + rowH * (float)vi - scroll_;
+        if (y + rowH < listTop || y > viewBottom) continue;
+        float y0 = std::max(y, listTop), y1 = std::min(y + rowH, viewBottom);
+        float h = y1 - y0 - 4 * sc_;
+        if (h > 2)
+        {
+            rect(m, y0, W_ - 2 * m, h, 0.13f, 0.18f, 0.26f, 0.92f);
+            rect(m, y0, 4 * sc_, h, 0.28f, 0.85f, 0.56f, 0.9f);
+        }
+        if (y >= listTop - 2 * sc_ && y + rowH <= viewBottom + 6 * sc_)
+        {
+            const auto& it = repo_.items_[repo_.filtered_[vi]];
+            text(m + 12 * sc_, y + 8 * sc_, fit(it.title + " " + it.version, W_ - 2 * m - 110 * sc_, 1.6f * sc_), 1.6f * sc_, 1, 1, 1);
+            char mb[96];
+            std::snprintf(mb, sizeof(mb), "By %s | %d dl | %.1f*", it.authors.empty() ? "?" : it.authors.c_str(), it.downloads, it.ratingAvg);
+            text(m + 12 * sc_, y + 32 * sc_, fit(mb, W_ - 2 * m - 24 * sc_, 1.25f * sc_), 1.25f * sc_, 0.62f, 0.86f, 0.95f);
+        }
+    }
+    if (showRepoKb_)
+        rect(0, viewBottom, (float)W_, listBottom - viewBottom, 0.04f, 0.06f, 0.10f, 0.96f);
 }
 
 void Game::drawScene(double dt)
@@ -2278,6 +2922,26 @@ void Game::drawScene(double dt)
     else if (!grabMode_)
         hoverNode_ = -1;
 
+    float amb = (cfg_.timeOfDay == 0) ? 1.0f : (cfg_.timeOfDay == 1 ? 0.52f : 0.20f);
+    float hPos[3] = {0, 0, 0}, hDir[3] = {0, 0, -1}, hRange = 80.0f, hPow = 0.0f;
+    cur.sim.computeHeadlightBeam(hPos, hDir, hRange, hPow);
+    if (hPow > 0.01f && cfg_.timeOfDay == 0) hPow *= 0.35f;
+
+    glUseProgram(progTex_);
+    glUniform1f(locTexAmb_, amb);
+    glUniform1f(locTexEmissive_, 0.0f);
+    glUniform3fv(locTexHeadPos_, 1, hPos);
+    glUniform3fv(locTexHeadDir_, 1, hDir);
+    glUniform1f(locTexHeadRange_, hRange);
+    glUniform1f(locTexHeadPow_, hPow);
+
+    glUseProgram(prog3d_);
+    glUniform1f(loc3Amb_, amb);
+    glUniform3fv(loc3HeadPos_, 1, hPos);
+    glUniform3fv(loc3HeadDir_, 1, hDir);
+    glUniform1f(loc3HeadRange_, hRange);
+    glUniform1f(loc3HeadPow_, hPow);
+
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_LEQUAL);
 
@@ -2349,7 +3013,7 @@ void Game::drawScene(double dt)
             float rimMvp[16];
             mul4(mvp_, wm.rimModelMat, rimMvp);
             for (const auto& rs : wm.rimSubs)
-                drawStaticSub(rs.vbo, rs.ibo, rs.idxCount, rs.texId, rimMvp, 1, 1, 1, 1, false);
+                drawStaticSub(rs.vbo, rs.ibo, rs.idxCount, rs.texId, rimMvp, 1, 1, 1, 1, false, wm.rimModelMat);
             if (wm.hasProcTire && !wm.tireIndices.empty())
                 drawStaticSub(wm.tireVbo, wm.tireIbo, (int)wm.tireIndices.size(), wm.tireTexId, mvp_, 1, 1, 1, 1, false);
         }
@@ -2362,13 +3026,13 @@ void Game::drawScene(double dt)
             float pMvp[16]; mul4(mvp_, pr.modelMat, pMvp);
             for (const auto& ps : pr.subs)
                 if (!ps.transparent)
-                    drawStaticSub(ps.vbo, ps.ibo, ps.idxCount, ps.texId, pMvp, 1, 1, 1, 1, false);
+                    drawStaticSub(ps.vbo, ps.ibo, ps.idxCount, ps.texId, pMvp, 1, 1, 1, 1, false, pr.modelMat);
             if (pr.isWheel)
             {
                 float wMvp[16]; mul4(mvp_, pr.wheelModelMat, wMvp);
                 for (const auto& ws : pr.wheelSubs)
                     if (!ws.transparent)
-                        drawStaticSub(ws.vbo, ws.ibo, ws.idxCount, ws.texId, wMvp, 1, 1, 1, 1, false);
+                        drawStaticSub(ws.vbo, ws.ibo, ws.idxCount, ws.texId, wMvp, 1, 1, 1, 1, false, pr.wheelModelMat);
             }
         }
     }
@@ -2389,16 +3053,17 @@ void Game::drawScene(double dt)
             float pMvp[16]; mul4(mvp_, pr.modelMat, pMvp);
             for (const auto& ps : pr.subs)
                 if (ps.transparent)
-                    drawStaticSub(ps.vbo, ps.ibo, ps.idxCount, ps.texId, pMvp, 1, 1, 1, 0.92f, false);
+                    drawStaticSub(ps.vbo, ps.ibo, ps.idxCount, ps.texId, pMvp, 1, 1, 1, 0.92f, false, pr.modelMat);
             if (pr.isWheel)
             {
                 float wMvp[16]; mul4(mvp_, pr.wheelModelMat, wMvp);
                 for (const auto& ws : pr.wheelSubs)
                     if (ws.transparent)
-                        drawStaticSub(ws.vbo, ws.ibo, ws.idxCount, ws.texId, wMvp, 1, 1, 1, 0.92f, false);
+                        drawStaticSub(ws.vbo, ws.ibo, ws.idxCount, ws.texId, wMvp, 1, 1, 1, 0.92f, false, pr.wheelModelMat);
             }
         }
     }
+    for (const Actor& a : actors_) if (!a.unstable) drawFlares3D(a);
     glDepthMask(GL_TRUE);
     glDisable(GL_BLEND);
 
@@ -2409,7 +3074,7 @@ void Game::drawScene(double dt)
             const auto& nodes = a.sim.nodes();
             for (const auto& b : a.sim.beams())
             {
-                if (b.broken) continue;
+                if (b.broken || b.disabled) continue;
                 bool tyre = nodes[b.n1].tyre || nodes[b.n2].tyre;
                 if (!showWire_ && tyre) continue;
                 const auto& p = nodes[b.n1].pos; const auto& q = nodes[b.n2].pos;
@@ -2429,9 +3094,139 @@ void Game::drawScene(double dt)
             }
         }
     }
+    for (size_t ai = 0; ai < actors_.size(); ai++)
+    {
+        const auto& nA = actors_[ai].sim.nodes();
+        for (const auto& h : actors_[ai].sim.hooks())
+        {
+            if (h.state != 0 && h.target_actor >= 0 && h.target_actor < (int)actors_.size())
+            {
+                const auto& nB = actors_[h.target_actor].sim.nodes();
+                if (h.def.node >= 0 && h.def.node < (int)nA.size() && h.target_node >= 0 && h.target_node < (int)nB.size())
+                    line3(nA[h.def.node].pos.x, nA[h.def.node].pos.y, nA[h.def.node].pos.z,
+                          nB[h.target_node].pos.x, nB[h.target_node].pos.y, nB[h.target_node].pos.z, 1.0f, 0.85f, 0.1f);
+            }
+        }
+        for (const auto& t : actors_[ai].sim.ties())
+        {
+            if (t.tied && t.target_actor >= 0 && t.target_actor < (int)actors_.size())
+            {
+                const auto& rps = actors_[t.target_actor].sim.ropables();
+                const auto& nB = actors_[t.target_actor].sim.nodes();
+                if (t.def.root_node >= 0 && t.def.root_node < (int)nA.size() && t.target_ropable >= 0 && t.target_ropable < (int)rps.size())
+                {
+                    int tn = rps[t.target_ropable].node;
+                    if (tn >= 0 && tn < (int)nB.size())
+                        line3(nA[t.def.root_node].pos.x, nA[t.def.root_node].pos.y, nA[t.def.root_node].pos.z,
+                              nB[tn].pos.x, nB[tn].pos.y, nB[tn].pos.z, 0.25f, 0.95f, 0.45f);
+                }
+            }
+        }
+    }
+    if (!waypoints_.empty() && (recWaypoints_ || showWire_))
+    {
+        for (size_t wi = 0; wi < waypoints_.size(); wi++)
+        {
+            const auto& wp = waypoints_[wi];
+            float wy = wp.y;
+            if (terrain_.loaded) { mini::V3 gn; terrain_.field.sample(wp.x, wp.z, wy, gn); wy += 0.6f; }
+            else wy = 0.6f;
+            diamond3(wp.x, wy, wp.z, 0.45f, 0.2f, 0.95f, 0.45f);
+            if (wi + 1 < waypoints_.size())
+            {
+                const auto& wn = waypoints_[wi + 1];
+                float wny = wn.y;
+                if (terrain_.loaded) { mini::V3 gn; terrain_.field.sample(wn.x, wn.z, wny, gn); wny += 0.6f; }
+                else wny = 0.6f;
+                line3(wp.x, wy, wp.z, wn.x, wny, wn.z, 0.2f, 0.85f, 0.95f);
+            }
+        }
+    }
     drawGrab3D(cur);
+    glUseProgram(prog3d_);
+    glUniform1f(loc3Amb_, 1.0f);
+    glUniform1f(loc3HeadPow_, 0.0f);
     flushLines();
     glDisable(GL_DEPTH_TEST);
+}
+
+void Game::drawFlares3D(const Actor& a)
+{
+    if (!glowTex_) return;
+    const auto& nodes = a.sim.nodes();
+    if (nodes.empty()) return;
+    int hl = a.sim.headlightMode(), bl = a.sim.blinkMode();
+    bool brk = (a.sim.brakeInput() > 0.05f || a.sim.controls.brake > 0.05f);
+    bool rev = (a.sim.hasEngine() && a.sim.gear() < 0 && a.sim.engineRunning());
+    bool fog = a.sim.foglights(), bcn = a.sim.beacons();
+
+    struct Glow { float x, y, z, sz, r, g, b, alpha; };
+    std::vector<Glow> glows;
+    for (const auto& fl : a.sim.flares())
+    {
+        if (fl.ref < 0 || fl.nx < 0 || fl.ny < 0 ||
+            fl.ref >= (int)nodes.size() || fl.nx >= (int)nodes.size() || fl.ny >= (int)nodes.size()) continue;
+        bool on = false;
+        switch (fl.type)
+        {
+        case mini::SimFlare::HEADLIGHT:     on = (hl >= 1); break;
+        case mini::SimFlare::HIGH_BEAM:     on = (hl >= 2); break;
+        case mini::SimFlare::FOG_LIGHT:     on = fog; break;
+        case mini::SimFlare::SIDELIGHT:     on = (hl >= 1); break;
+        case mini::SimFlare::TAIL_LIGHT:    on = (hl >= 1); break;
+        case mini::SimFlare::BRAKE_LIGHT:   on = brk; break;
+        case mini::SimFlare::REVERSE_LIGHT: on = rev; break;
+        case mini::SimFlare::BLINKER_LEFT:  on = (bl == 1 || bl == 3); break;
+        case mini::SimFlare::BLINKER_RIGHT: on = (bl == 2 || bl == 3); break;
+        case mini::SimFlare::USER:          on = (hl >= 1); break;
+        case mini::SimFlare::DASHBOARD:     on = (hl >= 1); break;
+        }
+        if (!on) continue;
+        if (fl.blink_delay > 0.01f && std::fmod(lightAnimSec_, (double)fl.blink_delay * 2.0) >= (double)fl.blink_delay) continue;
+        mini::V3 dx = nodes[fl.nx].pos - nodes[fl.ref].pos, dy = nodes[fl.ny].pos - nodes[fl.ref].pos;
+        mini::V3 nm = mini::norm(mini::cross(dy, dx));
+        float ozEff = (std::fabs(fl.oz - 1.0f) < 1e-4f) ? 0.03f : std::fmax(-0.25f, std::fmin(0.25f, fl.oz));
+        mini::V3 wp = nodes[fl.ref].pos + dx * fl.ox + dy * fl.oy + nm * ozEff;
+        glows.push_back({wp.x, wp.y, wp.z, std::max(0.18f, fl.size * 0.68f), fl.cr, fl.cg, fl.cb, 0.92f});
+    }
+    if (bcn)
+    {
+        for (const auto& pr : a.props)
+        {
+            if (pr.def.beacon_type == 0) continue;
+            float px = pr.modelMat[12], py = pr.modelMat[13] + 0.14f, pz = pr.modelMat[14];
+            if (pr.def.beacon_type == 'p')
+            {
+                bool leftOn = std::fmod(lightAnimSec_, 0.36) < 0.18;
+                float rx = pr.modelMat[0], rz = pr.modelMat[2];
+                glows.push_back({px - rx * 0.35f, py, pz - rz * 0.35f, 0.80f, 0.15f, 0.45f, 1.0f, leftOn ? 0.95f : 0.15f});
+                glows.push_back({px + rx * 0.35f, py, pz + rz * 0.35f, 0.80f, 1.0f, 0.10f, 0.10f, leftOn ? 0.15f : 0.95f});
+            }
+            else
+            {
+                float pulse = 0.55f + 0.45f * (float)std::sin(lightAnimSec_ * 12.0);
+                glows.push_back({px, py, pz, 0.72f, pr.def.br, pr.def.bg, pr.def.bb, pulse});
+            }
+        }
+    }
+    if (glows.empty()) return;
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+    glUseProgram(progTex_);
+    glUniform1f(locTexEmissive_, 1.0f);
+    for (const Glow& g : glows)
+    {
+        float hs = g.sz * 0.5f;
+        float rx = camRight_[0]*hs, ry = camRight_[1]*hs, rz = camRight_[2]*hs;
+        float ux = camUp_[0]*hs, uy = camUp_[1]*hs, uz = camUp_[2]*hs;
+        float v[32] = {
+            g.x-rx-ux, g.y-ry-uy, g.z-rz-uz, 0,1,0, 0,0,  g.x+rx-ux, g.y+ry-uy, g.z+rz-uz, 0,1,0, 1,0,
+            g.x+rx+ux, g.y+ry+uy, g.z+rz+uz, 0,1,0, 1,1,  g.x-rx+ux, g.y-ry+uy, g.z-rz+uz, 0,1,0, 0,1
+        };
+        uint16_t idx[6] = {0, 1, 2, 0, 2, 3};
+        drawTexturedBatch(v, idx, 6, glowTex_, g.r, g.g, g.b, g.alpha, false, 4);
+    }
+    glUniform1f(locTexEmissive_, 0.0f);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 }
 
 void Game::updateAudio(double dt)
@@ -2440,7 +3235,7 @@ void Game::updateAudio(double dt)
     sound_.setDriveActive(active);
     if (!active) return;
 
-    bool hornHeld = false;
+    bool hornHeld = (cfg_.enableKeyboard && keys_[cfg_.keyBinds[KA_HORN]]);
     for (const auto& kv : touches_)
         for (const Btn& b : btns_)
             if (b.id == B_HORN && b.r.hit(kv.second.x, kv.second.y)) hornHeld = true;
@@ -2458,8 +3253,10 @@ void Game::updateAudio(double dt)
         sound::SoundEngine::FrameAudioCmd c;
         c.dist = (i == (size_t)activeActor_) ? 0.0f : dist;
         c.pan = pan;
-        if (a.starterTimer > 0.0f) { a.starterTimer -= (float)dt; c.starter = true; }
+        if (a.starterTimer > 0.0f) a.starterTimer -= (float)dt;
+        c.starter = (a.starterTimer > 0.0f) || a.sim.engineStarter();
         c.engine = a.sim.engineRunning();
+        c.ignition = a.sim.engineContact();
         c.hasEng = a.sim.hasEngine();
         if (c.hasEng)
         {
@@ -2469,8 +3266,13 @@ void Game::updateAudio(double dt)
             c.turbo = c.rpm * (0.4f + 0.6f * c.inj) * 15.0f;
             int g = a.sim.gear();
             if (g != a.prevGear) { c.shiftOnce = true; a.prevGear = g; }
+            if (a.sim.consumeShiftSound()) c.shiftOnce = true;
+            c.gearSlideOnce = a.sim.consumeGearSlideSound();
+            c.airPurgeOnce = a.sim.consumeAirPurgeSound();
             c.rev = (g < 0 && c.engine);
         }
+        float pw = a.sim.commandPumpWork();
+        if (pw > 0.0f) c.pumpVal = std::max(1.0f, 660.0f * (1.0f - pw * 0.01f));
         c.airKts = std::hypot(st.vel_x, st.vel_z) * 1.94384f;
         c.wheelKmh = std::fabs(a.sim.wheelSpeed()) * 3.6f;
 
@@ -2482,6 +3284,7 @@ void Game::updateAudio(double dt)
         c.alb = a.sim.albActive();
         c.tc = a.sim.tcActive();
         c.horn = (i == (size_t)activeActor_ && hornHeld);
+        c.turnSignal = (a.sim.blinkMode() != 0);
         float sc = a.sim.tyreSlipAvg() - 4.2f;
         if (sc > 0.0f) c.screechVal = sc / 4.2f;
         a.sim.consumeDamageAudio(c.creakVal, c.breakVal);
@@ -2516,6 +3319,12 @@ void Game::drawDrive(double dt)
         drawOutlineRect(bx, by, bw, bh, 1.2f * sc_, 0.35f, 0.45f, 0.58f, 0.7f);
         std::snprintf(b, sizeof(b), "%.0f rpm", cur.sim.engineRpm());
         text(bx, by + bh + 3 * sc_, b, 1.25f * sc_, 0.9f, 0.94f, 0.98f);
+        if (!cur.sim.engineContact())
+            text(bx + 90 * sc_, by + bh + 3 * sc_, "IGN OFF", 1.25f * sc_, 1.0f, 0.35f, 0.35f);
+        else if (!cur.sim.engineRunning())
+            text(bx + 90 * sc_, by + bh + 3 * sc_, cur.sim.engineStarter() ? "CRANK..." : "STALL", 1.25f * sc_, 1.0f, 0.72f, 0.25f);
+        else if (cur.sim.gearboxMode() != 0)
+            text(bx + 90 * sc_, by + bh + 3 * sc_, cur.sim.gearboxMode() == 1 ? "SEMI" : "MAN", 1.25f * sc_, 0.38f, 0.88f, 0.96f);
         text(bx + bw + 8 * sc_, by - 8 * sc_, gs, 3.8f * sc_, 1, 0.85f, 0.3f);
     }
     {
@@ -2551,6 +3360,33 @@ void Game::drawDrive(double dt)
 
     drawGrabCursorUI(cur);
 
+    if (showCmdPanel_ && !cur.sim.commandPairs().empty())
+    {
+        const auto& pairs = cur.sim.commandPairs();
+        const int perPage = 4;
+        int totalPages = ((int)pairs.size() + perPage - 1) / perPage;
+        int pIdx = std::min(cmdPage_, std::max(0, totalPages - 1));
+        int start = pIdx * perPage, end = std::min((int)pairs.size(), start + perPage);
+
+        float bs = cfg_.btnScale, pad = 10 * sc_;
+        float topH = std::max(26.0f * sc_, 34.0f * sc_ * std::min(1.1f, bs));
+        float row3y = m + (topH + pad * 0.55f) * 2.0f;
+        float cw = std::min(W_ * 0.40f, 225.0f * sc_), ch = topH * 0.88f, bsq = ch * 1.15f;
+        float cx = W_ - m - cw, cy = row3y + (grabMode_ ? (topH * 1.85f) : 0.0f);
+        float panelH = (float)(end - start) * (ch + pad * 0.45f) + (totalPages > 1 ? ch * 0.95f : 0.0f) + 6 * sc_;
+        rect(cx - 6 * sc_, cy - 4 * sc_, cw + 12 * sc_, panelH, 0.05f, 0.08f, 0.13f, 0.80f);
+        drawOutlineRect(cx - 6 * sc_, cy - 4 * sc_, cw + 12 * sc_, panelH, 1.2f * sc_, 0.3f, 0.7f, 0.95f, 0.7f);
+        for (int pi = start; pi < end; pi++)
+        {
+            const auto& cp = pairs[pi];
+            char lbl[48];
+            if (!cp.description.empty()) std::snprintf(lbl, sizeof(lbl), "%s", cp.description.c_str());
+            else std::snprintf(lbl, sizeof(lbl), "CMD %d/%d", cp.key1, cp.key2);
+            text(cx, cy + (ch - 12 * sc_) * 0.5f, fit(lbl, cw - bsq * 2 - pad * 0.8f, 1.35f * sc_), 1.35f * sc_, 0.92f, 0.95f, 1.0f);
+            cy += ch + pad * 0.45f;
+        }
+    }
+
     for (const Btn& bt : btns_)
     {
         bool pressed = false;
@@ -2558,6 +3394,8 @@ void Game::drawDrive(double dt)
         bool active = (bt.id == B_GEAR && cur.gearMode != 1) ||
                       (bt.id == B_CAM && camMode_ != CAM_CHASE) ||
                       (bt.id == B_WIRE && showWire_) ||
+                      (bt.id == B_CTRL_TOG && showCtrlPanel_) ||
+                      (bt.id == B_CMD_TOG && showCmdPanel_) ||
                       (bt.id == B_GRAB && grabMode_) ||
                       (bt.id == B_GRAB_HOLD && holdGrab_) ||
                       (bt.id == B_GRAB_PWR && grabPwrIdx_ > 0);
@@ -2599,6 +3437,10 @@ void Game::frame(double dt)
         selectMap(mIdx);
     }
     pollMapLoad();
+    {
+        bool installedNew = false;
+        if (repo_.poll(installedNew) && installedNew) rescan();
+    }
     if (pendingSpawnIdx_ >= 0 && !mapLoading_.load() && !mapUploading_)
     {
         if (pendingSpawnWait_ > 0) pendingSpawnWait_--;
@@ -2607,12 +3449,19 @@ void Game::frame(double dt)
             int idx = pendingSpawnIdx_;
             bool add = pendingSpawnAdd_;
             pendingSpawnIdx_ = -1;
-            spawnVehicle((size_t)idx, add);
+            rorai::AIMode am = (spawnMode_ == SP_AI_LOOP) ? rorai::AI_LOOP : ((spawnMode_ == SP_AI_CHASE) ? rorai::AI_CHASE : rorai::AI_OFF);
+            spawnVehicle((size_t)idx, add, am);
         }
     }
     glViewport(0, 0, W_, H_);
     layout();
-    if (state_ == DRIVE) glClearColor(0.55f, 0.74f, 0.92f, 1);
+    lightAnimSec_ += dt;
+    if (state_ == DRIVE)
+    {
+        if (cfg_.timeOfDay == 0) glClearColor(0.55f, 0.74f, 0.92f, 1);
+        else if (cfg_.timeOfDay == 1) glClearColor(0.42f, 0.28f, 0.36f, 1);
+        else glClearColor(0.03f, 0.04f, 0.08f, 1);
+    }
     else glClearColor(0.06f, 0.09f, 0.14f, 1);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     if (state_ == DRIVE) drawDrive(dt); else { sound_.setDriveActive(false); drawMenu(); }

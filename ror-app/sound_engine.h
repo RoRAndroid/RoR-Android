@@ -455,8 +455,14 @@ public:
                 }
                 addDef(TRIG_STARTER, "tracks/default_starter");
                 addDef(TRIG_SHIFT, "tracks/default_shift");
+                addDef(TRIG_GEARSLIDE, "tracks/default_gearslide");
+                addDef(TRIG_IGNITION, "tracks/default_ignition");
+                addDef(TRIG_TURN_SIGNAL, "tracks/default_turn_signal");
+                if (model.engine.type == 't') addDef(TRIG_AIR_PURGE, "tracks/default_air_purge");
             }
-            addDef(TRIG_HORN, "tracks/default_horn");
+            if (!model.command_pairs.empty()) addDef(TRIG_PUMP, "tracks/default_pump");
+            if (model.is_police) addDef(TRIG_HORN, "tracks/default_police");
+            else addDef(TRIG_HORN, "tracks/default_horn");
             if (model.alb_on) addDef(TRIG_ALB_ACTIVE, "tracks/default_antilock");
             if (model.tc_on) addDef(TRIG_TC_ACTIVE, "tracks/default_tractioncontrol");
             if (model.wheels > 0) addDef(TRIG_SCREETCH, "tracks/default_screetch");
@@ -588,14 +594,15 @@ public:
     struct FrameAudioCmd
     {
         float dist = 0.0f, pan = 0.0f;
-        bool starter = false, engine = false, rev = false;
+        bool starter = false, engine = false, ignition = false, rev = false;
         bool hasEng = false;
         float rpm = 0.0f, inj = 0.0f, torque = 0.0f, turbo = 0.0f;
-        bool shiftOnce = false;
+        bool shiftOnce = false, gearSlideOnce = false, airPurgeOnce = false;
+        float pumpVal = 0.0f;
         float airKts = 0.0f, wheelKmh = 0.0f;
         bool park = false, hasParkEvt = false;
         bool brake = false, hasBrakeEvt = false;
-        bool alb = false, tc = false, horn = false;
+        bool alb = false, tc = false, horn = false, turnSignal = false;
         float screechVal = -1.0f;
         float creakVal = 0.0f, breakVal = 0.0f;
     };
@@ -650,6 +657,7 @@ public:
             }
         };
 
+        setTrig(TRIG_IGNITION, c.ignition);
         setTrig(TRIG_STARTER, c.starter);
         setTrig(TRIG_ENGINE, c.engine);
         if (c.hasEng)
@@ -659,8 +667,12 @@ public:
             modVal(MOD_TORQUE, c.torque);
             modVal(MOD_TURBO, c.turbo);
             if (c.shiftOnce) fireOnce(TRIG_SHIFT, true);
+            if (c.gearSlideOnce) fireOnce(TRIG_GEARSLIDE, true);
+            if (c.airPurgeOnce) fireOnce(TRIG_AIR_PURGE, true);
             setTrig(TRIG_REVERSE_GEAR, c.rev);
         }
+        if (c.pumpVal > 0.0f) { setTrig(TRIG_PUMP, true); modVal(MOD_PUMP, c.pumpVal); }
+        else setTrig(TRIG_PUMP, false);
         modVal(MOD_AIRSPEED, c.airKts);
         modVal(MOD_WHEELSPEED, c.wheelKmh);
         if (c.hasParkEvt) setTrig(TRIG_PARK, c.park);
@@ -668,6 +680,7 @@ public:
         setTrig(TRIG_ALB_ACTIVE, c.alb);
         setTrig(TRIG_TC_ACTIVE, c.tc);
         setTrig(TRIG_HORN, c.horn);
+        setTrig(TRIG_TURN_SIGNAL, c.turnSignal);
         if (c.screechVal > 0.0f) { modVal(MOD_SCREETCH, c.screechVal); fireOnce(TRIG_SCREETCH, false); }
         if (c.breakVal > 0.0f) { modVal(MOD_BREAK, c.breakVal); fireOnce(TRIG_BREAK, true); }
         if (c.creakVal > 0.05f) { modVal(MOD_CREAK, c.creakVal); fireOnce(TRIG_CREAK, false); }

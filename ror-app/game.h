@@ -6,6 +6,8 @@
 #include "ogre_mesh.h"
 #include "terrain.h"
 #include "sound_engine.h"
+#include "repo_client.h"
+#include "vehicle_ai.h"
 #include <atomic>
 #include <functional>
 #include <map>
@@ -21,6 +23,13 @@ class Game
 public:
     ~Game();
     enum Action { TOUCH_DOWN = 0, TOUCH_MOVE = 1, TOUCH_UP = 2 };
+    enum KeyAction {
+        KA_GAS = 0, KA_BRAKE, KA_LEFT, KA_RIGHT, KA_HANDBRAKE, KA_PARKBRAKE,
+        KA_HORN, KA_STARTER, KA_IGNITION, KA_GEAR_MODE, KA_SHIFT_UP, KA_SHIFT_DN, KA_CLUTCH,
+        KA_LIGHTS, KA_BLINK_L, KA_BLINK_R, KA_BLINK_HZ, KA_BEACON,
+        KA_DIFF, KA_TCASE, KA_LINK, KA_CAM, KA_NEXT_CAR, KA_WIRE, KA_RESET, KA_GRAB,
+        KA_COUNT
+    };
 
     void setModDirs(const std::vector<std::string>& dirs);
     void setAssetManager(AAssetManager* mgr);
@@ -34,6 +43,11 @@ public:
     void rescan();
     void touch(int id, int action, float x, float y);
     bool back();
+    void keyChar(char ch);
+    void keyBackspace();
+    void keyEvent(int keyCode, bool down);
+    bool isCapturingKey() const { return captureBindIdx_ >= 0; }
+    void cancelKeyCapture() { captureBindIdx_ = -1; }
     void frame(double dt);
 
     bool loadEntry(size_t index);
@@ -50,11 +64,12 @@ public:
 
 private:
     enum State { MENU, DRIVE };
-    enum MenuTab { TAB_VEHICLES = 0, TAB_MAPS = 1, TAB_SETTINGS = 2 };
+    enum MenuTab { TAB_VEHICLES = 0, TAB_MAPS = 1, TAB_REPO = 2, TAB_SETTINGS = 3 };
+    enum SpawnMode { SP_REPLACE = 0, SP_ADD = 1, SP_AI_LOOP = 2, SP_AI_CHASE = 3 };
     enum CamMode { CAM_CHASE = 0, CAM_CINE = 1, CAM_WHEEL = 2, CAM_TOP = 3, CAM_COUNT = 4 };
     struct Rect { float x, y, w, h; bool hit(float px, float py) const { return px >= x && px <= x + w && py >= y && py <= y + h; } };
     enum BtnStyle { ST_DEFAULT = 0, ST_GAS, ST_BRAKE, ST_HAND, ST_GEAR, ST_ACCENT, ST_DANGER };
-    struct Btn { Rect r; const char* label; int id; int style = ST_DEFAULT; };
+    struct Btn { Rect r; std::string label; int id; int style = ST_DEFAULT; };
     struct Touch { float x, y, sx, sy; int owner; bool moved; int btn; };
 
     enum {
@@ -62,23 +77,50 @@ private:
         B_RESCAN, B_PERM, B_HAND, B_CAM, B_WIRE,
         B_GRAB, B_GRAB_HOLD, B_GRAB_PIN, B_GRAB_CLR, B_GRAB_PWR,
         B_NEXT_CAR, B_ADD_CAR,
-        B_TAB_VEH, B_TAB_MAPS, B_TAB_SET,
+        B_TAB_VEH, B_TAB_MAPS, B_TAB_REPO, B_TAB_SET,
         B_SPAWN_MODE, B_CLEAR_CARS, B_RESUME_DRV,
+        B_REPO_REF, B_REPO_CAT, B_REPO_SORT, B_REPO_SRCH, B_REPO_CLR, B_REPO_BACK,
+        B_KB_BKSP, B_KB_CLR, B_KB_DONE,
+        B_AI_TOG, B_AI_MODE, B_WP_REC, B_WP_CLR,
         B_SET_SZ_M, B_SET_SZ_P, B_SET_OP_M, B_SET_OP_P,
-        B_HORN, B_SET_FOV_M, B_SET_FOV_P, B_SET_FPS_M, B_SET_FPS_P, B_SET_OBS, B_SET_DRAG, B_SET_THEME, B_SET_SOUND
+        B_HORN, B_SET_FOV_M, B_SET_FOV_P, B_SET_FPS_M, B_SET_FPS_P, B_SET_TOD, B_SET_OBS, B_SET_DRAG, B_SET_THEME, B_SET_SOUND, B_SET_ENG_SPAWN, B_SET_KBD, B_SET_BINDS,
+        B_BIND_BACK, B_BIND_DEF,
+        B_CTRL_TOG, B_CMD_TOG, B_CMD_PREV, B_CMD_NEXT,
+        B_ENG_IGN, B_ENG_START, B_GB_MODE, B_SHIFT_UP, B_SHIFT_DN, B_CLUTCH,
+        B_LIGHTS, B_BLINK, B_BEACON,
+        B_DIFF_TOG, B_TCASE_4WD, B_TCASE_LO, B_LINK_HOOK, B_LINK_TIE, B_LINK_ROPE,
+        B_REPO_DL_BASE = 1500,
+        B_CMD_HOLD_BASE = 2000,
+        B_BIND_ROW_BASE = 2200,
+        B_KB_CHAR_BASE = 2500
     };
 
     struct AppSettings
     {
-        float btnScale = 1.0f;    // 0.60 .. 1.40
-        float btnOpacity = 0.78f; // 0.20 .. 1.00
-        float fov1stDeg = 66.0f;  // 35 .. 95
-        float fov3rdDeg = 60.0f;  // 40 .. 85
-        int fpsLimit = 60;        // 30, 60, 90, 120, 0 (unlimited)
+        float btnScale = 1.0f;
+        float btnOpacity = 0.78f;
+        float fov1stDeg = 66.0f;
+        float fov3rdDeg = 60.0f;
+        int fpsLimit = 60;
+        int timeOfDay = 0; // 0=DAY, 1=DUSK, 2=NIGHT
         bool enableCourse = true;
         bool rorDrag = false;
         bool vividTheme = false;
         bool enableSound = true;
+        bool spawnEngineOn = true;
+        bool enableKeyboard = true;
+        int keyBinds[KA_COUNT];
+        AppSettings() { resetBinds(); }
+        void resetBinds()
+        {
+            static const int def[KA_COUNT] = {
+                51, 47, 29, 32, 62, 44,
+                36, 43, 37, 45, 52, 54, 59,
+                42, 55, 56, 76, 41,
+                38, 48, 40, 31, 50, 30, 46, 35
+            };
+            for (int i = 0; i < KA_COUNT; i++) keyBinds[i] = def[i];
+        }
     };
 
     struct Actor
@@ -108,6 +150,7 @@ private:
         bool prevHandbrake = false;
         bool prevBrake = false;
         float starterTimer = 0.0f;
+        rorai::VehicleAI ai;
     };
 
     void loadSettings();
@@ -115,6 +158,7 @@ private:
 
     void layout();
     void drawMenu();
+    void drawRepoTab(float listTop, float listBottom, float m);
     void drawSettingsTab(float listTop, float listBottom, float m);
     void drawDrive(double dt);
     void drawButton(const Btn& b, bool pressed, bool active = false);
@@ -132,16 +176,20 @@ private:
     void loadActorAssets(Actor& a);
     unsigned loadTexByName(Actor& a, const std::string& texName, bool& outAlpha);
     unsigned resolveMaterial(Actor& a, const std::string& matName, bool& outTransp, bool& outAlphaTest, bool& outDbl);
-    bool spawnVehicle(size_t index, bool addToScene);
+    bool spawnVehicle(size_t index, bool addToScene, rorai::AIMode aiMode = rorai::AI_OFF);
+    std::string wpFilePath() const;
+    void loadMapWaypoints();
+    void saveMapWaypoints() const;
     bool selectMap(int mapIdx);
     void startMapLoadAsync(int mapIdx);
     void pollMapLoad();
     void rebuildPairCaches();
 
     void drawTexturedBatch(const float* verts, const uint16_t* idx, int idxCount, unsigned texId,
-                           float r, float g, float b, float a, bool alphaTest, int vertCount = -1);
+                           float r, float g, float b, float a, bool alphaTest, int vertCount = -1, const float* modelMat = nullptr);
     void drawStaticSub(unsigned vbo, unsigned ibo, int idxCount, unsigned texId, const float* matMvp,
-                       float r, float g, float b, float a, bool alphaTest);
+                       float r, float g, float b, float a, bool alphaTest, const float* modelMat = nullptr);
+    void drawFlares3D(const Actor& a);
     void uploadDynVBO(const void* data, size_t bytes);
     void uploadDynIBO(const void* data, size_t bytes);
     void drawTerrain();
@@ -165,7 +213,16 @@ private:
 
     State state_ = MENU;
     MenuTab menuTab_ = TAB_VEHICLES;
-    bool spawnAddMode_ = false;
+    int spawnMode_ = SP_REPLACE;
+    repo::RepoClient repo_;
+    bool showRepoKb_ = false;
+    bool showBindsMenu_ = false;
+    int captureBindIdx_ = -1;
+    double lightAnimSec_ = 0.0;
+    std::vector<rorai::Waypoint> waypoints_;
+    bool recWaypoints_ = false;
+    float lastWpX_ = 0.0f, lastWpZ_ = 0.0f;
+    bool hasLastWp_ = false;
     int selectedMapIdx_ = -1; // -1 = Flat Arena, >=0 = index in scan_.terrains
     sound::SoundEngine sound_;
     rorterr::LoadedTerrain terrain_;
@@ -196,13 +253,16 @@ private:
     float scroll_ = 0;
     std::vector<Btn> btns_;
     std::map<int, Touch> touches_;
+    bool keys_[256] = {false};
+    bool handbrakeToggle_ = false;
 
     bool gfxReady_ = false;
     unsigned prog3d_ = 0, progUI_ = 0, progTex_ = 0;
-    int loc3Pos_ = 0, loc3Col_ = 0, loc3Mvp_ = 0;
+    int loc3Pos_ = 0, loc3Col_ = 0, loc3Mvp_ = 0, loc3Amb_ = 0, loc3HeadPos_ = 0, loc3HeadDir_ = 0, loc3HeadRange_ = 0, loc3HeadPow_ = 0;
     int locUIPos_ = 0, locUICol_ = 0, locUIScr_ = 0;
-    int locTexPos_ = 0, locTexNorm_ = 0, locTexUV_ = 0, locTexMvp_ = 0, locTexSamp_ = 0, locTexCol_ = 0, locTexAlpha_ = 0;
-    unsigned whiteTex_ = 0, renderdashTex_ = 0, dynVbo_ = 0, dynIbo_ = 0;
+    int locTexPos_ = 0, locTexNorm_ = 0, locTexUV_ = 0, locTexMvp_ = 0, locTexModel_ = 0, locTexSamp_ = 0, locTexCol_ = 0, locTexAlpha_ = 0;
+    int locTexAmb_ = 0, locTexEmissive_ = 0, locTexHeadPos_ = 0, locTexHeadDir_ = 0, locTexHeadRange_ = 0, locTexHeadPow_ = 0;
+    unsigned whiteTex_ = 0, renderdashTex_ = 0, glowTex_ = 0, dynVbo_ = 0, dynIbo_ = 0;
     size_t dynVboCap_ = 0, dynIboCap_ = 0;
     std::vector<float> uiVerts_;
     std::vector<float> lineVerts_;
@@ -220,6 +280,9 @@ private:
     int camMode_ = CAM_CHASE;
     size_t cineIdx_ = 0;
     bool showWire_ = false;
+    bool showCtrlPanel_ = false;
+    bool showCmdPanel_ = false;
+    int cmdPage_ = 0;
 
     bool grabMode_ = false;
     bool holdGrab_ = false;

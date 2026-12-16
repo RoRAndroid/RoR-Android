@@ -321,6 +321,10 @@ inline float EvalAnimValue(const mini::SimAnim& a, const mini::RigSim& sim)
     case mini::SimAnim::TACHO:          v = sim.engineRpm(); break;
     case mini::SimAnim::GEAR_NEUTRAL:   v = (sim.gear() == 0) ? 1.0f : 0.0f; break;
     case mini::SimAnim::GEAR_REVERSE:   v = (sim.gear() < 0) ? 1.0f : 0.0f; break;
+    case mini::SimAnim::GEAR_FORWARD:   v = (sim.gear() == a.param) ? 1.0f : 0.0f; break;
+    case mini::SimAnim::IGNITION:       v = sim.engineContact() ? 1.0f : 0.0f; break;
+    case mini::SimAnim::DIFFLOCK:       v = sim.anyDiffLocked() ? 1.0f : 0.0f; break;
+    case mini::SimAnim::TORQUE:         v = sim.engineTorque(); break;
     case mini::SimAnim::SHIFT_BF:
     case mini::SimAnim::SEQ_SHIFT:
         v = (float)sim.gear();

@@ -110,8 +110,9 @@ class DriveEngine
 {
 public:
     enum AutoSelect { REAR, NEUTRAL, DRIVE, TWO, ONE, MANUALMODE };
+    enum GearboxMode { GB_AUTO = 0, GB_SEMI_AUTO = 1, GB_MANUAL = 2 };
 
-    void init(const EngineDef& d)
+    void init(const EngineDef& d, bool start_running = true)
     {
         // как в конструкторе Engine::Engine
         engine_torque_ = d.torque;
@@ -151,9 +152,14 @@ public:
         else if (clutch_force_ < 0) clutch_force_ = 10000.0f;
         electric_ = (type_ == 'e');
 
-        // как startEngine (машина появляется с заведённым двигателем в режиме AUTO)
-        contact_ = true; cur_rpm_ = idle_rpm_; running_ = true;
-        cur_gear_ = 1; autoselect_ = DRIVE;
+        tcase_ratio_ = 1.0f;
+        air_pressure_ = 0.0f;
+        has_air_ = (type_ == 't');
+        gearbox_mode_ = GB_AUTO;
+        shift_sound_pending_ = gearslide_pending_ = air_purge_pending_ = false;
+        starter_ = false;
+        if (start_running) startEngine();
+        else offStart();
     }
 
     // --- вход ---
@@ -162,7 +168,67 @@ public:
     void setWheelSpin(float rpm) { cur_wheel_rev_ = rpm; }
     void setBrake(float b) { brake_ = b; }
     void setRefWheelRevs(float rpm) { ref_wheel_rev_ = rpm; }
-    void autoShiftSet(AutoSelect m) { autoselect_ = m; updateShifts(); }
+    void autoShiftSet(AutoSelect m)
+    {
+        autoselect_ = m;
+        if (electric_ && autoselect_ > DRIVE) autoselect_ = DRIVE;
+        updateShifts();
+    }
+    void setManualClutch(float val)
+    {
+        if (gearbox_mode_ >= GB_MANUAL)
+        {
+            val = std::min(1.0f, std::max(0.0f, val));
+            cur_clutch_ = 1.0f - val;
+        }
+    }
+    void setTCaseRatio(float ratio)
+    {
+        if (ratio < 1.0f) return;
+        for (float& gr : gear_ratios_) gr /= tcase_ratio_;
+        tcase_ratio_ = ratio;
+        for (float& gr : gear_ratios_) gr *= tcase_ratio_;
+    }
+    void toggleContact() { contact_ = !contact_; }
+    void setContact(bool c) { contact_ = c; }
+    void setStarter(bool s) { starter_ = (s && contact_ && !running_); }
+    void startEngine()
+    {
+        offStart();
+        contact_ = true; cur_rpm_ = idle_rpm_; running_ = true;
+        if (gearbox_mode_ <= GB_SEMI_AUTO) cur_gear_ = 1;
+        if (gearbox_mode_ == GB_AUTO) autoselect_ = DRIVE;
+    }
+    void offStart()
+    {
+        air_pressure_ = 0.0f; autoselect_ = MANUALMODE;
+        contact_ = false; starter_ = false;
+        cur_acc_ = cur_clutch_ = cur_clutch_torque_ = cur_rpm_ = 0.0f;
+        cur_gear_ = 0; post_shifting_ = 0; running_ = false; shifting_ = 0; shift_val_ = 0;
+        if (gearbox_mode_ == GB_AUTO) autoselect_ = NEUTRAL;
+    }
+    void stopEngine() { running_ = false; }
+    void setGearboxMode(GearboxMode m)
+    {
+        gearbox_mode_ = m;
+        if (gearbox_mode_ == GB_AUTO)
+            autoselect_ = (cur_gear_ > 0) ? DRIVE : (cur_gear_ < 0 ? REAR : NEUTRAL);
+        else
+            autoselect_ = MANUALMODE;
+    }
+    void toggleGearboxMode() { setGearboxMode(static_cast<GearboxMode>(((int)gearbox_mode_ + 1) % 3)); }
+    void setHydropumpWork(float w) { hydropump_work_ = w; }
+    void shift(int val)
+    {
+        if (!val || cur_gear_ + val < -1 || cur_gear_ + val > num_gears_) return;
+        if (gearbox_mode_ < GB_MANUAL) { shift_val_ = val; shifting_ = 1; shift_clock_ = 0.0f; }
+        else
+        {
+            if (cur_clutch_ > 0.25f) gearslide_pending_ = true;
+            else { shift_sound_pending_ = true; cur_gear_ += val; }
+        }
+    }
+    void shiftTo(int g) { shift(g - cur_gear_); }
 
     // --- выход ---
     float torque() const { return cur_clutch_torque_; }     // момент на ведущих колёсах
@@ -172,11 +238,25 @@ public:
     float clutch() const { return cur_clutch_; }
     float acc() const { return cur_acc_; }
     bool running() const { return running_; }
+    bool contact() const { return contact_; }
+    bool starter() const { return starter_; }
+    bool isElectric() const { return electric_; }
+    GearboxMode gearboxMode() const { return gearbox_mode_; }
     AutoSelect autoselect() const { return autoselect_; }
     float maxRpm() const { return max_rpm_; }
     float idleRpm() const { return idle_rpm_; }
     float injectorRatio() const { return running_ ? std::max(idleMixture(), cur_acc_) : 0.0f; }
     bool isShifting() const { return shifting_ != 0; }
+    float crankFactor() const
+    {
+        float minW = idle_rpm_ * 1.1f;
+        float den = max_rpm_ - minW;
+        float r = (den > 1.0f) ? (cur_rpm_ - minW) / den : 1.0f;
+        return 5.0f * std::min(1.0f, std::max(0.0f, r));
+    }
+    bool consumeShiftSound() { bool v = shift_sound_pending_; shift_sound_pending_ = false; return v; }
+    bool consumeGearSlideSound() { bool v = gearslide_pending_; gearslide_pending_ = false; return v; }
+    bool consumeAirPurgeSound() { bool v = air_purge_pending_; air_purge_pending_ = false; return v; }
 
     // Один шаг двигателя (Engine::UpdateEngine). do_update — раз за кадр, как в RoR.
     void update(float dt, bool do_update)
@@ -184,10 +264,19 @@ public:
         float acc = cur_acc_;
         acc = std::max(idleMixture(), acc);
 
+        if (has_air_)
+        {
+            air_pressure_ += dt * cur_rpm_;
+            if (air_pressure_ > 50000.0f) { air_purge_pending_ = true; air_pressure_ = 0.0f; }
+        }
+
         float totaltorque = 0.0f;
         // торможение двигателем
         if (running_ && contact_) totaltorque += braking_torque_ * cur_rpm_ / max_rpm_ * (1.0f - cur_acc_);
         else if (!contact_ || !starter_) totaltorque += braking_torque_;
+
+        if (cur_rpm_ > 100.0f && hydropump_work_ > 0.0f)
+            totaltorque -= 8.0f * hydropump_work_ / (cur_rpm_ * 0.105f * dt);
 
         if (running_ && contact_ && cur_rpm_ < max_rpm_ * 1.25f)
         {
@@ -196,10 +285,24 @@ public:
         }
         // заглохание
         if (!electric_ && running_ && cur_rpm_ < stall_rpm_) running_ = false;
+        // запуск стартером (порт Engine::UpdateEngine)
+        if (contact_ && !running_)
+        {
+            if (electric_) { if (starter_) running_ = true; }
+            else
+            {
+                if (cur_rpm_ < idle_rpm_)
+                {
+                    if (starter_)
+                        totaltorque += engine_torque_ * std::exp(-2.7f * cur_rpm_ / std::max(1.0f, idle_rpm_)) - braking_torque_;
+                }
+                else { running_ = true; starter_ = false; }
+            }
+        }
         // сцепление
         if (cur_gear_) totaltorque -= cur_clutch_torque_ / gear_ratios_[cur_gear_ + 1];
         // интегрирование
-        cur_rpm_ += dt * totaltorque / inertia_;
+        cur_rpm_ += dt * totaltorque / std::max(0.1f, inertia_);
         // момент сцепления
         if (cur_gear_)
         {
@@ -212,84 +315,81 @@ public:
         else cur_clutch_torque_ = 0.0f;
         cur_rpm_ = std::max(0.0f, cur_rpm_);
 
-        // автоматическая коробка (режим AUTO)
-        if (shifting_)
+        if (gearbox_mode_ < GB_MANUAL)
         {
-            shift_clock_ += dt;
-            if (shift_val_)
+            if (shifting_)
             {
-                float declutch = std::min(shift_time_ - clutch_time_, clutch_time_);
-                if (shift_clock_ <= declutch)
+                shift_clock_ += dt;
+                if (shift_val_)
                 {
-                    float ratio = std::pow(1.0f - (shift_clock_ / declutch), 2);
-                    cur_clutch_ = std::min(ratio, cur_clutch_);
-                    cur_acc_ = std::min(ratio, auto_cur_acc_);
-                }
-                else
-                {
-                    if (autoselect_ != NEUTRAL)
+                    float declutch = std::min(shift_time_ - clutch_time_, clutch_time_);
+                    if (shift_clock_ <= declutch)
                     {
-                        cur_gear_ += shift_val_;
-                        cur_gear_ = std::max(-1, cur_gear_);
-                        cur_gear_ = std::min(cur_gear_, num_gears_);
+                        float ratio = (declutch > 1e-5f) ? std::pow(1.0f - (shift_clock_ / declutch), 2) : 0.0f;
+                        cur_clutch_ = std::min(ratio, cur_clutch_);
+                        cur_acc_ = std::min(ratio, auto_cur_acc_);
                     }
-                    shift_val_ = 0;
+                    else
+                    {
+                        shift_sound_pending_ = true;
+                        if (autoselect_ != NEUTRAL)
+                        {
+                            cur_gear_ += shift_val_;
+                            cur_gear_ = std::max(-1, std::min(cur_gear_, num_gears_));
+                        }
+                        shift_val_ = 0;
+                    }
                 }
-            }
-            if (shift_clock_ > shift_time_)
-            {
-                setAcc(auto_cur_acc_);
-                shifting_ = 0; post_shifting_ = 1; post_shift_clock_ = 0.0f;
-            }
-            else if (!shift_val_ && cur_gear_ && shift_clock_ >= (shift_time_ - clutch_time_))
-            {
-                float timer = shift_clock_ - (shift_time_ - clutch_time_);
-                float ratio = (clutch_time_ > 1e-5f) ? std::sqrt(std::max(0.0f, timer / clutch_time_)) : 1.0f;
-                cur_acc_ = (auto_cur_acc_ / 2.0f) * ratio;
-            }
-        }
-        if (post_shifting_)
-        {
-            post_shift_clock_ += dt;
-            if (post_shift_clock_ > post_shift_time_) post_shifting_ = 0;
-            else if (auto_cur_acc_ > 0.0f)
-            {
-                float ratio = post_shift_clock_ / post_shift_time_;
-                cur_acc_ = (auto_cur_acc_ / 2.0f) + (auto_cur_acc_ / 2.0f) * ratio;
-            }
-            else if (cur_gear_)
-            {
-                float spinner = cur_rpm_ / gear_ratios_[cur_gear_ + 1];
-                if (cur_wheel_rev_ > spinner)
+                if (shift_clock_ > shift_time_)
                 {
-                    float ratio = std::sqrt(post_shift_clock_ / post_shift_time_);
-                    cur_clutch_ = std::max(cur_clutch_, ratio);
+                    setAcc(auto_cur_acc_);
+                    shifting_ = 0; post_shifting_ = 1; post_shift_clock_ = 0.0f;
+                }
+                else if (!shift_val_ && cur_gear_ && shift_clock_ >= (shift_time_ - clutch_time_))
+                {
+                    float timer = shift_clock_ - (shift_time_ - clutch_time_);
+                    float ratio = (clutch_time_ > 1e-5f) ? std::sqrt(std::max(0.0f, timer / clutch_time_)) : 1.0f;
+                    cur_acc_ = (auto_cur_acc_ / 2.0f) * ratio;
                 }
             }
+            if (post_shifting_)
+            {
+                post_shift_clock_ += dt;
+                if (post_shift_clock_ > post_shift_time_) post_shifting_ = 0;
+                else if (auto_cur_acc_ > 0.0f)
+                {
+                    float ratio = post_shift_clock_ / post_shift_time_;
+                    cur_acc_ = (auto_cur_acc_ / 2.0f) + (auto_cur_acc_ / 2.0f) * ratio;
+                }
+                else if (cur_gear_)
+                {
+                    float spinner = cur_rpm_ / gear_ratios_[cur_gear_ + 1];
+                    if (cur_wheel_rev_ > spinner)
+                        cur_clutch_ = std::max(cur_clutch_, std::sqrt(post_shift_clock_ / post_shift_time_));
+                }
+            }
+            float declutchRPM = min_rpm_ * 0.75f + stall_rpm_ * 0.25f;
+            if (cur_gear_ == 0 || cur_rpm_ < declutchRPM) cur_clutch_ = 0.0f;
+            else if (cur_rpm_ < min_rpm_ && min_rpm_ > declutchRPM)
+            {
+                float c = (cur_rpm_ - declutchRPM) / (min_rpm_ - declutchRPM);
+                cur_clutch_ = std::min(c * c, cur_clutch_);
+            }
+            else if (!shift_val_ && cur_rpm_ > min_rpm_ && cur_clutch_ < 1.0f)
+            {
+                float threshold = 1.5f * enginePower(cur_rpm_) * std::fabs(gear_ratios_[2]);
+                float spinner = cur_rpm_ / gear_ratios_[cur_gear_ + 1];
+                float clutchTorque = (spinner - cur_wheel_rev_) * clutch_force_;
+                float reTorque = std::min(std::max(clutchTorque, -threshold), threshold) / gear_ratios_[cur_gear_ + 1];
+                float range = (max_rpm_ - min_rpm_) * 0.4f * std::sqrt(std::max(0.2f, acc));
+                float powerRatio = std::min((cur_rpm_ - min_rpm_) / range, 1.0f);
+                float engineTorque = enginePower(cur_rpm_) * std::min(cur_acc_, 0.9f) * powerRatio;
+                float torqueDiff = std::min(engineTorque, std::fabs(reTorque));
+                float c = (std::fabs(reTorque) > 1e-5f) ? (torqueDiff / reTorque) : 1.0f;
+                cur_clutch_ = std::max(cur_clutch_, c);
+            }
+            cur_clutch_ = std::max(0.0f, std::min(1.0f, cur_clutch_));
         }
-        // автосцепление
-        float declutchRPM = min_rpm_ * 0.75f + stall_rpm_ * 0.25f;
-        if (cur_gear_ == 0 || cur_rpm_ < declutchRPM) cur_clutch_ = 0.0f;
-        else if (cur_rpm_ < min_rpm_ && min_rpm_ > declutchRPM)
-        {
-            float c = (cur_rpm_ - declutchRPM) / (min_rpm_ - declutchRPM);
-            cur_clutch_ = std::min(c * c, cur_clutch_);
-        }
-        else if (!shift_val_ && cur_rpm_ > min_rpm_ && cur_clutch_ < 1.0f)
-        {
-            float threshold = 1.5f * enginePower(cur_rpm_) * std::fabs(gear_ratios_[2]);
-            float spinner = cur_rpm_ / gear_ratios_[cur_gear_ + 1];
-            float clutchTorque = (spinner - cur_wheel_rev_) * clutch_force_;
-            float reTorque = std::min(std::max(clutchTorque, -threshold), threshold) / gear_ratios_[cur_gear_ + 1];
-            float range = (max_rpm_ - min_rpm_) * 0.4f * std::sqrt(std::max(0.2f, acc));
-            float powerRatio = std::min((cur_rpm_ - min_rpm_) / range, 1.0f);
-            float engineTorque = enginePower(cur_rpm_) * std::min(cur_acc_, 0.9f) * powerRatio;
-            float torqueDiff = std::min(engineTorque, std::fabs(reTorque));
-            float c = (std::fabs(reTorque) > 1e-5f) ? (torqueDiff / reTorque) : 1.0f;
-            cur_clutch_ = std::max(cur_clutch_, c);
-        }
-        cur_clutch_ = std::max(0.0f, cur_clutch_);
-        cur_clutch_ = std::min(cur_clutch_, 1.0f);
 
         if (do_update && !shifting_ && !post_shifting_) autoShiftLogic(acc);
     }
@@ -320,13 +420,6 @@ private:
     }
     float idleMixture() const { return cur_rpm_ <= idle_rpm_ ? max_idle_mixture_ : min_idle_mixture_; }
 
-    void shift(int val)
-    {
-        if (!val || cur_gear_ + val < -1 || cur_gear_ + val > num_gears_) return;
-        shift_val_ = val; shifting_ = 1; shift_clock_ = 0.0f;
-    }
-    void shiftTo(int g) { shift(g - cur_gear_); }
-
     void updateShifts()
     {
         if (autoselect_ == MANUALMODE) return;
@@ -345,7 +438,7 @@ private:
     // Блок «gear hack» из UpdateEngine: когда переключать передачи
     void autoShiftLogic(float acc)
     {
-        if (!(!electric_ && (autoselect_ == DRIVE || autoselect_ == TWO) && cur_gear_ > 0)) return;
+        if (!(!electric_ && gearbox_mode_ == GB_AUTO && (autoselect_ == DRIVE || autoselect_ == TWO) && cur_gear_ > 0)) return;
         const float* gr = gear_ratios_.data();
         if ((cur_rpm_ > max_rpm_ - 100.0f && cur_gear_ > 1) || cur_wheel_rev_ * gr[cur_gear_ + 1] > max_rpm_ - 100.0f)
         {
@@ -442,20 +535,22 @@ private:
     }
 
     // параметры
-    float engine_torque_ = 0, diff_ratio_ = 1, min_rpm_ = 1000, max_rpm_ = 6000, braking_torque_ = 0;
+    float engine_torque_ = 0, diff_ratio_ = 1, tcase_ratio_ = 1.0f, min_rpm_ = 1000, max_rpm_ = 6000, braking_torque_ = 0;
     float idle_rpm_ = 800, stall_rpm_ = 300, inertia_ = 10, clutch_force_ = 10000;
     float clutch_time_ = 0.2f, shift_time_ = 0.5f, post_shift_time_ = 0.2f;
     float max_idle_mixture_ = 0.1f, min_idle_mixture_ = 0.0f;
     float full_range_ = 0, third_range_ = 0, half_range_ = 0;
-    char type_ = 't'; bool electric_ = false;
+    char type_ = 't'; bool electric_ = false, has_air_ = false;
     int num_gears_ = 0;
     std::vector<float> gear_ratios_;           // [R, N, 1, 2, ...], уже умножены на главную пару
     std::vector<std::pair<float, float>> curve_;
     // состояние
     bool contact_ = true, running_ = true, starter_ = false;
+    bool shift_sound_pending_ = false, gearslide_pending_ = false, air_purge_pending_ = false;
     float cur_rpm_ = 0, cur_acc_ = 0, auto_cur_acc_ = 0, cur_clutch_ = 0, cur_clutch_torque_ = 0, cur_engine_torque_ = 0;
-    float cur_wheel_rev_ = 0, ref_wheel_rev_ = 0, brake_ = 0;
+    float cur_wheel_rev_ = 0, ref_wheel_rev_ = 0, brake_ = 0, air_pressure_ = 0.0f, hydropump_work_ = 0.0f;
     int cur_gear_ = 0;
+    GearboxMode gearbox_mode_ = GB_AUTO;
     AutoSelect autoselect_ = DRIVE;
     int shifting_ = 0, shift_val_ = 0, post_shifting_ = 0;
     float shift_clock_ = 0, post_shift_clock_ = 0, shift_behaviour_ = 0;

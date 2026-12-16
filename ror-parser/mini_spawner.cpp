@@ -106,7 +106,25 @@ std::vector<mini::SimAnim> convertAnims(std::list<Animation> const& src)
         else if (a.source & Animation::SOURCE_SEQUENTIAL_SHIFT) sa.src = mini::SimAnim::SEQ_SHIFT;
         else if (a.source & Animation::SOURCE_GEAR_NEUTRAL) sa.src = mini::SimAnim::GEAR_NEUTRAL;
         else if (a.source & Animation::SOURCE_GEAR_REVERSE) sa.src = mini::SimAnim::GEAR_REVERSE;
-        else continue;
+        else if (a.source & Animation::SOURCE_IGNITION) sa.src = mini::SimAnim::IGNITION;
+        else if (a.source & Animation::SOURCE_DIFFLOCK) sa.src = mini::SimAnim::DIFFLOCK;
+        else if (a.source & Animation::SOURCE_TORQUE) sa.src = mini::SimAnim::TORQUE;
+        else if (a.source & (Animation::SOURCE_SHIFTERLIN | Animation::SOURCE_AUTOSHIFTERLIN)) sa.src = mini::SimAnim::SEQ_SHIFT;
+        else
+        {
+            bool foundMotor = false;
+            for (auto const& ms : a.motor_sources)
+            {
+                if (ms.source & Animation::MotorSource::SOURCE_GEAR_FORWARD)
+                {
+                    sa.src = mini::SimAnim::GEAR_FORWARD;
+                    sa.param = (int)ms.motor;
+                    foundMotor = true;
+                    break;
+                }
+            }
+            if (!foundMotor) continue;
+        }
 
         if (a.mode & Animation::MODE_ROTATION_X) sa.mode |= mini::SimAnim::ROT_X;
         if (a.mode & Animation::MODE_ROTATION_Y) sa.mode |= mini::SimAnim::ROT_Y;
@@ -413,6 +431,7 @@ mini::RigModel SpawnMini(Document& doc, int* out_warnings)
     mini::RigModel R;
     R.name = doc.name;
     R.disable_default_sounds = doc.disable_default_sounds;
+    R.lockgroup_default_nolock = doc.lockgroup_default_nolock;
     Ctx c; c.R = &R;
 
     // Выбираем root_module + первую секцию из sectionconfig (user_modules), как в RoR по умолчанию
@@ -440,6 +459,7 @@ mini::RigModel SpawnMini(Document& doc, int* out_warnings)
             s.name = n.id.Str();
             if (n.node_defaults && n.node_defaults->friction >= 0.0f) s.friction = n.node_defaults->friction;
             s.minimass = n.default_minimass ? n.default_minimass->min_mass_Kg : global_minimass;
+            s.lockgroup = R.lockgroup_default_nolock ? Lockgroup::LOCKGROUP_NOLOCK : Lockgroup::LOCKGROUP_DEFAULT;
             if (n.node_defaults && n.node_defaults->load_weight >= 0.0f)
             {
                 s.override_mass = true; s.loaded = true; s.override_weight = n.node_defaults->load_weight;
@@ -455,6 +475,42 @@ mini::RigModel SpawnMini(Document& doc, int* out_warnings)
         }
     }
 
+    size_t hookScanIdx = 0;
+    for (Document::Module* mp : mods)
+    {
+        for (const Node& n : mp->nodes)
+        {
+            int n1 = (int)hookScanIdx++;
+            unsigned int opts = n.options | (n.node_defaults ? n.node_defaults->options : 0u);
+            if (opts & Node::OPTION_h_HOOK_POINT)
+            {
+                if (n1 >= 0 && R.nodes.size() > 1)
+                {
+                    int n2 = (n1 == 0) ? 1 : 0;
+                    float k = n.beam_defaults ? n.beam_defaults->GetScaledSpringiness() : 9000000.0f;
+                    float d = n.beam_defaults ? n.beam_defaults->GetScaledDamping() * 0.1f : 1200.0f;
+                    int bi = addBeam(c, n1, n2, k, d);
+                    if (bi >= 0)
+                    {
+                        R.beams[bi].is_rope = true; R.beams[bi].L = HOOK_RANGE_DEFAULT;
+                        R.beams[bi].strength = n.beam_defaults ? n.beam_defaults->GetScaledBreakingThreshold() * 100.0f : 1e9f;
+                        mini::SimHook hk;
+                        hk.node = n1; hk.beam_idx = bi;
+                        hk.maxforce = HOOK_FORCE_DEFAULT; hk.lockrange = HOOK_RANGE_DEFAULT;
+                        hk.lockspeed = HOOK_SPEED_DEFAULT; hk.timer_preset = HOOK_LOCK_TIMER_DEFAULT;
+                        R.hooks.push_back(hk);
+                    }
+                }
+            }
+        }
+        for (const Lockgroup& lg : mp->lockgroups)
+            for (const Node::Ref& nr : lg.nodes)
+            {
+                int idx = resolveNode(c, nr);
+                if (idx >= 0) R.nodes[idx].lockgroup = lg.number;
+            }
+    }
+
     for (Document::Module* mp : mods)
     {
         for (Beam& b : mp->beams)
@@ -462,6 +518,16 @@ mini::RigModel SpawnMini(Document& doc, int* out_warnings)
             float k = b.defaults ? b.defaults->GetScaledSpringiness() : 9000000.0f;
             float d = b.defaults ? b.defaults->GetScaledDamping() : 12000.0f;
             int bi = addBeam(c, resolveNode(c, b.nodes[0]), resolveNode(c, b.nodes[1]), k, d);
+            if (bi >= 0)
+            {
+                mini::SimBeam& sb = R.beams[bi];
+                if (b.options & Beam::OPTION_r_ROPE) sb.is_rope = true;
+                if (b.options & Beam::OPTION_s_SUPPORT)
+                {
+                    sb.is_support = true;
+                    sb.longbound = (b.extension_break_limit > 0.0f) ? b.extension_break_limit : SUPPORT_BEAM_LIMIT_DEFAULT;
+                }
+            }
             if (bi >= 0 && b.defaults)
             {
                 mini::SimBeam& sb = R.beams[bi];
@@ -497,9 +563,111 @@ mini::RigModel SpawnMini(Document& doc, int* out_warnings)
         }
         for (Command2& cmd : mp->commands2)
         {
+            int n1 = resolveNode(c, cmd.nodes[0]), n2 = resolveNode(c, cmd.nodes[1]);
             float k = cmd.beam_defaults ? cmd.beam_defaults->GetScaledSpringiness() : 9000000.0f;
             float d = cmd.beam_defaults ? cmd.beam_defaults->GetScaledDamping() : 12000.0f;
-            addBeam(c, resolveNode(c, cmd.nodes[0]), resolveNode(c, cmd.nodes[1]), k, d);
+            int bi = addBeam(c, n1, n2, k, d);
+            if (bi < 0) continue;
+            if (cmd.option_r_rope) R.beams[bi].is_rope = true;
+            if (cmd.beam_defaults) R.beams[bi].strength = cmd.beam_defaults->GetScaledBreakingThreshold();
+
+            float center_len = (cmd.max_extension > cmd.max_contraction)
+                ? ((cmd.max_extension - cmd.max_contraction) * 0.5f + cmd.max_contraction)
+                : ((cmd.max_contraction - cmd.max_extension) * 0.5f + cmd.max_extension);
+            int stateIdx = R.num_command_states++;
+
+            mini::SimCommandBeam cbC;
+            cbC.key = (int)cmd.contract_key; cbC.beam_idx = bi; cbC.state_idx = stateIdx;
+            cbC.speed = cmd.shorten_rate; cbC.boundary = cmd.max_contraction; cbC.center = center_len;
+            cbC.engine_coupling = cmd.affect_engine; cbC.is_contraction = true;
+            cbC.force_restricted = cmd.option_f_not_faster; cbC.autocenter = cmd.option_c_auto_center;
+            cbC.needs_engine = cmd.needs_engine; cbC.is_1press = cmd.option_p_1press; cbC.is_1press_center = cmd.option_o_1press_center;
+
+            mini::SimCommandBeam cbE = cbC;
+            cbE.key = (int)cmd.extend_key; cbE.is_contraction = false;
+            cbE.speed = cmd.lengthen_rate; cbE.boundary = cmd.max_extension;
+
+            if (cbC.key >= 1 && cbC.key <= 96) R.command_beams.push_back(cbC);
+            if (cbE.key >= 1 && cbE.key <= 96) R.command_beams.push_back(cbE);
+
+            if (cmd.description != "hide" && cbC.key >= 1 && cbC.key <= 96 && cbE.key >= 1 && cbE.key <= 96)
+            {
+                bool exists = false;
+                for (auto& qp : R.command_pairs)
+                    if ((qp.key1 == cbC.key && qp.key2 == cbE.key) || (qp.key1 == cbE.key && qp.key2 == cbC.key))
+                    { exists = true; if (!cmd.description.empty()) qp.description = cmd.description; break; }
+                if (!exists) R.command_pairs.push_back({cbC.key, cbE.key, cmd.description});
+            }
+        }
+        auto addRot = [&](const Rotator& rt, float force, float tol, std::string desc) {
+            mini::SimRotator sr;
+            sr.axis1 = resolveNode(c, rt.axis_nodes[0]); sr.axis2 = resolveNode(c, rt.axis_nodes[1]);
+            for (int k = 0; k < 4; k++) { sr.nodes1[k] = resolveNode(c, rt.base_plate_nodes[k]); sr.nodes2[k] = resolveNode(c, rt.rotating_plate_nodes[k]); }
+            sr.rate = rt.rate; sr.left_key = (int)rt.spin_left_key; sr.right_key = (int)rt.spin_right_key;
+            sr.force = force; sr.tolerance = tol; sr.engine_coupling = rt.engine_coupling; sr.needs_engine = rt.needs_engine;
+            if (sr.axis1 >= 0 && sr.axis2 >= 0)
+            {
+                R.rotators.push_back(sr);
+                if (sr.left_key >= 1 && sr.left_key <= 96 && sr.right_key >= 1 && sr.right_key <= 96)
+                {
+                    bool exists = false;
+                    for (auto& qp : R.command_pairs)
+                        if ((qp.key1 == sr.left_key && qp.key2 == sr.right_key) || (qp.key1 == sr.right_key && qp.key2 == sr.left_key))
+                        { exists = true; if (!desc.empty()) qp.description = desc; break; }
+                    if (!exists) R.command_pairs.push_back({sr.left_key, sr.right_key, desc.empty() ? "Rotate" : desc});
+                }
+            }
+        };
+        for (const Rotator& rt : mp->rotators) addRot(rt, ROTATOR_FORCE_DEFAULT, ROTATOR_TOLERANCE_DEFAULT, "Rotate");
+        for (const Rotator2& rt : mp->rotators2) addRot(rt, rt.rotating_force, rt.tolerance, rt.description);
+
+        for (const Hook& hkDef : mp->hooks)
+        {
+            int hn = resolveNode(c, hkDef.node);
+            if (hn < 0) continue;
+            for (auto& hk : R.hooks)
+            {
+                if (hk.node != hn) continue;
+                hk.lockrange = hkDef.option_hook_range; hk.lockspeed = hkDef.option_speed_coef * HOOK_SPEED_DEFAULT;
+                hk.maxforce = hkDef.option_max_force; hk.group = hkDef.option_hookgroup; hk.lockgroup = hkDef.option_lockgroup;
+                hk.timer_preset = hkDef.option_timer; hk.min_length = hkDef.option_min_range_meters;
+                hk.selflock = hkDef.flag_self_lock; hk.nodisable = hkDef.flag_no_disable;
+                if (hkDef.flag_auto_lock) { hk.autolock = true; if (hk.group == -1) hk.group = -2; }
+                if (hkDef.flag_no_rope && hk.beam_idx >= 0) R.beams[hk.beam_idx].is_rope = false;
+                break;
+            }
+        }
+        for (const Ropable& rpDef : mp->ropables)
+        {
+            int rn = resolveNode(c, rpDef.node);
+            if (rn >= 0) R.ropables.push_back({rn, rpDef.group, rpDef.has_multilock});
+        }
+        for (const Tie& tiDef : mp->ties)
+        {
+            int rn = resolveNode(c, tiDef.root_node);
+            if (rn < 0 || R.nodes.size() < 2) continue;
+            int n2 = (rn == 0) ? 1 : 0;
+            float k = tiDef.beam_defaults ? tiDef.beam_defaults->GetScaledSpringiness() : 9000000.0f;
+            float d = tiDef.beam_defaults ? tiDef.beam_defaults->GetScaledDamping() : 12000.0f;
+            int bi = addBeam(c, rn, n2, k, d);
+            if (bi < 0) continue;
+            R.beams[bi].is_rope = true;
+            mini::SimTie st; st.root_node = rn; st.beam_idx = bi; st.group = tiDef.group;
+            st.contract_speed = tiDef.auto_shorten_rate; st.max_stress = tiDef.max_stress;
+            st.min_length = tiDef.min_length; st.max_reach = tiDef.max_reach_length;
+            st.no_self_lock = (tiDef.options & Tie::OPTION_s_DISABLE_SELF_LOCK) != 0;
+            R.ties.push_back(st);
+        }
+        for (const Rope& rpDef : mp->ropes)
+        {
+            int n1 = resolveNode(c, rpDef.root_node), n2 = resolveNode(c, rpDef.end_node);
+            if (n1 < 0 || n2 < 0) continue;
+            float k = rpDef.beam_defaults ? rpDef.beam_defaults->GetScaledSpringiness() : 9000000.0f;
+            float d = rpDef.beam_defaults ? rpDef.beam_defaults->GetScaledDamping() : 12000.0f;
+            int bi = addBeam(c, n1, n2, k, d);
+            if (bi < 0) continue;
+            R.beams[bi].is_rope = true;
+            R.ropes.push_back({n1, n2, bi, 0});
         }
     }
 
@@ -598,6 +766,12 @@ mini::RigModel SpawnMini(Document& doc, int* out_warnings)
             sp.rx = pr.rotation.x; sp.ry = pr.rotation.y; sp.rz = pr.rotation.z;
             sp.mesh_name = pr.mesh_name;
             sp.anims = convertAnims(pr.animations);
+            if (pr.special == RigDef::SpecialProp::BEACON)
+            { sp.beacon_type = 'b'; sp.br = pr.special_prop_beacon.color.r; sp.bg = pr.special_prop_beacon.color.g; sp.bb = pr.special_prop_beacon.color.b; }
+            else if (pr.special == RigDef::SpecialProp::REDBEACON)
+            { sp.beacon_type = 'r'; sp.br = 1.0f; sp.bg = 0.08f; sp.bb = 0.08f; }
+            else if (pr.special == RigDef::SpecialProp::LIGHTBAR)
+            { sp.beacon_type = 'p'; R.is_police = true; }
             if (pr.special == RigDef::SpecialProp::DASHBOARD_LEFT || pr.special == RigDef::SpecialProp::DASHBOARD_RIGHT)
             {
                 sp.has_dashboard = true;
@@ -619,8 +793,55 @@ mini::RigModel SpawnMini(Document& doc, int* out_warnings)
                     sp.wox = 0.67f; sp.woy = -0.61f; sp.woz = 0.24f;
                 }
             }
-            if (!sp.mesh_name.empty() || sp.has_dashboard) R.props.push_back(std::move(sp));
+            if (!sp.mesh_name.empty() || sp.has_dashboard || sp.beacon_type != 0) R.props.push_back(std::move(sp));
         }
+        auto addFlare = [&](FlareBase const& fl) {
+            int nref = resolveNode(c, fl.reference_node), nx = resolveNode(c, fl.node_axis_x), ny = resolveNode(c, fl.node_axis_y);
+            if (nref < 0 || nx < 0 || ny < 0) return;
+            mini::SimFlare sf;
+            sf.ref = nref; sf.nx = nx; sf.ny = ny; sf.ox = fl.offset.x; sf.oy = fl.offset.y; sf.oz = fl.offset.z;
+            bool usingDefMat = (fl.material_name.empty() || fl.material_name == "default");
+            RoR::FlareType ft = fl.type;
+            if (ft == RoR::FlareType::HEADLIGHT && !usingDefMat) ft = RoR::FlareType::TAIL_LIGHT;
+            switch (ft)
+            {
+            case RoR::FlareType::HEADLIGHT:     sf.type = mini::SimFlare::HEADLIGHT; sf.cr=1.0f; sf.cg=0.96f; sf.cb=0.86f; break;
+            case RoR::FlareType::HIGH_BEAM:     sf.type = mini::SimFlare::HIGH_BEAM; sf.cr=1.0f; sf.cg=0.98f; sf.cb=0.94f; break;
+            case RoR::FlareType::FOG_LIGHT:     sf.type = mini::SimFlare::FOG_LIGHT; sf.cr=1.0f; sf.cg=0.92f; sf.cb=0.65f; break;
+            case RoR::FlareType::SIDELIGHT:     sf.type = mini::SimFlare::SIDELIGHT; sf.cr=1.0f; sf.cg=0.68f; sf.cb=0.18f; break;
+            case RoR::FlareType::TAIL_LIGHT:    sf.type = mini::SimFlare::TAIL_LIGHT; sf.cr=1.0f; sf.cg=0.10f; sf.cb=0.08f; break;
+            case RoR::FlareType::BRAKE_LIGHT:   sf.type = mini::SimFlare::BRAKE_LIGHT; sf.cr=1.0f; sf.cg=0.08f; sf.cb=0.06f; break;
+            case RoR::FlareType::REVERSE_LIGHT: sf.type = mini::SimFlare::REVERSE_LIGHT; sf.cr=0.95f; sf.cg=0.97f; sf.cb=1.0f; break;
+            case RoR::FlareType::BLINKER_LEFT:  sf.type = mini::SimFlare::BLINKER_LEFT; sf.cr=1.0f; sf.cg=0.58f; sf.cb=0.06f; break;
+            case RoR::FlareType::BLINKER_RIGHT: sf.type = mini::SimFlare::BLINKER_RIGHT; sf.cr=1.0f; sf.cg=0.58f; sf.cb=0.06f; break;
+            case RoR::FlareType::USER:
+                if (fl.control_number == 12) { sf.type = mini::SimFlare::DASHBOARD; sf.cr=0.15f; sf.cg=0.95f; sf.cb=0.25f; }
+                else { sf.type = mini::SimFlare::USER; sf.control_num = std::max(0, fl.control_number - 1); sf.cr=1.0f; sf.cg=0.88f; sf.cb=0.55f; }
+                break;
+            case RoR::FlareType::DASHBOARD:     sf.type = mini::SimFlare::DASHBOARD; sf.cr=0.15f; sf.cg=0.95f; sf.cb=0.25f; break;
+            default: return;
+            }
+            if (!usingDefMat)
+            {
+                std::string lm = fl.material_name;
+                for (char& ch : lm) ch = (char)std::tolower((unsigned char)ch);
+                if (lm.find("red") != std::string::npos || lm.find("brake") != std::string::npos) { sf.cr=1.0f; sf.cg=0.10f; sf.cb=0.08f; }
+                else if (lm.find("blink") != std::string::npos || lm.find("amber") != std::string::npos || lm.find("orange") != std::string::npos) { sf.cr=1.0f; sf.cg=0.58f; sf.cb=0.06f; }
+                else if (lm.find("blue") != std::string::npos) { sf.cr=0.15f; sf.cg=0.45f; sf.cb=1.0f; }
+                else if (lm.find("green") != std::string::npos) { sf.cr=0.15f; sf.cg=0.95f; sf.cb=0.25f; }
+                else if (lm.find("white") != std::string::npos || lm.find("rev") != std::string::npos) { sf.cr=0.96f; sf.cg=0.98f; sf.cb=1.0f; }
+            }
+            int bd = fl.blink_delay_milis;
+            if (bd == -2) bd = (ft == RoR::FlareType::BLINKER_LEFT || ft == RoR::FlareType::BLINKER_RIGHT) ? -1 : 0;
+            sf.blink_delay = (bd == -1) ? 0.5f : (bd > 0 ? (float)bd / 1000.0f : 0.0f);
+            float sz = fl.size;
+            if (sz == -2.0f && ft == RoR::FlareType::HEADLIGHT) sz = 1.0f;
+            else if ((sz == -2.0f && ft != RoR::FlareType::HEADLIGHT) || sz <= 0.0f) sz = 0.5f;
+            sf.size = sz;
+            R.flares.push_back(sf);
+        };
+        for (Flare2 const& fl : mp->flares2) addFlare(fl);
+        for (Flare3 const& fl : mp->flares3) addFlare(fl);
         if (!mp->engine.empty())
         {
             const RigDef::Engine& e = mp->engine.back();
@@ -689,6 +910,23 @@ mini::RigModel SpawnMini(Document& doc, int* out_warnings)
             for (RigDef::DifferentialType t : ax.options) dd.kinds.push_back((char)t);
             if (dd.kinds.empty()) { dd.kinds.push_back('o'); dd.kinds.push_back('l'); }
             R.wheel_diffs.push_back(dd);
+        }
+        for (const RigDef::InterAxle& ia : mp->interaxles)
+        {
+            if (ia.a1 == ia.a2 || std::min(ia.a1, ia.a2) < 0 || std::max(ia.a1, ia.a2) >= (int)R.wheel_diffs.size()) continue;
+            mini::DiffDef dd; dd.a = ia.a1; dd.b = ia.a2;
+            for (RigDef::DifferentialType t : ia.options) dd.kinds.push_back((char)t);
+            if (dd.kinds.empty()) dd.kinds.push_back('l');
+            R.axle_diffs.push_back(dd);
+        }
+        if (!mp->transfercase.empty())
+        {
+            const RigDef::TransferCase& tc = mp->transfercase.back();
+            if (tc.a1 != tc.a2 && tc.a1 >= 0 && std::max(tc.a1, tc.a2) < (int)R.wheel_diffs.size() && (tc.a2 >= 0 || tc.has_2wd))
+            {
+                R.transfercase.present = true; R.transfercase.a1 = tc.a1; R.transfercase.a2 = tc.a2;
+                R.transfercase.has_2wd = tc.has_2wd; R.transfercase.has_2wd_lo = tc.has_2wd_lo; R.transfercase.gear_ratios = tc.gear_ratios;
+            }
         }
         if (!mp->cameras.empty())
         {
