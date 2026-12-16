@@ -311,6 +311,12 @@ void Game::loadSettings()
             else if (k == "enableSound") cfg_.enableSound = (std::atoi(v.c_str()) != 0);
             else if (k == "spawnEngineOn") cfg_.spawnEngineOn = (std::atoi(v.c_str()) != 0);
             else if (k == "enableKeyboard") cfg_.enableKeyboard = (std::atoi(v.c_str()) != 0);
+            else if (k == "mpHost") cfg_.mpHost = v;
+            else if (k == "mpPort") { cfg_.mpPort = std::max(1, std::min(65535, std::atoi(v.c_str()))); mpPortStr_ = std::to_string(cfg_.mpPort); }
+            else if (k == "mpUser") cfg_.mpUser = v;
+            else if (k == "mpPass") cfg_.mpPass = v;
+            else if (k == "mpToken") cfg_.mpToken = v;
+            else if (k == "mpCollisions") cfg_.mpCollisions = (std::atoi(v.c_str()) != 0);
             else if (k.rfind("bind_", 0) == 0)
             {
                 int idx = std::atoi(k.c_str() + 5), kc = std::atoi(v.c_str());
@@ -338,7 +344,13 @@ void Game::saveSettings() const
           << "vividTheme=" << (cfg_.vividTheme ? 1 : 0) << "\n"
           << "enableSound=" << (cfg_.enableSound ? 1 : 0) << "\n"
           << "spawnEngineOn=" << (cfg_.spawnEngineOn ? 1 : 0) << "\n"
-          << "enableKeyboard=" << (cfg_.enableKeyboard ? 1 : 0) << "\n";
+          << "enableKeyboard=" << (cfg_.enableKeyboard ? 1 : 0) << "\n"
+          << "mpHost=" << cfg_.mpHost << "\n"
+          << "mpPort=" << cfg_.mpPort << "\n"
+          << "mpUser=" << cfg_.mpUser << "\n"
+          << "mpPass=" << cfg_.mpPass << "\n"
+          << "mpToken=" << cfg_.mpToken << "\n"
+          << "mpCollisions=" << (cfg_.mpCollisions ? 1 : 0) << "\n";
         for (int i = 0; i < KA_COUNT; i++) f << "bind_" << i << "=" << cfg_.keyBinds[i] << "\n";
         if (f.good()) return;
     }
@@ -1564,7 +1576,7 @@ bool Game::spawnVehicle(size_t index, bool addToScene, rorai::AIMode aiMode)
 
     if (!addToScene)
     {
-        for (Actor& a : actors_) clearActorAssets(a);
+        for (Actor& a : actors_) { if (!a.isRemote && a.netStreamId) net_.unregisterStream(a.netStreamId); clearActorAssets(a); }
         actors_.clear();
     }
 
@@ -1604,6 +1616,14 @@ bool Game::spawnVehicle(size_t index, bool addToScene, rorai::AIMode aiMode)
     }
     showCtrlPanel_ = false; showCmdPanel_ = false; cmdPage_ = 0;
     std::memset(keys_, 0, sizeof(keys_)); handbrakeToggle_ = false;
+
+    if (net_.state() == rornet::NetClient::ST_CONNECTED)
+    {
+        size_t sl = e.source.find_last_of("/\\");
+        std::string bname = (sl == std::string::npos) ? e.source : e.source.substr(sl + 1);
+        std::string bq = e.inner.empty() ? bname : (bname + ":" + e.inner);
+        a.netStreamId = net_.registerActorStream(bq, a.model.section_config);
+    }
 
     int prevActive = activeActor_;
     actors_.push_back(std::move(a));
@@ -1712,7 +1732,19 @@ void Game::layout()
         btns_.push_back({{r3x, row3y, topW * 0.78f, topH}, "CTRL", B_CTRL_TOG, ST_GEAR});
         r3x += topW * 0.78f + pad * 0.6f;
         if (act && !act->sim.commandPairs().empty())
+        {
             btns_.push_back({{r3x, row3y, topW * 0.78f, topH}, "CMD", B_CMD_TOG, ST_HAND});
+            r3x += topW * 0.78f + pad * 0.6f;
+        }
+        if (net_.state() == rornet::NetClient::ST_CONNECTED)
+        {
+            btns_.push_back({{r3x, row3y, topW * 0.85f, topH}, "CHAT", B_CHAT_TOG, showChatInput_ ? ST_GAS : ST_ACCENT});
+            if (showChatInput_)
+            {
+                addOnScreenKb(H_ - 72 * sc_ - 126 * sc_, m);
+                btns_.push_back({{W_ - m - 90 * sc_, H_ - 72 * sc_ - 162 * sc_, 90 * sc_, 32 * sc_}, "SEND", B_CHAT_SEND, ST_GAS});
+            }
+        }
 
         if (showCtrlPanel_ && act)
         {
@@ -1800,12 +1832,13 @@ void Game::layout()
     else
     {
         float bh = 38 * sc_;
-        float tabW = 86 * sc_;
+        float tabW = 74 * sc_;
         float tabY = 48 * sc_;
         btns_.push_back({{m, tabY, tabW, bh}, "VEHICLES", B_TAB_VEH, ST_ACCENT});
-        btns_.push_back({{m + (tabW + 6 * sc_), tabY, tabW, bh}, "MAPS", B_TAB_MAPS, ST_ACCENT});
-        btns_.push_back({{m + (tabW + 6 * sc_) * 2, tabY, tabW, bh}, "REPO", B_TAB_REPO, ST_ACCENT});
-        btns_.push_back({{m + (tabW + 6 * sc_) * 3, tabY, tabW, bh}, "SETTINGS", B_TAB_SET, ST_ACCENT});
+        btns_.push_back({{m + (tabW + 5 * sc_), tabY, tabW, bh}, "MAPS", B_TAB_MAPS, ST_ACCENT});
+        btns_.push_back({{m + (tabW + 5 * sc_) * 2, tabY, tabW, bh}, "MULTI", B_TAB_MULTI, net_.state() == rornet::NetClient::ST_CONNECTED ? ST_GAS : ST_ACCENT});
+        btns_.push_back({{m + (tabW + 5 * sc_) * 3, tabY, tabW, bh}, "REPO", B_TAB_REPO, ST_ACCENT});
+        btns_.push_back({{m + (tabW + 5 * sc_) * 4, tabY, tabW, bh}, "SETTINGS", B_TAB_SET, ST_ACCENT});
 
         btns_.push_back({{W_ - m - 110 * sc_, m, 110 * sc_, bh}, "RESCAN", B_RESCAN, ST_DEFAULT});
         if (!storageOk) btns_.push_back({{W_ - m * 2 - 110 * sc_ - 185 * sc_, m, 185 * sc_, bh}, "ALLOW STORAGE", B_PERM, ST_HAND});
@@ -1858,34 +1891,38 @@ void Game::layout()
                 }
                 btns_.push_back({{W_ - m - refW, rowY, refW, 34 * sc_}, "REFRESH", B_REPO_REF, ST_GEAR});
 
-                if (showRepoKb_)
-                {
-                    float kbH = 128 * sc_, footerH = 72 * sc_;
-                    float y0 = H_ - footerH - kbH + 4 * sc_;
-                    float kh = 28 * sc_, gap = 3 * sc_;
-                    static const char* rows[3] = {"1234567890", "qwertyuiop", "asdfghjkl"};
-                    for (int ri = 0; ri < 3; ri++)
-                    {
-                        const char* rstr = rows[ri];
-                        int n = (int)std::strlen(rstr);
-                        float kw = std::min(46 * sc_, (W_ - 2 * m - (n - 1) * gap) / (float)n);
-                        float sx = (W_ - (kw * n + (n - 1) * gap)) * 0.5f;
-                        for (int ci = 0; ci < n; ci++)
-                            btns_.push_back({{sx + ci * (kw + gap), y0 + ri * (kh + gap), kw, kh}, std::string(1, rstr[ci]), B_KB_CHAR_BASE + rstr[ci], ST_DEFAULT});
-                    }
-                    const char* r4 = "zxcvbnm";
-                    int n4 = 7;
-                    float kw = 40 * sc_, spW = 68 * sc_, bkW = 60 * sc_, dnW = 64 * sc_;
-                    float tot4 = n4 * kw + spW + bkW + dnW + 9 * gap;
-                    float sx = (W_ - tot4) * 0.5f, y3 = y0 + 3 * (kh + gap);
-                    for (int ci = 0; ci < n4; ci++)
-                        btns_.push_back({{sx + ci * (kw + gap), y3, kw, kh}, std::string(1, r4[ci]), B_KB_CHAR_BASE + r4[ci], ST_DEFAULT});
-                    sx += n4 * (kw + gap);
-                    btns_.push_back({{sx, y3, spW, kh}, "SPACE", B_KB_CHAR_BASE + ' ', ST_DEFAULT}); sx += spW + gap;
-                    btns_.push_back({{sx, y3, bkW, kh}, "DEL", B_KB_BKSP, ST_DANGER}); sx += bkW + gap;
-                    btns_.push_back({{sx, y3, dnW, kh}, "DONE", B_KB_DONE, ST_GAS});
-                }
+                if (showRepoKb_) addOnScreenKb(H_ - 72 * sc_ - 126 * sc_, m);
             }
+        }
+        else if (menuTab_ == TAB_MULTI)
+        {
+            float rowY = tabY + bh + 10 * sc_, sbW = 92 * sc_;
+            btns_.push_back({{m, rowY, sbW, 34 * sc_}, "SERVERS", B_MP_SUB_SRV, mpSubTab_ == 0 ? ST_GEAR : ST_DEFAULT});
+            btns_.push_back({{m + sbW + 6 * sc_, rowY, sbW, 34 * sc_}, "DIRECT", B_MP_SUB_DIR, mpSubTab_ == 1 ? ST_GEAR : ST_DEFAULT});
+            btns_.push_back({{m + (sbW + 6 * sc_) * 2, rowY, sbW, 34 * sc_}, "PROFILE", B_MP_SUB_PROF, mpSubTab_ == 2 ? ST_GEAR : ST_DEFAULT});
+            if (net_.state() != rornet::NetClient::ST_OFFLINE)
+                btns_.push_back({{W_ - m - 122 * sc_, rowY, 122 * sc_, 34 * sc_}, "DISCONNECT", B_MP_DISC, ST_DANGER});
+            else if (mpSubTab_ == 0)
+                btns_.push_back({{W_ - m - 102 * sc_, rowY, 102 * sc_, 34 * sc_}, "REFRESH", B_MP_REF, ST_ACCENT});
+
+            float listTop = 136 * sc_;
+            if (mpSubTab_ == 1)
+            {
+                float rw = 160 * sc_, rh = 30 * sc_, rx = W_ - m - rw - 10 * sc_;
+                btns_.push_back({{rx, listTop + 2 * sc_, rw, rh}, mpEditField_ == 1 ? "EDITING" : "EDIT HOST", B_MP_ED_HOST, mpEditField_ == 1 ? ST_HAND : ST_ACCENT});
+                btns_.push_back({{rx, listTop + 40 * sc_, rw, rh}, mpEditField_ == 2 ? "EDITING" : "EDIT PORT", B_MP_ED_PORT, mpEditField_ == 2 ? ST_HAND : ST_ACCENT});
+                btns_.push_back({{rx, listTop + 78 * sc_, rw, rh}, mpEditField_ == 3 ? "EDITING" : "EDIT PASS", B_MP_ED_PASS, mpEditField_ == 3 ? ST_HAND : ST_ACCENT});
+                if (net_.state() == rornet::NetClient::ST_OFFLINE)
+                    btns_.push_back({{m, listTop + 120 * sc_, 165 * sc_, 36 * sc_}, "JOIN SERVER", B_MP_JOIN, ST_GAS});
+            }
+            else if (mpSubTab_ == 2)
+            {
+                float rw = 160 * sc_, rh = 30 * sc_, rx = W_ - m - rw - 10 * sc_;
+                btns_.push_back({{rx, listTop + 2 * sc_, rw, rh}, mpEditField_ == 4 ? "EDITING" : "EDIT NICK", B_MP_ED_USER, mpEditField_ == 4 ? ST_HAND : ST_ACCENT});
+                btns_.push_back({{rx, listTop + 40 * sc_, rw, rh}, mpEditField_ == 5 ? "EDITING" : "EDIT TOKEN", B_MP_ED_TOK, mpEditField_ == 5 ? ST_HAND : ST_ACCENT});
+                btns_.push_back({{rx, listTop + 78 * sc_, rw, rh}, cfg_.mpCollisions ? "ON" : "OFF", B_MP_COL, ST_ACCENT});
+            }
+            if (mpEditField_ > 0) addOnScreenKb(H_ - 72 * sc_ - 126 * sc_, m);
         }
         else if (menuTab_ == TAB_SETTINGS)
         {
@@ -2062,13 +2099,43 @@ void Game::buttonPressed(int id)
     case B_RESCAN: rescan(); break;
     case B_PERM: if (requestStorage) requestStorage(); break;
 
-    case B_TAB_VEH:  menuTab_ = TAB_VEHICLES; showRepoKb_ = false; showBindsMenu_ = false; captureBindIdx_ = -1; scroll_ = 0; break;
-    case B_TAB_MAPS: menuTab_ = TAB_MAPS; showRepoKb_ = false; showBindsMenu_ = false; captureBindIdx_ = -1; scroll_ = 0; break;
+    case B_TAB_VEH:  menuTab_ = TAB_VEHICLES; showRepoKb_ = false; mpEditField_ = 0; showBindsMenu_ = false; captureBindIdx_ = -1; scroll_ = 0; break;
+    case B_TAB_MAPS: menuTab_ = TAB_MAPS; showRepoKb_ = false; mpEditField_ = 0; showBindsMenu_ = false; captureBindIdx_ = -1; scroll_ = 0; break;
+    case B_TAB_MULTI:
+        menuTab_ = TAB_MULTI; showRepoKb_ = false; mpEditField_ = 0; showBindsMenu_ = false; captureBindIdx_ = -1; scroll_ = 0;
+        if (net_.servers_.empty() && !net_.listBusy()) net_.refreshServers();
+        break;
     case B_TAB_REPO:
-        menuTab_ = TAB_REPO; showRepoKb_ = false; showBindsMenu_ = false; captureBindIdx_ = -1; scroll_ = 0;
+        menuTab_ = TAB_REPO; showRepoKb_ = false; mpEditField_ = 0; showBindsMenu_ = false; captureBindIdx_ = -1; scroll_ = 0;
         if (!repo_.loaded() && !repo_.busy()) repo_.refreshList();
         break;
-    case B_TAB_SET:  menuTab_ = TAB_SETTINGS; showRepoKb_ = false; captureBindIdx_ = -1; scroll_ = 0; break;
+    case B_TAB_SET:  menuTab_ = TAB_SETTINGS; showRepoKb_ = false; mpEditField_ = 0; captureBindIdx_ = -1; scroll_ = 0; break;
+    case B_MP_SUB_SRV: mpSubTab_ = 0; mpEditField_ = 0; scroll_ = 0; break;
+    case B_MP_SUB_DIR: mpSubTab_ = 1; mpEditField_ = 0; scroll_ = 0; break;
+    case B_MP_SUB_PROF: mpSubTab_ = 2; mpEditField_ = 0; scroll_ = 0; break;
+    case B_MP_REF: net_.refreshServers(); scroll_ = 0; break;
+    case B_MP_JOIN:
+        mpEditField_ = 0; saveSettings();
+        net_.connectTo(cfg_.mpHost, cfg_.mpPort, cfg_.mpUser, cfg_.mpPass, cfg_.mpToken);
+        break;
+    case B_MP_DISC:
+        net_.disconnect();
+        for (int i = (int)actors_.size() - 1; i >= 0; i--)
+        {
+            if (actors_[i].isRemote) { clearActorAssets(actors_[i]); actors_.erase(actors_.begin() + i); }
+            else actors_[i].netStreamId = 0;
+        }
+        activeActor_ = std::max(0, std::min(activeActor_, (int)actors_.size() - 1));
+        rebuildPairCaches();
+        break;
+    case B_MP_ED_HOST: mpEditField_ = (mpEditField_ == 1) ? 0 : 1; break;
+    case B_MP_ED_PORT: mpEditField_ = (mpEditField_ == 2) ? 0 : 2; break;
+    case B_MP_ED_PASS: mpEditField_ = (mpEditField_ == 3) ? 0 : 3; break;
+    case B_MP_ED_USER: mpEditField_ = (mpEditField_ == 4) ? 0 : 4; break;
+    case B_MP_ED_TOK:  mpEditField_ = (mpEditField_ == 5) ? 0 : 5; break;
+    case B_MP_COL: cfg_.mpCollisions = !cfg_.mpCollisions; saveSettings(); break;
+    case B_CHAT_TOG: showChatInput_ = !showChatInput_; if (showChatInput_) chatTimer_ = 8.0f; break;
+    case B_CHAT_SEND: keySubmit(); break;
     case B_SPAWN_MODE: spawnMode_ = (spawnMode_ + 1) % 4; break;
     case B_REPO_REF: repo_.closeDetail(); repo_.refreshList(); scroll_ = 0; break;
     case B_REPO_CAT: repo_.cycleCategory(); scroll_ = 0; break;
@@ -2078,7 +2145,8 @@ void Game::buttonPressed(int id)
     case B_REPO_BACK: repo_.closeDetail(); scroll_ = 0; break;
     case B_KB_BKSP: keyBackspace(); break;
     case B_KB_CLR: repo_.search_.clear(); repo_.applyFilterAndSort(); scroll_ = 0; break;
-    case B_KB_DONE: showRepoKb_ = false; break;
+    case B_KB_DONE: showRepoKb_ = false; mpEditField_ = 0; showChatInput_ = false; saveSettings(); break;
+    case B_KB_SHIFT: kbShift_ = !kbShift_; break;
     case B_AI_TOG:
         if (!actors_.empty())
         {
@@ -2196,22 +2264,51 @@ void Game::buttonPressed(int id)
 
 void Game::keyChar(char ch)
 {
+    if (showChatInput_ && chatInput_.size() < 96) { chatInput_.push_back(ch); chatTimer_ = 8.0f; return; }
+    if (menuTab_ == TAB_MULTI && mpEditField_ > 0)
+    {
+        if (mpEditField_ == 1 && cfg_.mpHost.size() < 64) cfg_.mpHost.push_back(ch);
+        else if (mpEditField_ == 2 && mpPortStr_.size() < 5 && ch >= '0' && ch <= '9')
+        { mpPortStr_.push_back(ch); cfg_.mpPort = std::max(1, std::min(65535, std::atoi(mpPortStr_.c_str()))); }
+        else if (mpEditField_ == 3 && cfg_.mpPass.size() < 40) cfg_.mpPass.push_back(ch);
+        else if (mpEditField_ == 4 && cfg_.mpUser.size() < 32) cfg_.mpUser.push_back(ch);
+        else if (mpEditField_ == 5 && cfg_.mpToken.size() < 64) cfg_.mpToken.push_back(ch);
+        return;
+    }
     if (menuTab_ == TAB_REPO && !repo_.inDetail() && repo_.search_.size() < 32)
     {
-        repo_.search_.push_back(ch);
-        repo_.applyFilterAndSort();
-        scroll_ = 0;
+        repo_.search_.push_back(ch); repo_.applyFilterAndSort(); scroll_ = 0;
     }
 }
 
 void Game::keyBackspace()
 {
+    if (showChatInput_) { if (!chatInput_.empty()) chatInput_.pop_back(); chatTimer_ = 8.0f; return; }
+    if (menuTab_ == TAB_MULTI && mpEditField_ > 0)
+    {
+        if (mpEditField_ == 1 && !cfg_.mpHost.empty()) cfg_.mpHost.pop_back();
+        else if (mpEditField_ == 2 && !mpPortStr_.empty())
+        { mpPortStr_.pop_back(); cfg_.mpPort = mpPortStr_.empty() ? 12000 : std::max(1, std::min(65535, std::atoi(mpPortStr_.c_str()))); }
+        else if (mpEditField_ == 3 && !cfg_.mpPass.empty()) cfg_.mpPass.pop_back();
+        else if (mpEditField_ == 4 && !cfg_.mpUser.empty()) cfg_.mpUser.pop_back();
+        else if (mpEditField_ == 5 && !cfg_.mpToken.empty()) cfg_.mpToken.pop_back();
+        return;
+    }
     if (menuTab_ == TAB_REPO && !repo_.inDetail() && !repo_.search_.empty())
     {
-        repo_.search_.pop_back();
-        repo_.applyFilterAndSort();
-        scroll_ = 0;
+        repo_.search_.pop_back(); repo_.applyFilterAndSort(); scroll_ = 0;
     }
+}
+
+void Game::keySubmit()
+{
+    if (showChatInput_)
+    {
+        if (!chatInput_.empty()) { net_.sendChat(chatInput_); chatInput_.clear(); }
+        showChatInput_ = false; chatTimer_ = 8.0f; return;
+    }
+    if (menuTab_ == TAB_MULTI && mpEditField_ > 0) { mpEditField_ = 0; saveSettings(); }
+    if (showRepoKb_) showRepoKb_ = false;
 }
 
 void Game::keyEvent(int kc, bool down)
@@ -2352,15 +2449,24 @@ void Game::touch(int id, int action, float x, float y)
             }
             else if (menuTab_ == TAB_REPO && !repo_.inDetail() && !repo_.busy())
             {
-                float listTop = 136 * sc_;
-                float rowH = 58 * sc_;
+                float listTop = 136 * sc_, rowH = 58 * sc_;
                 float listBottom = H_ - 72 * sc_ - (showRepoKb_ ? 132 * sc_ : 0.0f);
                 int row = (int)((y - listTop + scroll_) / rowH);
                 if (y >= listTop && y <= listBottom && row >= 0 && row < (int)repo_.filtered_.size())
+                { showRepoKb_ = false; scroll_ = 0; repo_.openResource(repo_.filtered_[row], dirs_); }
+            }
+            else if (menuTab_ == TAB_MULTI && mpSubTab_ == 0 && !net_.listBusy() && net_.state() == rornet::NetClient::ST_OFFLINE)
+            {
+                float listTop = 136 * sc_, rowH = 54 * sc_, listBottom = H_ - 72 * sc_;
+                int row = (int)((y - listTop + scroll_) / rowH);
+                if (y >= listTop && y <= listBottom && row >= 0 && row < (int)net_.servers_.size())
                 {
-                    showRepoKb_ = false;
-                    scroll_ = 0;
-                    repo_.openResource(repo_.filtered_[row], dirs_);
+                    const auto& sv = net_.servers_[row];
+                    cfg_.mpHost = sv.ip; cfg_.mpPort = sv.port; mpPortStr_ = std::to_string(sv.port);
+                    saveSettings();
+                    if (sv.compatible && !sv.hasPassword)
+                        net_.connectTo(cfg_.mpHost, cfg_.mpPort, cfg_.mpUser, cfg_.mpPass, cfg_.mpToken);
+                    else { mpSubTab_ = 1; scroll_ = 0; }
                 }
             }
         }
@@ -2385,11 +2491,13 @@ bool Game::back()
 {
     if (state_ == DRIVE)
     {
+        if (showChatInput_) { showChatInput_ = false; return true; }
         grabNode_ = -1; grabTouchId_ = -1; holdGrab_ = false;
         if (!actors_.empty()) actors_[activeActor_].sim.active_grab.node = -1;
         state_ = MENU;
         return true;
     }
+    if (state_ == MENU && menuTab_ == TAB_MULTI && mpEditField_ > 0) { mpEditField_ = 0; saveSettings(); return true; }
     if (state_ == MENU && menuTab_ == TAB_SETTINGS && showBindsMenu_)
     {
         if (captureBindIdx_ >= 0) { captureBindIdx_ = -1; return true; }
@@ -2450,6 +2558,7 @@ void Game::updateControls()
 
     for (size_t i = 0; i < actors_.size(); i++)
     {
+        if (actors_[i].isRemote) continue;
         if ((int)i == activeActor_ && actors_[i].ai.mode == rorai::AI_OFF)
         {
             actors_[i].sim.controls = ctl;
@@ -2509,16 +2618,19 @@ void Game::stepPhysics(double dt)
         size_t pi = 0;
         for (size_t i = 0; i < actors_.size(); i++)
             for (size_t j = i + 1; j < actors_.size(); j++, pi++)
+            {
+                if (!cfg_.mpCollisions && (actors_[i].isRemote || actors_[j].isRemote)) continue;
                 if (pi < pairCaches_.size() && !actors_[i].unstable && !actors_[j].unstable)
                     mini::CollideVehicles(actors_[i].sim, actors_[j].sim, pairCaches_[pi], rebuildPairs);
+            }
 
         std::vector<mini::RigSim*> sims;
         sims.reserve(actors_.size());
-        for (Actor& a : actors_) sims.push_back(&a.sim);
+        for (Actor& a : actors_) if (!a.isRemote) sims.push_back(&a.sim);
         mini::StepActorLinks(sims, mini::kPhysicsDt);
 
         for (Actor& a : actors_)
-            if (!a.unstable) a.sim.step();
+            if (!a.unstable && !a.isRemote) a.sim.step();
 
         accum_ -= mini::kPhysicsDt;
         steps++;
@@ -2721,6 +2833,10 @@ void Game::drawMenu()
             text(m, listTop + rowH + 12 * sc_, "Tip: put RoR map .zip files (.terrn2) into /sdcard/RoR-Android/terrains (or mods) and press RESCAN.",
                  1.4f * sc_, 0.72f, 0.80f, 0.90f);
     }
+    else if (menuTab_ == TAB_MULTI)
+    {
+        drawMultiTab(136 * sc_, listBottom, m);
+    }
     else if (menuTab_ == TAB_REPO)
     {
         drawRepoTab(136 * sc_, listBottom, m);
@@ -2732,7 +2848,7 @@ void Game::drawMenu()
 
     rect(0, listBottom, (float)W_, footerH, 0.05f, 0.07f, 0.11f, 0.97f);
     rect(0, listBottom, (float)W_, 1.5f * sc_, 0.25f, 0.35f, 0.48f, 0.8f);
-    std::string st = gfxError_.empty() ? (menuTab_ == TAB_REPO ? repo_.status_ : status_) : ("GRAPHICS ERROR:\n" + gfxError_);
+    std::string st = gfxError_.empty() ? (menuTab_ == TAB_REPO ? repo_.status_ : (menuTab_ == TAB_MULTI ? (mpSubTab_ == 0 && net_.state() == rornet::NetClient::ST_OFFLINE ? net_.listStatus_ : net_.status()) : status_)) : ("GRAPHICS ERROR:\n" + gfxError_);
     if ((mapLoading_.load() || mapUploading_) && gfxError_.empty())
     {
         char lb[160];
@@ -2757,6 +2873,7 @@ void Game::drawMenu()
     {
         bool act = (b.id == B_TAB_VEH && menuTab_ == TAB_VEHICLES) ||
                    (b.id == B_TAB_MAPS && menuTab_ == TAB_MAPS) ||
+                   (b.id == B_TAB_MULTI && menuTab_ == TAB_MULTI) ||
                    (b.id == B_TAB_REPO && menuTab_ == TAB_REPO) ||
                    (b.id == B_TAB_SET && menuTab_ == TAB_SETTINGS) ||
                    (b.id == B_SPAWN_MODE && spawnMode_ != SP_REPLACE);
@@ -2823,6 +2940,244 @@ void Game::drawRepoTab(float listTop, float listBottom, float m)
     }
     if (showRepoKb_)
         rect(0, viewBottom, (float)W_, listBottom - viewBottom, 0.04f, 0.06f, 0.10f, 0.96f);
+}
+
+void Game::addOnScreenKb(float y0, float m)
+{
+    float kh = 28 * sc_, gap = 3 * sc_;
+    static const char* rows[3] = {"1234567890", "qwertyuiop", "asdfghjkl"};
+    for (int ri = 0; ri < 3; ri++)
+    {
+        const char* rstr = rows[ri];
+        int n = (int)std::strlen(rstr);
+        float kw = std::min(46 * sc_, (W_ - 2 * m - (n - 1) * gap) / (float)n);
+        float sx = (W_ - (kw * n + (n - 1) * gap)) * 0.5f;
+        for (int ci = 0; ci < n; ci++)
+        {
+            char ch = rstr[ci];
+            if (kbShift_ && ch >= 'a' && ch <= 'z') ch = (char)(ch - 'a' + 'A');
+            btns_.push_back({{sx + ci * (kw + gap), y0 + ri * (kh + gap), kw, kh}, std::string(1, ch), B_KB_CHAR_BASE + (int)(unsigned char)ch, ST_DEFAULT});
+        }
+    }
+    const char* r4 = "zxcvbnm.";
+    int n4 = 8;
+    float kw = 36 * sc_, shW = 46 * sc_, spW = 54 * sc_, bkW = 50 * sc_, dnW = 56 * sc_;
+    float sx = (W_ - (shW + n4 * kw + spW + bkW + dnW + 11 * gap)) * 0.5f, y3 = y0 + 3 * (kh + gap);
+    btns_.push_back({{sx, y3, shW, kh}, "SH", B_KB_SHIFT, kbShift_ ? ST_HAND : ST_DEFAULT}); sx += shW + gap;
+    for (int ci = 0; ci < n4; ci++)
+    {
+        char ch = r4[ci];
+        if (kbShift_ && ch >= 'a' && ch <= 'z') ch = (char)(ch - 'a' + 'A');
+        btns_.push_back({{sx + ci * (kw + gap), y3, kw, kh}, std::string(1, ch), B_KB_CHAR_BASE + (int)(unsigned char)ch, ST_DEFAULT});
+    }
+    sx += n4 * (kw + gap);
+    btns_.push_back({{sx, y3, spW, kh}, "SPC", B_KB_CHAR_BASE + ' ', ST_DEFAULT}); sx += spW + gap;
+    btns_.push_back({{sx, y3, bkW, kh}, "DEL", B_KB_BKSP, ST_DANGER}); sx += bkW + gap;
+    btns_.push_back({{sx, y3, dnW, kh}, "DONE", B_KB_DONE, ST_GAS});
+}
+
+void Game::drawMultiTab(float listTop, float listBottom, float m)
+{
+    if (mpSubTab_ == 0)
+    {
+        float rowH = 54 * sc_;
+        float maxScroll = std::max(0.0f, rowH * (float)net_.servers_.size() - std::max(1.0f, listBottom - listTop));
+        scroll_ = std::min(std::max(scroll_, 0.0f), maxScroll);
+        if (net_.servers_.empty())
+            text(m + 8 * sc_, listTop + 14 * sc_, net_.listBusy() ? "Fetching PC servers..." : net_.listStatus_, 1.5f * sc_, 0.85f, 0.9f, 0.95f);
+        for (size_t i = 0; i < net_.servers_.size(); i++)
+        {
+            float y = listTop + rowH * (float)i - scroll_;
+            if (y + rowH < listTop || y > listBottom) continue;
+            float y0 = std::max(y, listTop), y1 = std::min(y + rowH, listBottom), h = y1 - y0 - 4 * sc_;
+            const auto& sv = net_.servers_[i];
+            if (h > 2)
+            {
+                rect(m, y0, W_ - 2 * m, h, 0.13f, 0.18f, 0.26f, 0.92f);
+                rect(m, y0, 4 * sc_, h, sv.compatible ? 0.24f : 0.92f, sv.compatible ? 0.88f : 0.28f, 0.36f, 0.9f);
+            }
+            if (y >= listTop - 2 * sc_ && y + rowH <= listBottom + 6 * sc_)
+            {
+                std::string t1 = sv.name + (sv.hasPassword ? " [PW]" : "");
+                text(m + 12 * sc_, y + 7 * sc_, fit(t1, W_ - 2 * m - 140 * sc_, 1.6f * sc_), 1.6f * sc_, 1, 1, 1);
+                char ub[48]; std::snprintf(ub, sizeof(ub), "%d/%d", sv.users, sv.maxUsers);
+                text(W_ - m - textWidth(ub, 1.45f * sc_) - 10 * sc_, y + 8 * sc_, ub, 1.45f * sc_, 0.45f, 0.92f, 0.60f);
+                std::string t2 = "Map: " + sv.terrain + " | " + sv.ip + ":" + std::to_string(sv.port) + " | " + sv.version;
+                text(m + 12 * sc_, y + 30 * sc_, fit(t2, W_ - 2 * m - 24 * sc_, 1.25f * sc_), 1.25f * sc_, 0.65f, 0.85f, 0.95f);
+            }
+        }
+    }
+    else if (mpSubTab_ == 1)
+    {
+        auto fbox = [&](float y, const char* lbl, const std::string& val) {
+            rect(m, y, W_ - 2 * m - 175 * sc_, 32 * sc_, 0.12f, 0.16f, 0.23f, 0.92f);
+            text(m + 10 * sc_, y + 8 * sc_, fit(std::string(lbl) + val, W_ - 2 * m - 195 * sc_, 1.45f * sc_), 1.45f * sc_, 0.94f, 0.97f, 1.0f);
+        };
+        fbox(listTop, "Host: ", cfg_.mpHost);
+        fbox(listTop + 38 * sc_, "Port: ", mpPortStr_);
+        fbox(listTop + 76 * sc_, "Password: ", cfg_.mpPass.empty() ? "(none)" : std::string(cfg_.mpPass.size(), '*'));
+        if (net_.state() == rornet::NetClient::ST_CONNECTED)
+        {
+            auto us = net_.usersSnapshot();
+            float py = listTop + 120 * sc_;
+            text(m, py, "Online Players (" + std::to_string(us.size() + 1) + "):", 1.45f * sc_, 0.45f, 0.92f, 0.62f);
+            py += 22 * sc_;
+            for (size_t i = 0; i < us.size() && py + 18 * sc_ < listBottom - (mpEditField_ > 0 ? 130 * sc_ : 0.0f); i++)
+            { text(m + 8 * sc_, py, us[i].username, 1.35f * sc_, 0.9f, 0.94f, 1.0f); py += 18 * sc_; }
+        }
+    }
+    else
+    {
+        auto fbox = [&](float y, const char* lbl, const std::string& val) {
+            rect(m, y, W_ - 2 * m - 175 * sc_, 32 * sc_, 0.12f, 0.16f, 0.23f, 0.92f);
+            text(m + 10 * sc_, y + 8 * sc_, fit(std::string(lbl) + val, W_ - 2 * m - 195 * sc_, 1.45f * sc_), 1.45f * sc_, 0.94f, 0.97f, 1.0f);
+        };
+        fbox(listTop, "Nickname: ", cfg_.mpUser);
+        fbox(listTop + 38 * sc_, "User Token: ", cfg_.mpToken.empty() ? "(optional)" : "********");
+        rect(m, listTop + 76 * sc_, W_ - 2 * m - 175 * sc_, 32 * sc_, 0.12f, 0.16f, 0.23f, 0.92f);
+        text(m + 10 * sc_, listTop + 84 * sc_, "MP Vehicle Collisions", 1.45f * sc_, 0.94f, 0.97f, 1.0f);
+    }
+    if (mpEditField_ > 0) rect(0, listBottom - 130 * sc_, (float)W_, 130 * sc_, 0.04f, 0.06f, 0.10f, 0.96f);
+}
+
+bool Game::spawnRemoteActor(const rornet::NetEvent& ev)
+{
+    std::string fn = ev.filename;
+    size_t col = fn.find(':');
+    if (col != std::string::npos) fn = fn.substr(col + 1);
+    std::string lfn = repo::Lower(fn);
+    size_t sl = lfn.find_last_of("/\\");
+    if (sl != std::string::npos) lfn = lfn.substr(sl + 1);
+
+    int foundIdx = -1;
+    for (int i = 0; i < (int)scan_.entries.size(); i++)
+    {
+        const auto& e = scan_.entries[i];
+        std::string cand = repo::Lower(e.inner.empty() ? e.source : e.inner);
+        size_t s2 = cand.find_last_of("/\\");
+        if (s2 != std::string::npos) cand = cand.substr(s2 + 1);
+        if (cand == lfn) { foundIdx = i; break; }
+    }
+    if (foundIdx < 0)
+    {
+        net_.sendRegisterResult(ev.source, ev.streamid, -1, ev.filename);
+        chatLog_.push_back("Missing mod from " + ev.username + ": " + fn);
+        if (chatLog_.size() > 8) chatLog_.erase(chatLog_.begin());
+        chatTimer_ = 8.0f;
+        return false;
+    }
+
+    const ModEntry& e = scan_.entries[foundIdx];
+    std::string data, err;
+    if (!ReadModEntry(e, data, err)) return false;
+    LoadedRig r = LoadRigFromMemory(e.inner.empty() ? e.source : e.inner, data);
+    if (!r.ok) return false;
+
+    Actor a;
+    a.entry = e; a.model = std::move(r.model);
+    a.name = a.model.name.empty() ? e.label : a.model.name;
+    a.sim.course = false;
+    a.sim.init(a.model, terrain_.loaded ? &terrain_.field : nullptr, 0, 0, true);
+    loadActorAssets(a);
+    a.audioId = sound_.registerActor(a.entry, a.model);
+    a.isRemote = true; a.netSourceId = ev.source; a.netStreamId = ev.streamid;
+    a.netUsername = ev.username; a.netColor = ev.colour;
+
+    uint64_t key = rornet::NetClient::StreamKey(ev.source, ev.streamid);
+    net_.setExpectedLayout(key, a.sim.netFirstWheelNode(), (int)a.sim.wheelCount());
+    net_.sendRegisterResult(ev.source, ev.streamid, 1, ev.filename);
+
+    actors_.push_back(std::move(a));
+    rebuildPairCaches();
+    return true;
+}
+
+void Game::syncLocalNetStreams()
+{
+    if (net_.state() != rornet::NetClient::ST_CONNECTED) return;
+    for (Actor& a : actors_)
+    {
+        if (a.isRemote) continue;
+        if (a.netStreamId == 0)
+        {
+            size_t sl = a.entry.source.find_last_of("/\\");
+            std::string bname = (sl == std::string::npos) ? a.entry.source : a.entry.source.substr(sl + 1);
+            std::string bq = a.entry.inner.empty() ? bname : (bname + ":" + a.entry.inner);
+            a.netStreamId = net_.registerActorStream(bq, a.model.section_config);
+        }
+        if (a.netStreamId != 0 && (netClockSec_ - a.lastNetSendSec) >= 0.08)
+        {
+            a.lastNetSendSec = netClockSec_;
+            net_.sendActorState(a.netStreamId, a.sim, a.model.net_anim_key_count);
+        }
+    }
+}
+
+void Game::pollNetwork()
+{
+    net_.pollServerList();
+    std::vector<rornet::NetEvent> evs;
+    net_.popEvents(evs);
+    for (const auto& ev : evs)
+    {
+        if (ev.kind == rornet::NetEvent::EV_CHAT)
+        {
+            chatLog_.push_back(ev.text);
+            if (chatLog_.size() > 8) chatLog_.erase(chatLog_.begin());
+            chatTimer_ = 8.0f;
+        }
+        else if (ev.kind == rornet::NetEvent::EV_STREAM_REG) spawnRemoteActor(ev);
+        else if (ev.kind == rornet::NetEvent::EV_STREAM_UNREG || ev.kind == rornet::NetEvent::EV_USER_LEAVE)
+        {
+            for (int i = (int)actors_.size() - 1; i >= 0; i--)
+            {
+                bool match = (ev.kind == rornet::NetEvent::EV_USER_LEAVE)
+                    ? (actors_[i].isRemote && actors_[i].netSourceId == ev.source)
+                    : (actors_[i].isRemote && actors_[i].netSourceId == ev.source && actors_[i].netStreamId == ev.streamid);
+                if (match) { clearActorAssets(actors_[i]); actors_.erase(actors_.begin() + i); }
+            }
+            activeActor_ = std::max(0, std::min(activeActor_, (int)actors_.size() - 1));
+            rebuildPairCaches();
+            if (!ev.text.empty()) { chatLog_.push_back(ev.text); if (chatLog_.size() > 8) chatLog_.erase(chatLog_.begin()); chatTimer_ = 6.0f; }
+        }
+        else if (ev.kind == rornet::NetEvent::EV_DISCONNECTED)
+        {
+            for (int i = (int)actors_.size() - 1; i >= 0; i--)
+            {
+                if (actors_[i].isRemote) { clearActorAssets(actors_[i]); actors_.erase(actors_.begin() + i); }
+                else actors_[i].netStreamId = 0;
+            }
+            activeActor_ = std::max(0, std::min(activeActor_, (int)actors_.size() - 1));
+            rebuildPairCaches();
+            chatLog_.push_back("MP: " + ev.text);
+            if (chatLog_.size() > 8) chatLog_.erase(chatLog_.begin());
+            chatTimer_ = 8.0f;
+        }
+    }
+
+    if (net_.state() == rornet::NetClient::ST_CONNECTED)
+    {
+        syncLocalNetStreams();
+        for (Actor& a : actors_)
+        {
+            if (!a.isRemote) continue;
+            uint64_t key = rornet::NetClient::StreamKey(a.netSourceId, a.netStreamId);
+            rornet::RemoteStreamData rd;
+            if (!net_.copyStreamData(key, rd)) continue;
+            auto& nds = a.sim.nodesMut();
+            int fw = std::min((int)nds.size(), a.sim.netFirstWheelNode());
+            if (fw > 0)
+            {
+                nds[0].pos = {rd.refX, rd.refY, rd.refZ};
+                for (int i = 1; i < fw && (size_t)(i - 1) * 3 + 2 < rd.curRel.size(); i++)
+                    nds[i].pos = {rd.refX + rd.curRel[(i - 1) * 3 + 0], rd.refY + rd.curRel[(i - 1) * 3 + 1], rd.refZ + rd.curRel[(i - 1) * 3 + 2]};
+            }
+            a.sim.reconstructNetWheels(rd.curWheels);
+            a.sim.applyNetworkState(rd.st.engine_speed, rd.st.engine_force, rd.st.engine_clutch,
+                                    rd.st.engine_gear, rd.st.hydrodirstate, rd.st.brake,
+                                    rd.st.wheelspeed, rd.st.flagmask, rd.st.lightmask);
+        }
+    }
 }
 
 void Game::drawScene(double dt)
@@ -3283,7 +3638,7 @@ void Game::updateAudio(double dt)
 
         c.alb = a.sim.albActive();
         c.tc = a.sim.tcActive();
-        c.horn = (i == (size_t)activeActor_ && hornHeld);
+        c.horn = a.isRemote ? a.sim.netRemoteHorn() : (i == (size_t)activeActor_ && hornHeld);
         c.turnSignal = (a.sim.blinkMode() != 0);
         float sc = a.sim.tyreSlipAvg() - 4.2f;
         if (sc > 0.0f) c.screechVal = sc / 4.2f;
@@ -3358,6 +3713,33 @@ void Game::drawDrive(double dt)
     }
     if (cur.unstable) text((W_ - textWidth("SIMULATION BLEW UP - press RESET", 2.0f * sc_)) * 0.5f, H_ * 0.4f, "SIMULATION BLEW UP - press RESET", 2.0f * sc_, 1, 0.3f, 0.3f);
 
+    for (size_t i = 0; i < actors_.size(); i++)
+    {
+        const Actor& a = actors_[i];
+        if (!a.isRemote) continue;
+        mini::Stats st = a.sim.stats();
+        float sx = 0, sy = 0, dist = 0;
+        if (projectWorld(st.com_x, st.max_y + 0.65f, st.com_z, sx, sy, dist) && dist < 250.0f)
+        {
+            float nts = 1.35f * sc_, nw = textWidth(a.netUsername, nts);
+            rect(sx - nw * 0.5f - 4 * sc_, sy - 3 * sc_, nw + 8 * sc_, 16 * sc_, 0.05f, 0.07f, 0.12f, 0.72f);
+            text(sx - nw * 0.5f, sy, a.netUsername, nts, 0.35f, 0.92f, 0.98f);
+        }
+    }
+    if (net_.state() == rornet::NetClient::ST_CONNECTED && ((!chatLog_.empty() && chatTimer_ > 0.0f) || showChatInput_))
+    {
+        if (chatTimer_ > 0.0f) chatTimer_ -= (float)dt;
+        float cy = m + 115 * sc_, cw = std::min(W_ * 0.45f, 360.0f * sc_);
+        rect(m, cy, cw, (float)chatLog_.size() * 16 * sc_ + (showChatInput_ ? 26 * sc_ : 6 * sc_), 0.04f, 0.06f, 0.10f, 0.70f);
+        for (size_t ci = 0; ci < chatLog_.size(); ci++)
+            text(m + 6 * sc_, cy + 4 * sc_ + (float)ci * 16 * sc_, fit(chatLog_[ci], cw - 12 * sc_, 1.25f * sc_), 1.25f * sc_, 0.92f, 0.96f, 1.0f);
+        if (showChatInput_)
+        {
+            float iy = cy + 4 * sc_ + (float)chatLog_.size() * 16 * sc_;
+            text(m + 6 * sc_, iy, "> " + chatInput_ + "_", 1.3f * sc_, 0.35f, 0.95f, 0.55f);
+            rect(0, H_ - 72 * sc_ - 126 * sc_, (float)W_, 126 * sc_, 0.04f, 0.06f, 0.10f, 0.95f);
+        }
+    }
     drawGrabCursorUI(cur);
 
     if (showCmdPanel_ && !cur.sim.commandPairs().empty())
@@ -3423,12 +3805,20 @@ void Game::frame(double dt)
         }
     }
     dt = std::min(dt, 0.05);
+    netClockSec_ += dt;
+    pollNetwork();
     if (pendingClearCars_ && !mapLoading_.load() && !mapUploading_)
     {
         pendingClearCars_ = false;
-        for (Actor& a : actors_) clearActorAssets(a);
-        actors_.clear(); pairCaches_.clear(); activeActor_ = 0;
-        status_ = "All vehicles cleared";
+        for (int i = (int)actors_.size() - 1; i >= 0; i--)
+        {
+            if (actors_[i].isRemote) continue;
+            if (actors_[i].netStreamId) net_.unregisterStream(actors_[i].netStreamId);
+            clearActorAssets(actors_[i]);
+            actors_.erase(actors_.begin() + i);
+        }
+        rebuildPairCaches(); activeActor_ = 0;
+        status_ = "Local vehicles cleared";
     }
     if (pendingMapIdx_ != -999 && !mapLoading_.load() && !mapUploading_)
     {

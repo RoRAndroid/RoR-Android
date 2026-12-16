@@ -244,13 +244,31 @@ int32_t onInput(android_app*, AInputEvent* e)
         }
         if (g.game.isCapturingKey())
         {
-            if (kc == AKEYCODE_BACK)
+            if (kc == AKEYCODE_BACK) { if (act == AKEY_EVENT_ACTION_UP) g.game.cancelKeyCapture(); return 1; }
+            if (act == AKEY_EVENT_ACTION_DOWN && AKeyEvent_getRepeatCount(e) == 0) g.game.keyEvent(kc, true);
+            return 1;
+        }
+        if (g.game.isTypingText())
+        {
+            if (kc == AKEYCODE_BACK) { if (act == AKEY_EVENT_ACTION_UP) g.game.back(); return 1; }
+            if (act == AKEY_EVENT_ACTION_DOWN)
             {
-                if (act == AKEY_EVENT_ACTION_UP) g.game.cancelKeyCapture();
-                return 1;
+                bool sh = (AKeyEvent_getMetaState(e) & AMETA_SHIFT_ON) != 0;
+                if (kc == AKEYCODE_DEL) g.game.keyBackspace();
+                else if (kc == AKEYCODE_ENTER) g.game.keySubmit();
+                else if (kc == AKEYCODE_SPACE) g.game.keyChar(' ');
+                else if (kc >= AKEYCODE_A && kc <= AKEYCODE_Z) g.game.keyChar((char)((sh ? 'A' : 'a') + (kc - AKEYCODE_A)));
+                else if (kc >= AKEYCODE_0 && kc <= AKEYCODE_9)
+                {
+                    if (sh && kc == AKEYCODE_2) g.game.keyChar('@');
+                    else g.game.keyChar((char)('0' + (kc - AKEYCODE_0)));
+                }
+                else if (kc == AKEYCODE_MINUS) g.game.keyChar(sh ? '_' : '-');
+                else if (kc == AKEYCODE_PERIOD) g.game.keyChar('.');
+                else if (kc == AKEYCODE_COMMA) g.game.keyChar(',');
+                else if (kc == AKEYCODE_SEMICOLON) g.game.keyChar(sh ? ':' : ';');
+                else if (kc == AKEYCODE_SLASH) g.game.keyChar(sh ? '?' : '/');
             }
-            if (act == AKEY_EVENT_ACTION_DOWN && AKeyEvent_getRepeatCount(e) == 0)
-                g.game.keyEvent(kc, true);
             return 1;
         }
         if (g.game.inDrive())
@@ -261,15 +279,6 @@ int32_t onInput(android_app*, AInputEvent* e)
                 return 1;
             }
             if (act == AKEY_EVENT_ACTION_DOWN) return 1;
-        }
-        else if (act == AKEY_EVENT_ACTION_DOWN)
-        {
-            if (kc == AKEYCODE_DEL) { g.game.keyBackspace(); return 1; }
-            if (kc == AKEYCODE_SPACE) { g.game.keyChar(' '); return 1; }
-            if (kc >= AKEYCODE_A && kc <= AKEYCODE_Z) { g.game.keyChar((char)('a' + (kc - AKEYCODE_A))); return 1; }
-            if (kc >= AKEYCODE_0 && kc <= AKEYCODE_9) { g.game.keyChar((char)('0' + (kc - AKEYCODE_0))); return 1; }
-            if (kc == AKEYCODE_MINUS) { g.game.keyChar('-'); return 1; }
-            if (kc == AKEYCODE_PERIOD) { g.game.keyChar('.'); return 1; }
         }
     }
     return 0;

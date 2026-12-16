@@ -8,6 +8,7 @@
 #include "sound_engine.h"
 #include "repo_client.h"
 #include "vehicle_ai.h"
+#include "net_client.h"
 #include <atomic>
 #include <functional>
 #include <map>
@@ -45,8 +46,10 @@ public:
     bool back();
     void keyChar(char ch);
     void keyBackspace();
+    void keySubmit();
     void keyEvent(int keyCode, bool down);
     bool isCapturingKey() const { return captureBindIdx_ >= 0; }
+    bool isTypingText() const { return showRepoKb_ || mpEditField_ > 0 || showChatInput_; }
     void cancelKeyCapture() { captureBindIdx_ = -1; }
     void frame(double dt);
 
@@ -64,7 +67,7 @@ public:
 
 private:
     enum State { MENU, DRIVE };
-    enum MenuTab { TAB_VEHICLES = 0, TAB_MAPS = 1, TAB_REPO = 2, TAB_SETTINGS = 3 };
+    enum MenuTab { TAB_VEHICLES = 0, TAB_MAPS = 1, TAB_MULTI = 2, TAB_REPO = 3, TAB_SETTINGS = 4 };
     enum SpawnMode { SP_REPLACE = 0, SP_ADD = 1, SP_AI_LOOP = 2, SP_AI_CHASE = 3 };
     enum CamMode { CAM_CHASE = 0, CAM_CINE = 1, CAM_WHEEL = 2, CAM_TOP = 3, CAM_COUNT = 4 };
     struct Rect { float x, y, w, h; bool hit(float px, float py) const { return px >= x && px <= x + w && py >= y && py <= y + h; } };
@@ -77,10 +80,13 @@ private:
         B_RESCAN, B_PERM, B_HAND, B_CAM, B_WIRE,
         B_GRAB, B_GRAB_HOLD, B_GRAB_PIN, B_GRAB_CLR, B_GRAB_PWR,
         B_NEXT_CAR, B_ADD_CAR,
-        B_TAB_VEH, B_TAB_MAPS, B_TAB_REPO, B_TAB_SET,
+        B_TAB_VEH, B_TAB_MAPS, B_TAB_MULTI, B_TAB_REPO, B_TAB_SET,
         B_SPAWN_MODE, B_CLEAR_CARS, B_RESUME_DRV,
         B_REPO_REF, B_REPO_CAT, B_REPO_SORT, B_REPO_SRCH, B_REPO_CLR, B_REPO_BACK,
-        B_KB_BKSP, B_KB_CLR, B_KB_DONE,
+        B_MP_SUB_SRV, B_MP_SUB_DIR, B_MP_SUB_PROF, B_MP_REF, B_MP_JOIN, B_MP_DISC,
+        B_MP_ED_HOST, B_MP_ED_PORT, B_MP_ED_PASS, B_MP_ED_USER, B_MP_ED_TOK, B_MP_COL,
+        B_CHAT_TOG, B_CHAT_SEND,
+        B_KB_BKSP, B_KB_CLR, B_KB_DONE, B_KB_SHIFT,
         B_AI_TOG, B_AI_MODE, B_WP_REC, B_WP_CLR,
         B_SET_SZ_M, B_SET_SZ_P, B_SET_OP_M, B_SET_OP_P,
         B_HORN, B_SET_FOV_M, B_SET_FOV_P, B_SET_FPS_M, B_SET_FPS_P, B_SET_TOD, B_SET_OBS, B_SET_DRAG, B_SET_THEME, B_SET_SOUND, B_SET_ENG_SPAWN, B_SET_KBD, B_SET_BINDS,
@@ -109,6 +115,12 @@ private:
         bool enableSound = true;
         bool spawnEngineOn = true;
         bool enableKeyboard = true;
+        std::string mpHost = "127.0.0.1";
+        int mpPort = 12000;
+        std::string mpUser = "AndroidPlayer";
+        std::string mpPass;
+        std::string mpToken;
+        bool mpCollisions = true;
         int keyBinds[KA_COUNT];
         AppSettings() { resetBinds(); }
         void resetBinds()
@@ -151,6 +163,12 @@ private:
         bool prevBrake = false;
         float starterTimer = 0.0f;
         rorai::VehicleAI ai;
+        bool isRemote = false;
+        int netSourceId = 0;
+        uint32_t netStreamId = 0;
+        std::string netUsername;
+        int netColor = 0;
+        double lastNetSendSec = 0.0;
     };
 
     void loadSettings();
@@ -159,6 +177,11 @@ private:
     void layout();
     void drawMenu();
     void drawRepoTab(float listTop, float listBottom, float m);
+    void drawMultiTab(float listTop, float listBottom, float m);
+    void addOnScreenKb(float yTop, float m);
+    void pollNetwork();
+    void syncLocalNetStreams();
+    bool spawnRemoteActor(const rornet::NetEvent& ev);
     void drawSettingsTab(float listTop, float listBottom, float m);
     void drawDrive(double dt);
     void drawButton(const Btn& b, bool pressed, bool active = false);
@@ -219,6 +242,16 @@ private:
     bool showBindsMenu_ = false;
     int captureBindIdx_ = -1;
     double lightAnimSec_ = 0.0;
+    rornet::NetClient net_;
+    int mpSubTab_ = 0;
+    int mpEditField_ = 0; // 1=host, 2=port, 3=pass, 4=user, 5=token
+    std::string mpPortStr_ = "12000";
+    bool kbShift_ = false;
+    bool showChatInput_ = false;
+    std::string chatInput_;
+    std::vector<std::string> chatLog_;
+    float chatTimer_ = 0.0f;
+    double netClockSec_ = 0.0;
     std::vector<rorai::Waypoint> waypoints_;
     bool recWaypoints_ = false;
     float lastWpX_ = 0.0f, lastWpZ_ = 0.0f;

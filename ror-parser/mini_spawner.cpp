@@ -437,7 +437,11 @@ mini::RigModel SpawnMini(Document& doc, int* out_warnings)
     // Выбираем root_module + первую секцию из sectionconfig (user_modules), как в RoR по умолчанию
     std::vector<Document::Module*> mods;
     if (doc.root_module) mods.push_back(doc.root_module.get());
-    if (!doc.user_modules.empty()) mods.push_back(doc.user_modules.begin()->second.get());
+    if (!doc.user_modules.empty())
+    {
+        mods.push_back(doc.user_modules.begin()->second.get());
+        R.section_config = doc.user_modules.begin()->first;
+    }
 
     float global_minimass = 50.0f;
     for (Document::Module* mp : mods)
@@ -673,6 +677,25 @@ mini::RigModel SpawnMini(Document& doc, int* out_warnings)
 
     for (Document::Module* mp : mods)
     {
+        for (Cinecam const& cc : mp->cinecam)
+        {
+            mini::SimNode sn;
+            sn.x = cc.position.x; sn.y = cc.position.y; sn.z = cc.position.z;
+            sn.friction = 0.65f;
+            sn.minimass = global_minimass;
+            int cidx = (int)R.nodes.size();
+            R.nodes.push_back(sn);
+            for (int k = 0; k < 8; k++)
+            {
+                int target = resolveNode(c, cc.nodes[k]);
+                if (target >= 0) addBeam(c, cidx, target, cc.spring, cc.damping);
+            }
+        }
+    }
+    R.net_first_wheel_node = (int)R.nodes.size();
+
+    for (Document::Module* mp : mods)
+    {
         for (MeshWheel2& w : mp->meshwheels2)
             buildSingleRingWheel(c, w, w.tyre_radius, w.spring, w.damping, w.mesh_name, w.material_name, w.rim_radius, w.side != RoR::WheelSide::RIGHT);
         for (MeshWheel& w : mp->meshwheels)
@@ -793,6 +816,8 @@ mini::RigModel SpawnMini(Document& doc, int* out_warnings)
                     sp.wox = 0.67f; sp.woy = -0.61f; sp.woz = 0.24f;
                 }
             }
+            for (auto const& an : pr.animations)
+                if ((an.source & Animation::SOURCE_EVENT) && !an.event_name.empty()) R.net_anim_key_count++;
             if (!sp.mesh_name.empty() || sp.has_dashboard || sp.beacon_type != 0) R.props.push_back(std::move(sp));
         }
         auto addFlare = [&](FlareBase const& fl) {

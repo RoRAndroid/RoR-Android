@@ -402,6 +402,9 @@ struct RigModel
     std::vector<SimRope> ropes;
     std::vector<SimFlare> flares;
     bool is_police = false;
+    int net_first_wheel_node = 0;
+    int net_anim_key_count = 0;
+    std::string section_config;
     float brake_force = 30000.0f;
     float handbrake_force = 60000.0f;
     bool tc_on = false; float tc_ratio = 1.0f, tc_pulse_time = 1.0f / 2000.0f;
@@ -496,7 +499,7 @@ public:
               float maxpos = 1e30f, maxneg = -1e30f, minmax = 1e30f, strength = 1e30f, plastic = 0, stress = 0; };
     struct W { int a1, a2, base, rays; float radius, mass; int prop; bool braked; float speed;
               int braking = 0, arm = -1, near_node = -1;
-              float avg_speed = 0, last_retorque = 0, last_torque = 0, torque = 0, tc_coef = 1.0f, alb_coef = 1.0f; };
+              float avg_speed = 0, last_retorque = 0, last_torque = 0, torque = 0, tc_coef = 1.0f, alb_coef = 1.0f, net_rp = 0.0f; };
 
     EngineParams engine;
     GroundModel ground;
@@ -597,6 +600,7 @@ public:
         }
 
         flares_ = m.flares;
+        net_first_wheel_node_ = (m.net_first_wheel_node > 0) ? m.net_first_wheel_node : (int)nodes_.size();
         headlights_ = 0; foglights_ = false; beacons_ = false; blink_ = 0; blink_autoreset_ = false;
         has_eng_ = m.engine.present;
         has_axles_ = m.has_axles;
@@ -1016,11 +1020,11 @@ public:
     int brokenBeams() const { return broken_; }
     bool hasEngine() const { return has_eng_; }
     float dragPerNode() const { return drag_k_; }
-    float engineRpm() const { return has_eng_ ? eng_.rpm() : 0.0f; }
-    float injectorRatio() const { return has_eng_ ? eng_.injectorRatio() : 0.0f; }
-    bool engineRunning() const { return has_eng_ ? eng_.running() : false; }
+    float engineRpm() const { return net_remote_ ? net_eng_rpm_ : (has_eng_ ? eng_.rpm() : 0.0f); }
+    float injectorRatio() const { return net_remote_ ? net_eng_inj_ : (has_eng_ ? eng_.injectorRatio() : 0.0f); }
+    bool engineRunning() const { return net_remote_ ? net_eng_run_ : (has_eng_ ? eng_.running() : false); }
     float engineTorque() const { return has_eng_ ? eng_.torque() : 0.0f; }
-    bool engineContact() const { return has_eng_ ? eng_.contact() : false; }
+    bool engineContact() const { return net_remote_ ? net_eng_cont_ : (has_eng_ ? eng_.contact() : false); }
     bool engineStarter() const { return has_eng_ ? eng_.starter() : false; }
     int gearboxMode() const { return has_eng_ ? (int)eng_.gearboxMode() : 0; }
     void toggleGearboxMode() { if (has_eng_) eng_.toggleGearboxMode(); }
@@ -1028,6 +1032,58 @@ public:
     void setStarter(bool s) { if (has_eng_) eng_.setStarter(s); }
     void quickStartEngine() { if (has_eng_ && !eng_.running()) eng_.startEngine(); }
 
+    int netFirstWheelNode() const { return net_first_wheel_node_; }
+    void applyNetworkState(float engRpm, float engForce, float engClutch, int gearVal, float hydroSteer,
+                           float brakeVal, float wheelSpd, uint32_t flagMask, uint32_t lightMask)
+    {
+        net_remote_ = true;
+        steer_state_ = hydroSteer;
+        brake_in_ = brakeVal;
+        wheel_speed_ = wheelSpd;
+        net_eng_rpm_ = engRpm;
+        net_eng_inj_ = engForce;
+        net_gear_ = gearVal;
+        net_eng_run_ = (flagMask & (1u << 7)) != 0;
+        net_eng_cont_ = (flagMask & (1u << 6)) != 0;
+        net_horn_ = (flagMask & (1u << 0)) != 0;
+        controls.handbrake = (flagMask & (1u << 3)) != 0;
+        headlights_ = (lightMask & (1u << 11)) ? 2 : ((lightMask & (1u << 10)) ? 1 : 0);
+        foglights_ = (lightMask & (1u << 12)) != 0;
+        beacons_ = (lightMask & (1u << 16)) != 0;
+        if (lightMask & (1u << 19)) blink_ = 3;
+        else if (lightMask & (1u << 17)) blink_ = 1;
+        else if (lightMask & (1u << 18)) blink_ = 2;
+        else blink_ = 0;
+        controls.brake = (lightMask & (1u << 14)) ? std::fmax(brakeVal, 0.5f) : brakeVal;
+    }
+    void reconstructNetWheels(const std::vector<float>& rps)
+    {
+        for (size_t wi = 0; wi < wheels_.size() && wi < rps.size(); wi++)
+        {
+            const W& w = wheels_[wi];
+            if (w.rays <= 0 || w.a1 < 0 || w.a2 < 0 || w.base < 0 || w.base + w.rays * 2 > (int)nodes_.size()) continue;
+            V3 p1 = nodes_[w.a1].pos, p2 = nodes_[w.a2].pos;
+            V3 axis = norm(p2 - p1);
+            if (dot(axis, axis) < 0.5f) continue;
+            V3 armP = (w.arm >= 0 && w.arm < (int)nodes_.size()) ? nodes_[w.arm].pos : (p1 + V3{0, 1, 0});
+            V3 ortho = (armP - p1);
+            ortho -= axis * dot(axis, ortho);
+            V3 ray = norm(cross(ortho, axis));
+            if (dot(ray, ray) < 0.5f) { ray = cross(axis, V3{1, 0, 0}); if (dot(ray, ray) < 0.1f) ray = cross(axis, V3{0, 1, 0}); ray = norm(ray); }
+            float rp = rps[wi];
+            float drp = 6.28318530718f / (float)w.rays;
+            for (int j = 0; j < w.rays; j++)
+            {
+                float th = rp - drp * (float)j;
+                float c = std::cos(th), s = std::sin(th);
+                V3 uray = (ray * c + cross(axis, ray) * s + axis * (dot(axis, ray) * (1.0f - c))) * w.radius;
+                nodes_[w.base + j * 2 + 0].pos = p1 + uray;
+                nodes_[w.base + j * 2 + 1].pos = p2 + uray;
+            }
+        }
+        updateBounds();
+    }
+    bool netRemoteHorn() const { return net_horn_; }
     const std::vector<SimFlare>& flares() const { return flares_; }
     int headlightMode() const { return headlights_; }
     void toggleHeadlights() { headlights_ = (headlights_ + 1) % 3; }
@@ -1163,7 +1219,7 @@ public:
     bool tcActive() const { for (const W& w : wheels_) if (w.tc_coef < 0.99f) return true; return false; }
     void consumeDamageAudio(float& outCreak, float& outBreak) { outCreak = pending_creak_; outBreak = pending_break_; pending_creak_ = 0.0f; pending_break_ = 0.0f; }
     float engineMaxRpm() const { return has_eng_ ? eng_.maxRpm() : 0.0f; }
-    int gear() const { return has_eng_ ? eng_.gear() : 0; }
+    int gear() const { return net_remote_ ? net_gear_ : (has_eng_ ? eng_.gear() : 0); }
     float clutch() const { return has_eng_ ? eng_.clutch() : 0.0f; }
     float wheelSpeed() const { return wheel_speed_; }
     size_t nodeCount() const { return nodes_.size(); }
@@ -1237,6 +1293,7 @@ private:
                 spd += dot(outer.vel - inner.vel, dir);
             }
             w.speed = spd / (float)num;
+            if (w.radius > 0.01f) w.net_rp += (w.speed / w.radius) * dt;
             speed_sum += std::fabs(w.speed); speed_cnt++;
         }
         wheel_speed_ = speed_cnt ? speed_sum / (float)speed_cnt : 0.0f;
@@ -1660,6 +1717,7 @@ private:
                 spd += dot(outer.vel - inner.vel, dir);
             }
             w.speed = spd / (float)num;
+            if (w.radius > 0.01f) w.net_rp += (w.speed / w.radius) * dt;
             w.avg_speed = w.avg_speed * 0.99f + w.speed * 0.1f;
             speed_sum += std::fabs(w.speed); speed_cnt++;
             if (w.prop == 1)
@@ -1733,8 +1791,10 @@ private:
     bool has_cinecam_ = false;
     float cine_lf_ = 0, cine_lu_ = 0, cine_lr_ = 0;
     std::vector<SimFlare> flares_;
-    int headlights_ = 0, blink_ = 0;
+    int headlights_ = 0, blink_ = 0, net_first_wheel_node_ = 0, net_gear_ = 1;
     bool foglights_ = false, beacons_ = false, blink_autoreset_ = false;
+    bool net_remote_ = false, net_eng_run_ = false, net_eng_cont_ = false, net_horn_ = false;
+    float net_eng_rpm_ = 0.0f, net_eng_inj_ = 0.0f;
 };
 
 struct ActorPairCache
