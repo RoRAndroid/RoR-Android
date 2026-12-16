@@ -229,6 +229,7 @@ void Game::loadSettings()
             else if (k == "btnOpacity") cfg_.btnOpacity = std::min(1.0f, std::max(0.2f, (float)std::atof(v.c_str())));
             else if (k == "fov1st") cfg_.fov1stDeg = std::min(95.0f, std::max(35.0f, (float)std::atof(v.c_str())));
             else if (k == "fov3rd") cfg_.fov3rdDeg = std::min(85.0f, std::max(40.0f, (float)std::atof(v.c_str())));
+            else if (k == "fpsLimit") { int lim = std::atoi(v.c_str()); cfg_.fpsLimit = (lim <= 0) ? 0 : std::min(240, std::max(15, lim)); }
             else if (k == "course") cfg_.enableCourse = (std::atoi(v.c_str()) != 0);
             else if (k == "rorDrag") cfg_.rorDrag = (std::atoi(v.c_str()) != 0);
             else if (k == "vividTheme") cfg_.vividTheme = (std::atoi(v.c_str()) != 0);
@@ -248,6 +249,7 @@ void Game::saveSettings() const
           << "btnOpacity=" << cfg_.btnOpacity << "\n"
           << "fov1st=" << cfg_.fov1stDeg << "\n"
           << "fov3rd=" << cfg_.fov3rdDeg << "\n"
+          << "fpsLimit=" << cfg_.fpsLimit << "\n"
           << "course=" << (cfg_.enableCourse ? 1 : 0) << "\n"
           << "rorDrag=" << (cfg_.rorDrag ? 1 : 0) << "\n"
           << "vividTheme=" << (cfg_.vividTheme ? 1 : 0) << "\n"
@@ -1592,22 +1594,33 @@ void Game::layout()
         else if (menuTab_ == TAB_SETTINGS)
         {
             float listTop = tabY + bh + 12 * sc_;
-            float rowH = 32 * sc_;
-            float bw = 44 * sc_, bh2 = 27 * sc_;
+            float listBottom = H_ - 72 * sc_;
+            float rowH = 34 * sc_;
+            float contentH = 8 * rowH + 64 * sc_;
+            float maxScroll = std::max(0.0f, contentH - (listBottom - listTop));
+            scroll_ = std::min(std::max(scroll_, 0.0f), maxScroll);
+
+            float bw = 44 * sc_, bh2 = 25 * sc_;
             float rx = W_ - m - bw * 2 - 12 * sc_;
-            btns_.push_back({{rx, listTop + 0 * rowH + 4 * sc_, bw, bh2}, "-", B_SET_SZ_M, ST_DEFAULT});
-            btns_.push_back({{rx + bw + 8 * sc_, listTop + 0 * rowH + 4 * sc_, bw, bh2}, "+", B_SET_SZ_P, ST_DEFAULT});
-
-            btns_.push_back({{rx, listTop + 1 * rowH + 4 * sc_, bw, bh2}, "-", B_SET_OP_M, ST_DEFAULT});
-            btns_.push_back({{rx + bw + 8 * sc_, listTop + 1 * rowH + 4 * sc_, bw, bh2}, "+", B_SET_OP_P, ST_DEFAULT});
-
-            btns_.push_back({{rx, listTop + 2 * rowH + 4 * sc_, bw, bh2}, "-", B_SET_FOV_M, ST_DEFAULT});
-            btns_.push_back({{rx + bw + 8 * sc_, listTop + 2 * rowH + 4 * sc_, bw, bh2}, "+", B_SET_FOV_P, ST_DEFAULT});
-
-            btns_.push_back({{rx, listTop + 3 * rowH + 3 * sc_, bw * 2 + 8 * sc_, bh2}, cfg_.enableCourse ? "ON" : "OFF", B_SET_OBS, ST_ACCENT});
-            btns_.push_back({{rx, listTop + 4 * rowH + 3 * sc_, bw * 2 + 8 * sc_, bh2}, cfg_.rorDrag ? "ROR" : "AREA", B_SET_DRAG, ST_ACCENT});
-            btns_.push_back({{rx, listTop + 5 * rowH + 3 * sc_, bw * 2 + 8 * sc_, bh2}, cfg_.vividTheme ? "VIVID" : "CALM", B_SET_THEME, ST_ACCENT});
-            btns_.push_back({{rx, listTop + 6 * rowH + 3 * sc_, bw * 2 + 8 * sc_, bh2}, cfg_.enableSound ? "ON" : "MUTED", B_SET_SOUND, ST_ACCENT});
+            auto addPair = [&](int idx, int idM, int idP) {
+                float y = listTop + (float)idx * rowH - scroll_;
+                if (y < listTop - 1.0f || y + (rowH - 4 * sc_) > listBottom + 1.0f) return;
+                btns_.push_back({{rx, y + 2.5f * sc_, bw, bh2}, "-", idM, ST_DEFAULT});
+                btns_.push_back({{rx + bw + 8 * sc_, y + 2.5f * sc_, bw, bh2}, "+", idP, ST_DEFAULT});
+            };
+            auto addToggle = [&](int idx, int id, const char* lbl) {
+                float y = listTop + (float)idx * rowH - scroll_;
+                if (y < listTop - 1.0f || y + (rowH - 4 * sc_) > listBottom + 1.0f) return;
+                btns_.push_back({{rx, y + 2.5f * sc_, bw * 2 + 8 * sc_, bh2}, lbl, id, ST_ACCENT});
+            };
+            addPair(0, B_SET_SZ_M, B_SET_SZ_P);
+            addPair(1, B_SET_OP_M, B_SET_OP_P);
+            addPair(2, B_SET_FOV_M, B_SET_FOV_P);
+            addPair(3, B_SET_FPS_M, B_SET_FPS_P);
+            addToggle(4, B_SET_OBS, cfg_.enableCourse ? "ON" : "OFF");
+            addToggle(5, B_SET_DRAG, cfg_.rorDrag ? "ROR" : "AREA");
+            addToggle(6, B_SET_THEME, cfg_.vividTheme ? "VIVID" : "CALM");
+            addToggle(7, B_SET_SOUND, cfg_.enableSound ? "ON" : "MUTED");
         }
     }
 }
@@ -1744,6 +1757,21 @@ void Game::buttonPressed(int id)
     case B_SET_OP_P: cfg_.btnOpacity = std::min(1.0f, cfg_.btnOpacity + 0.1f); saveSettings(); break;
     case B_SET_FOV_M: cfg_.fov1stDeg = std::max(35.0f, cfg_.fov1stDeg - 5.0f); saveSettings(); break;
     case B_SET_FOV_P: cfg_.fov1stDeg = std::min(95.0f, cfg_.fov1stDeg + 5.0f); saveSettings(); break;
+    case B_SET_FPS_M:
+        if (cfg_.fpsLimit == 0) cfg_.fpsLimit = 120;
+        else if (cfg_.fpsLimit > 90) cfg_.fpsLimit = 90;
+        else if (cfg_.fpsLimit > 60) cfg_.fpsLimit = 60;
+        else cfg_.fpsLimit = 30;
+        saveSettings();
+        break;
+    case B_SET_FPS_P:
+        if (cfg_.fpsLimit == 0) cfg_.fpsLimit = 0;
+        else if (cfg_.fpsLimit < 60) cfg_.fpsLimit = 60;
+        else if (cfg_.fpsLimit < 90) cfg_.fpsLimit = 90;
+        else if (cfg_.fpsLimit < 120) cfg_.fpsLimit = 120;
+        else cfg_.fpsLimit = 0;
+        saveSettings();
+        break;
     case B_SET_OBS: cfg_.enableCourse = !cfg_.enableCourse; saveSettings(); break;
     case B_SET_DRAG: cfg_.rorDrag = !cfg_.rorDrag; saveSettings(); break;
     case B_SET_THEME: cfg_.vividTheme = !cfg_.vividTheme; saveSettings(); break;
@@ -1999,30 +2027,39 @@ void Game::drawButton(const Btn& b, bool pressed, bool active)
 
 void Game::drawSettingsTab(float listTop, float listBottom, float m)
 {
-    float rowH = 32 * sc_;
+    float rowH = 34 * sc_;
+    float contentH = 8 * rowH + 64 * sc_;
+    float viewH = std::max(1.0f, listBottom - listTop);
+    float maxScroll = std::max(0.0f, contentH - viewH);
+    scroll_ = std::min(std::max(scroll_, 0.0f), maxScroll);
+
     auto row = [&](int idx, const char* title, const char* val) {
-        float y = listTop + (float)idx * rowH;
-        if (y + rowH > listBottom) return;
-        rect(m, y, W_ - 2 * m, rowH - 4 * sc_, 0.12f, 0.16f, 0.23f, 0.92f);
-        drawOutlineRect(m, y, W_ - 2 * m, rowH - 4 * sc_, 1.2f * sc_, 0.24f, 0.34f, 0.48f, 0.7f);
-        text(m + 12 * sc_, y + 7 * sc_, title, 1.45f * sc_, 0.92f, 0.95f, 1.0f);
-        text(W_ - m - 235 * sc_, y + 7 * sc_, val, 1.45f * sc_, 0.35f, 0.88f, 0.96f);
+        float y = listTop + (float)idx * rowH - scroll_;
+        float boxH = rowH - 4 * sc_;
+        if (y < listTop - 1.0f || y + boxH > listBottom + 1.0f) return;
+        rect(m, y, W_ - 2 * m, boxH, 0.12f, 0.16f, 0.23f, 0.92f);
+        drawOutlineRect(m, y, W_ - 2 * m, boxH, 1.2f * sc_, 0.24f, 0.34f, 0.48f, 0.7f);
+        text(m + 12 * sc_, y + 8 * sc_, title, 1.45f * sc_, 0.92f, 0.95f, 1.0f);
+        text(W_ - m - 235 * sc_, y + 8 * sc_, val, 1.45f * sc_, 0.35f, 0.88f, 0.96f);
     };
 
-    char v1[32], v2[32], v3[32];
+    char v1[32], v2[32], v3[32], v4[32];
     std::snprintf(v1, sizeof(v1), "%.0f%%", cfg_.btnScale * 100.0f);
     std::snprintf(v2, sizeof(v2), "%.0f%%", cfg_.btnOpacity * 100.0f);
     std::snprintf(v3, sizeof(v3), "%.0f deg", cfg_.fov1stDeg);
+    if (cfg_.fpsLimit > 0) std::snprintf(v4, sizeof(v4), "%d fps", cfg_.fpsLimit);
+    else std::snprintf(v4, sizeof(v4), "Unlimited");
     row(0, "Button Size", v1);
     row(1, "Button Opacity", v2);
     row(2, "1st-Person FOV", v3);
-    row(3, "Arena Crates & Ramp", cfg_.enableCourse ? "Enabled" : "Disabled");
-    row(4, "Air Drag Model", cfg_.rorDrag ? "RoR Classic" : "Area Realistic");
-    row(5, "Button Colors", cfg_.vividTheme ? "Vivid" : "Calm Classic");
-    row(6, "Engine & Car Audio", cfg_.enableSound ? "Enabled" : "Muted");
+    row(3, "FPS Limit", v4);
+    row(4, "Arena Crates & Ramp", cfg_.enableCourse ? "Enabled" : "Disabled");
+    row(5, "Air Drag Model", cfg_.rorDrag ? "RoR Classic" : "Area Realistic");
+    row(6, "Button Colors", cfg_.vividTheme ? "Vivid" : "Calm Classic");
+    row(7, "Engine & Car Audio", cfg_.enableSound ? "Enabled" : "Muted");
 
-    float py = listTop + 7 * rowH + 6 * sc_;
-    if (py + 54 * sc_ < listBottom)
+    float py = listTop + 8 * rowH + 6 * sc_ - scroll_;
+    if (py >= listTop && py + 50 * sc_ <= listBottom)
     {
         text(m, py, "Button Preview:", 1.4f * sc_, 0.75f, 0.85f, 0.95f);
         float pw = 90 * sc_ * cfg_.btnScale;
@@ -2034,6 +2071,15 @@ void Game::drawSettingsTab(float listTop, float listBottom, float m)
         drawButton(prev, false, false);
         state_ = oldSt;
         cfg_.btnOpacity = oldOp;
+    }
+
+    if (maxScroll > 1.0f)
+    {
+        float trackH = viewH - 8 * sc_;
+        float thumbH = std::max(24 * sc_, trackH * (viewH / contentH));
+        float thumbY = listTop + 4 * sc_ + (trackH - thumbH) * (scroll_ / maxScroll);
+        rect(W_ - m + 3 * sc_, listTop + 4 * sc_, 3 * sc_, trackH, 0.15f, 0.20f, 0.28f, 0.6f);
+        rect(W_ - m + 3 * sc_, thumbY, 3 * sc_, thumbH, 0.35f, 0.80f, 0.96f, 0.9f);
     }
 }
 
@@ -2472,10 +2518,21 @@ void Game::drawDrive(double dt)
         text(bx, by + bh + 3 * sc_, b, 1.25f * sc_, 0.9f, 0.94f, 0.98f);
         text(bx + bw + 8 * sc_, by - 8 * sc_, gs, 3.8f * sc_, 1, 0.85f, 0.3f);
     }
-    if (camMode_ == CAM_CINE)
     {
-        std::snprintf(b, sizeof(b), "FOV %.0f", cfg_.fov1stDeg);
-        text(W_ - m - 96 * sc_ - textWidth(b, 1.3f * sc_), m + 9 * sc_, b, 1.3f * sc_, 0.65f, 0.88f, 0.96f);
+        float rxOff = W_ - m - 98 * sc_;
+        if (camMode_ == CAM_CINE)
+        {
+            std::snprintf(b, sizeof(b), "FOV %.0f", cfg_.fov1stDeg);
+            float fw = textWidth(b, 1.3f * sc_);
+            rxOff -= fw + 10 * sc_;
+            text(rxOff + 10 * sc_, m + 9 * sc_, b, 1.3f * sc_, 0.65f, 0.88f, 0.96f);
+        }
+        if (curFps_ > 0.5f)
+        {
+            if (cfg_.fpsLimit > 0) std::snprintf(b, sizeof(b), "%.0f/%d FPS", curFps_, cfg_.fpsLimit);
+            else std::snprintf(b, sizeof(b), "%.0f FPS", curFps_);
+            text(rxOff - textWidth(b, 1.25f * sc_), m + 9 * sc_, b, 1.25f * sc_, 0.72f, 0.86f, 0.95f);
+        }
     }
     if (cur.sim.brokenBeams() > 0)
     {
@@ -2516,14 +2573,18 @@ void Game::frame(double dt)
         glClear(GL_COLOR_BUFFER_BIT);
         return;
     }
-    dt = std::min(dt, 0.05);
-    static int dbgDriveFrames = 0;
-    if (state_ == DRIVE && dbgDriveFrames < 5)
+    if (dt > 0.0 && dt < 1.0)
     {
-        char db[96];
-        std::snprintf(db, sizeof(db), "drive_frame_%d begin", dbgDriveFrames);
-        PlatformLog(db);
+        fpsAccum_ += dt;
+        fpsFrames_++;
+        if (fpsAccum_ >= 0.35)
+        {
+            curFps_ = (float)((double)fpsFrames_ / fpsAccum_);
+            fpsAccum_ = 0.0;
+            fpsFrames_ = 0;
+        }
     }
+    dt = std::min(dt, 0.05);
     if (pendingClearCars_ && !mapLoading_.load() && !mapUploading_)
     {
         pendingClearCars_ = false;
@@ -2556,21 +2617,4 @@ void Game::frame(double dt)
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     if (state_ == DRIVE) drawDrive(dt); else { sound_.setDriveActive(false); drawMenu(); }
     flushUI();
-    static bool loggedGlErr = false;
-    if (!loggedGlErr)
-    {
-        GLenum ge = glGetError();
-        if (ge != GL_NO_ERROR)
-        {
-            loggedGlErr = true;
-            char eb[64]; std::snprintf(eb, sizeof(eb), "GL_ERR=0x%x", (unsigned)ge);
-            PlatformLog(eb);
-        }
-    }
-    if (state_ == DRIVE && dbgDriveFrames < 5)
-    {
-        char db[96];
-        std::snprintf(db, sizeof(db), "drive_frame_%d end", dbgDriveFrames++);
-        PlatformLog(db);
-    }
 }

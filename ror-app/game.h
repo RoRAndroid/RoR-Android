@@ -39,6 +39,7 @@ public:
     bool loadEntry(size_t index);
     bool inDrive() const { return state_ == DRIVE && !actors_.empty(); }
     bool isMapBusy() const { return mapLoading_.load() || mapUploading_; }
+    int fpsLimit() const { return cfg_.fpsLimit; }
     mini::RigSim& sim()
     {
         if (actors_.empty()) return fallbackSim_;
@@ -64,7 +65,7 @@ private:
         B_TAB_VEH, B_TAB_MAPS, B_TAB_SET,
         B_SPAWN_MODE, B_CLEAR_CARS, B_RESUME_DRV,
         B_SET_SZ_M, B_SET_SZ_P, B_SET_OP_M, B_SET_OP_P,
-        B_HORN, B_SET_FOV_M, B_SET_FOV_P, B_SET_OBS, B_SET_DRAG, B_SET_THEME, B_SET_SOUND
+        B_HORN, B_SET_FOV_M, B_SET_FOV_P, B_SET_FPS_M, B_SET_FPS_P, B_SET_OBS, B_SET_DRAG, B_SET_THEME, B_SET_SOUND
     };
 
     struct AppSettings
@@ -73,6 +74,7 @@ private:
         float btnOpacity = 0.78f; // 0.20 .. 1.00
         float fov1stDeg = 66.0f;  // 35 .. 95
         float fov3rdDeg = 60.0f;  // 40 .. 85
+        int fpsLimit = 60;        // 30, 60, 90, 120, 0 (unlimited)
         bool enableCourse = true;
         bool rorDrag = false;
         bool vividTheme = false;
@@ -231,6 +233,9 @@ private:
 
     double accum_ = 0;
     double rtFactor_ = 1.0;
+    double fpsAccum_ = 0.0;
+    int fpsFrames_ = 0;
+    float curFps_ = 0.0f;
     float chaseYaw_ = 0, camYaw_ = 0, camPitch_ = 0.35f, camDist_ = 8.0f;
     float tgtX_ = 0, tgtY_ = 0, tgtZ_ = 0;
     float speedKmh_ = 0;

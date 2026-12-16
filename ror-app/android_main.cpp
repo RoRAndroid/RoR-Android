@@ -7,33 +7,15 @@
 #include <android/native_activity.h>
 #include <android_native_app_glue.h>
 #include <jni.h>
-#include <signal.h>
 #include <stdio.h>
 #include <time.h>
 #include <unistd.h>
-#include <exception>
 
 #define PKG "org.rorandroid.drive"
 
-static const char* g_lastStep = "init";
 void PlatformLog(const char* m)
 {
-    g_lastStep = m;
     __android_log_print(ANDROID_LOG_INFO, "RoRDrive", "%s", m);
-    if (FILE* f = fopen("/sdcard/RoR-Android/last_run.log", "a"))
-    {
-        fprintf(f, "%s\n", m);
-        fclose(f);
-    }
-}
-static void crashHandler(int sig)
-{
-    if (FILE* f = fopen("/sdcard/RoR-Android/last_run.log", "a"))
-    {
-        fprintf(f, "CRASH signal=%d step=%s\n", sig, g_lastStep ? g_lastStep : "?");
-        fclose(f);
-    }
-    _exit(128 + sig);
 }
 
 namespace {
@@ -47,6 +29,7 @@ struct App
     EGLContext ctx = EGL_NO_CONTEXT;
     bool hasWindow = false, resumed = false;
     int w = 0, h = 0;
+    int swapInterval = 1;
     Game game;
     std::vector<std::string> dirs;
 } g;
@@ -167,7 +150,8 @@ bool initEgl()
     g.ctx = eglCreateContext(g.dpy, cfg, EGL_NO_CONTEXT, cattr);
     if (g.surf == EGL_NO_SURFACE || g.ctx == EGL_NO_CONTEXT) return false;
     if (!eglMakeCurrent(g.dpy, g.surf, g.surf, g.ctx)) return false;
-    eglSwapInterval(g.dpy, 1);
+    g.swapInterval = (g.game.fpsLimit() == 0) ? 0 : 1;
+    eglSwapInterval(g.dpy, g.swapInterval);
     eglQuerySurface(g.dpy, g.surf, EGL_WIDTH, &g.w);
     eglQuerySurface(g.dpy, g.surf, EGL_HEIGHT, &g.h);
     g.game.resize(g.w, g.h);
@@ -231,17 +215,6 @@ int32_t onInput(android_app*, AInputEvent* e)
 
 void android_main(android_app* app)
 {
-    remove("/sdcard/RoR-Android/last_run.log");
-    static uint8_t altStk[65536];
-    stack_t ss{}; ss.ss_sp = altStk; ss.ss_size = sizeof(altStk);
-    sigaltstack(&ss, nullptr);
-    struct sigaction sa{}; sa.sa_handler = crashHandler; sa.sa_flags = SA_ONSTACK | SA_RESETHAND;
-    sigemptyset(&sa.sa_mask);
-    for (int s : {SIGSEGV, SIGABRT, SIGBUS, SIGFPE, SIGILL, SIGQUIT}) sigaction(s, &sa, nullptr);
-    std::set_terminate([]() {
-        PlatformLog("CRASH std::terminate");
-        _exit(129);
-    });
     PlatformLog("android_main start");
     g.app = app;
     app->onAppCmd = onCmd;
@@ -274,6 +247,13 @@ void android_main(android_app* app)
         {
             double fStart = nowSec();
             double dt = fStart - last; last = fStart;
+            int fpsLim = g.game.fpsLimit();
+            int wantSwap = (fpsLim == 0) ? 0 : 1;
+            if (wantSwap != g.swapInterval)
+            {
+                eglSwapInterval(g.dpy, wantSwap);
+                g.swapInterval = wantSwap;
+            }
             EGLint w = 0, h = 0;
             eglQuerySurface(g.dpy, g.surf, EGL_WIDTH, &w); eglQuerySurface(g.dpy, g.surf, EGL_HEIGHT, &h);
             if (w != g.w || h != g.h) { g.w = w; g.h = h; g.game.resize(w, h); }
@@ -285,9 +265,13 @@ void android_main(android_app* app)
                 PlatformLog(eb);
                 if (err == EGL_CONTEXT_LOST && app->window) { termEgl(); g.hasWindow = initEgl(); }
             }
-            double spent = nowSec() - fStart;
-            if (spent < 0.0165)
-                usleep((useconds_t)((0.0165 - spent) * 1000000.0));
+            if (fpsLim > 0)
+            {
+                double target = (1.0 / (double)fpsLim) - 0.0002;
+                double spent = nowSec() - fStart;
+                if (spent < target)
+                    usleep((useconds_t)((target - spent) * 1000000.0));
+            }
         }
     }
 }
