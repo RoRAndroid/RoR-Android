@@ -341,10 +341,68 @@ inline float EvalAnimValue(const mini::SimAnim& a, const mini::RigSim& sim)
     case mini::SimAnim::IGNITION:       v = sim.engineContact() ? 1.0f : 0.0f; break;
     case mini::SimAnim::DIFFLOCK:       v = sim.anyDiffLocked() ? 1.0f : 0.0f; break;
     case mini::SimAnim::TORQUE:         v = -std::fmin(1.0f, std::fabs(sim.engineTorque()) / 2000.0f); break;
+    case mini::SimAnim::TURBO:          v = -(sim.hasEngine() ? (sim.engineTurboRpm() / 10000.0f) * 3.34f / 67.0f : 0.0f); break;
     case mini::SimAnim::HEADING:        v = sim.chassisHeadingNorm(); break;
-    case mini::SimAnim::ROLL:           v = sim.chassisRollRad(); break;
-    case mini::SimAnim::PITCH:          v = sim.chassisPitchRad(); break;
-    case mini::SimAnim::EVT_CONTACT:    v = sim.engineContact() ? 1.0f : 0.0f; break;
+    case mini::SimAnim::ROLL:           v = (sim.chassisRollRad() * 57.29578f) / 180.0f; break;
+    case mini::SimAnim::PITCH:          v = (sim.chassisPitchRad() * 57.29578f) / 90.0f; break;
+    case mini::SimAnim::AIRSPEED:       v = -sim.airspeedKnots() / 100.0f; break;
+    case mini::SimAnim::VVI: {
+        float vvi = sim.nodes().empty() ? 0.0f : (sim.nodes()[0].vel.y * 196.85f);
+        v = std::fmax(-1.0f, std::fmin(1.0f, -vvi / 6000.0f));
+        break;
+    }
+    case mini::SimAnim::ALTIMETER_1K: {
+        float alt = sim.nodes().empty() ? 0.0f : (sim.nodes()[0].pos.y * 1.1811f / 360.0f);
+        v = -(alt - std::floor(alt));
+        break;
+    }
+    case mini::SimAnim::ALTIMETER_10K: {
+        float alt = sim.nodes().empty() ? 0.0f : (sim.nodes()[0].pos.y * 1.1811f / 3600.0f);
+        v = -std::fmin(1.0f, alt - std::floor(alt));
+        break;
+    }
+    case mini::SimAnim::ALTIMETER_100K: {
+        float alt = sim.nodes().empty() ? 0.0f : (sim.nodes()[0].pos.y * 1.1811f / 36000.0f);
+        v = -std::fmin(1.0f, alt);
+        break;
+    }
+    case mini::SimAnim::AOA: {
+        const auto& ws = sim.wingStates();
+        float aoa = (ws.size() > 4 && sim.airspeedKnots() >= 10.0f) ? (ws[4].aoa / 25.0f) : 0.0f;
+        v = std::fmax(-1.0f, std::fmin(1.0f, -aoa));
+        break;
+    }
+    case mini::SimAnim::FLAP:           v = mini::kFlapAngles[std::max(0, std::min(5, sim.controls.flap_step))]; break;
+    case mini::SimAnim::AIR_BRAKE:      v = -sim.controls.airbrake; break;
+    case mini::SimAnim::AILERON:        v = sim.hydroAileron(); break;
+    case mini::SimAnim::ELEVATOR:       v = sim.hydroElevator(); break;
+    case mini::SimAnim::AIR_RUDDER:     v = sim.hydroRudder(); break;
+    case mini::SimAnim::BOAT_RUDDER:    v = sim.controls.rudder; break;
+    case mini::SimAnim::BOAT_THROTTLE:  v = sim.controls.reverse ? -sim.controls.throttle : sim.controls.throttle; break;
+    case mini::SimAnim::AERO_THROTTLE:  v = -sim.controls.aero_throttle; break;
+    case mini::SimAnim::AERO_RPM: {
+        float pc = sim.aeroRpmPc(a.param);
+        float ang = (pc < 60.0f) ? (-5.0f + pc * 1.9167f) : ((pc < 110.0f) ? (110.0f + (pc - 60.0f) * 4.075f) : 314.0f);
+        v = -ang / 314.0f;
+        break;
+    }
+    case mini::SimAnim::AERO_TORQUE: {
+        const auto& aps = sim.aeroPropStates();
+        if (a.param >= 0 && a.param < (int)aps.size() && aps[a.param].max_torque > 1.0f)
+            v = (100.0f * aps[a.param].indicated_torque / aps[a.param].max_torque) / 120.0f;
+        break;
+    }
+    case mini::SimAnim::AERO_PITCH: {
+        const auto& aps = sim.aeroPropStates();
+        if (a.param >= 0 && a.param < (int)aps.size()) v = aps[a.param].pitch / 120.0f;
+        break;
+    }
+    case mini::SimAnim::AERO_STATUS:
+        v = sim.aeroFailedAt(a.param) ? 1.0f : (sim.aeroIgnitionAt(a.param) ? 0.5f : 0.0f);
+        break;
+    case mini::SimAnim::PERMANENT:      v = 1.0f; break;
+    case mini::SimAnim::SIGNALSTALK:    v = (sim.blinkMode() == 1) ? -1.0f : (sim.blinkMode() == 2 ? 1.0f : 0.0f); break;
+    case mini::SimAnim::EVT_CONTACT:    v = (sim.hasEngine() ? sim.engineContact() : sim.aeroIgnition()) ? 1.0f : 0.0f; break;
     case mini::SimAnim::EVT_STARTER:    v = sim.engineStarter() ? 1.0f : 0.0f; break;
     case mini::SimAnim::EVT_LIGHTS:     v = sim.headlightMode() > 0 ? 1.0f : 0.0f; break;
     case mini::SimAnim::EVT_BLINK_L:    v = (sim.blinkMode() == 1 || sim.blinkMode() == 3) ? 1.0f : 0.0f; break;
@@ -352,6 +410,9 @@ inline float EvalAnimValue(const mini::SimAnim& a, const mini::RigSim& sim)
     case mini::SimAnim::EVT_BLINK_HZ:   v = (sim.blinkMode() == 3) ? 1.0f : 0.0f; break;
     case mini::SimAnim::EVT_BEACONS:    v = sim.beacons() ? 1.0f : 0.0f; break;
     case mini::SimAnim::EVT_PARKBRAKE:  v = sim.controls.handbrake ? 1.0f : 0.0f; break;
+    case mini::SimAnim::EVT_AIRBRAKE:   v = sim.controls.airbrake > 0.1f ? 1.0f : 0.0f; break;
+    case mini::SimAnim::EVT_FLAPS:      v = (float)sim.controls.flap_step * 0.2f; break;
+    case mini::SimAnim::EVT_REVERSER:   v = sim.controls.reverser ? 1.0f : 0.0f; break;
     case mini::SimAnim::SHIFT_BF:
     {
         int g = sim.gear();
@@ -390,6 +451,7 @@ struct PropRuntime
     float animRx = 0.0f, animRy = 0.0f, animRz = 0.0f;
     float animOx = 0.0f, animOy = 0.0f, animOz = 0.0f;
     std::vector<float> animDir;
+    bool visible = true;
     float modelMat[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
     float wheelModelMat[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
 
@@ -474,6 +536,22 @@ struct PropRuntime
             orient = MulM3(M3{refX, normal, refY}, rotM);
         }
 
+        visible = true;
+        if (def.is_aero_spin || def.is_aero_blade)
+        {
+            if (def.aero_engine_idx >= 0)
+            {
+                float rpmPc = sim.aeroRpmPc(def.aero_engine_idx);
+                if (def.is_aero_spin) visible = (rpmPc > 18.0f);
+                if (def.is_aero_blade) visible = (rpmPc <= 35.0f);
+            }
+            if (def.aero_scale > 0.01f && std::fabs(def.aero_scale - 1.0f) > 0.01f)
+            {
+                orient.c0 = orient.c0 * def.aero_scale;
+                orient.c1 = orient.c1 * def.aero_scale;
+                orient.c2 = orient.c2 * def.aero_scale;
+            }
+        }
         MatFromM3Pos(orient, pos, modelMat);
 
         if (isWheel)
@@ -866,6 +944,228 @@ struct WheelMeshRuntime
             float* dst = &tireVerts[(size_t)(nr * 6 + r) * 8];
             const float* src = &tireVerts[(size_t)r * 8];
             for (int k = 0; k < 6; k++) dst[k] = src[k];
+        }
+    }
+};
+
+struct WingMeshRuntime
+{
+    int wingIdx = 0;
+    SubMatInfo mat;
+    unsigned vbo = 0, ibo = 0;
+    bool gpuInited = false;
+    bool hasControl = false, isStabilator = false, stabilLeft = false;
+    float chordRatio = 0.5f, lratio = 0.1f, rratio = 0.1f;
+    float airfoilPos[90]{};
+    std::vector<float> dynVerts;
+    std::vector<uint16_t> indices;
+
+    void build(int idx, const mini::RigSim::WingRuntime& wr, const SubMatInfo& m)
+    {
+        static const float kRef[90] = {
+            0.00f,0.50f,0.00f, 1.00f,0.50f,0.00f,
+            0.00f,0.70f,0.03f, 1.00f,0.70f,0.03f, 0.00f,0.30f,0.03f, 1.00f,0.30f,0.03f,
+            0.00f,0.90f,0.10f, 1.00f,0.90f,0.10f, 0.00f,0.10f,0.10f, 1.00f,0.10f,0.10f,
+            0.00f,1.00f,0.25f, 1.00f,1.00f,0.25f, 0.00f,0.00f,0.25f, 1.00f,0.00f,0.25f,
+            0.00f,1.00f,0.50f, 1.00f,1.00f,0.50f, 0.00f,0.00f,0.50f, 1.00f,0.00f,0.50f,
+            0.00f,0.75f,0.75f, 1.00f,0.75f,0.75f, 0.00f,0.25f,0.75f, 1.00f,0.25f,0.75f,
+            0.00f,0.75f,0.75f, 1.00f,0.75f,0.75f, 0.00f,0.25f,0.75f, 1.00f,0.25f,0.75f,
+            0.00f,0.50f,1.00f, 1.00f,0.50f,1.00f, 0.00f,0.50f,1.00f, 1.00f,0.50f,1.00f
+        };
+        wingIdx = idx; mat = m;
+        for (int i = 0; i < 90; i++) airfoilPos[i] = kRef[i];
+        char mt = wr.def.control;
+        hasControl = (mt != 'n' && mt != 'S' && mt != 'T' && mt != 'U' && mt != 'V');
+        isStabilator = (mt == 'S' || mt == 'T' || mt == 'U' || mt == 'V');
+        stabilLeft = (mt == 'T' || mt == 'V');
+        chordRatio = std::fmax(0.1f, std::fmin(0.95f, wr.def.chord_point));
+        lratio = std::fmax(0.02f, wr.lratio);
+        rratio = std::fmax(0.02f, wr.rratio);
+        if (hasControl)
+        {
+            airfoilPos[56] = airfoilPos[56+3] = airfoilPos[56+6] = airfoilPos[56+9] = chordRatio;
+            airfoilPos[55] = airfoilPos[55+3] = -chordRatio + 1.5f;
+            airfoilPos[55+6] = airfoilPos[55+9] = chordRatio - 0.5f;
+            for (int i = 0; i < 12; i++) airfoilPos[54 + 12 + i] = airfoilPos[54 + i];
+        }
+
+        const int nVerts = 54;
+        dynVerts.assign((size_t)nVerts * 8, 0.0f);
+        float texlfU = wr.def.tex_coords[0], texlfV = wr.def.tex_coords[1];
+        float texrfU = wr.def.tex_coords[2], texrfV = wr.def.tex_coords[3];
+        float texlbU = wr.def.tex_coords[4], texlbV = wr.def.tex_coords[5];
+        float texrbU = wr.def.tex_coords[6], texrbV = wr.def.tex_coords[7];
+        auto setUV = [&](int vi, float tL, bool isRight) {
+            float u = isRight ? (texrfU + (texrbU - texrfU) * tL) : (texlfU + (texlbU - texlfU) * tL);
+            float v = isRight ? (texrfV + (texrbV - texrfV) * tL) : (texlfV + (texlbV - texlfV) * tL);
+            dynVerts[(size_t)vi * 8 + 6] = u;
+            dynVerts[(size_t)vi * 8 + 7] = v;
+        };
+        setUV(0, 0.0f, false); setUV(1, 0.0f, true);
+        setUV(2, 0.03f, false); setUV(3, 0.03f, true); setUV(4, 0.03f, false); setUV(5, 0.03f, true);
+        setUV(6, 0.10f, false); setUV(7, 0.10f, true); setUV(8, 0.10f, false); setUV(9, 0.10f, true);
+        setUV(10, 0.25f, false); setUV(11, 0.25f, true); setUV(12, 0.25f, false); setUV(13, 0.25f, true);
+        setUV(14, 0.45f, false); setUV(15, 0.45f, true); setUV(16, 0.45f, false); setUV(17, 0.45f, true);
+        float cr = airfoilPos[56];
+        setUV(18, cr, false); setUV(19, cr, true); setUV(20, cr, false); setUV(21, cr, true);
+        setUV(22, cr, false); setUV(23, cr, true); setUV(24, cr, false); setUV(25, cr, true);
+        setUV(26, 1.0f, false); setUV(27, 1.0f, true); setUV(28, 1.0f, false); setUV(29, 1.0f, true);
+        for (int i = 0; i < 24; i++) { dynVerts[(size_t)(i + 30) * 8 + 6] = dynVerts[(size_t)i * 8 + 6]; dynVerts[(size_t)(i + 30) * 8 + 7] = dynVerts[(size_t)i * 8 + 7]; }
+
+        indices.clear();
+        auto pushT = [&](uint16_t a, uint16_t b, uint16_t c) { indices.push_back(a); indices.push_back(b); indices.push_back(c); };
+        pushT(0, 2, 1); pushT(2, 3, 1); pushT(0, 1, 4); pushT(4, 1, 5);
+        for (int i = 0; i < 5; i++)
+        {
+            uint16_t v = (uint16_t)(i * 4 + 2);
+            if (i != 4)
+            {
+                pushT(v, v + 4, v + 1); pushT(v + 4, v + 5, v + 1);
+                pushT(v + 2, v + 3, v + 6); pushT(v + 6, v + 3, v + 7);
+            }
+            if (i == 4)
+            {
+                pushT(30 + 0, 30 + v + 2, 30 + v); pushT(30 + v + 4, 30 + v, 30 + v + 2);
+                pushT(30 + 1, 30 + v + 1, 30 + v + 3); pushT(30 + v + 5, 30 + v + 3, 30 + v + 1);
+            }
+            else
+            {
+                pushT(30 + 0, 30 + v + 4, 30 + v); pushT(30 + 0, 30 + v + 2, 30 + v + 6);
+                pushT(30 + 1, 30 + v + 1, 30 + v + 5); pushT(30 + 1, 30 + v + 7, 30 + v + 3);
+            }
+        }
+        pushT(22, 26, 23); pushT(26, 27, 23);
+        pushT(24, 25, 29); pushT(24, 29, 28);
+    }
+
+    void update(const mini::RigSim::WingRuntime& wr, const std::vector<mini::RigSim::N>& nodes)
+    {
+        const auto& w = wr.def;
+        if (w.n[0] < 0) return;
+        mini::V3 center = nodes[w.n[0]].pos;
+        mini::V3 vx = nodes[w.n[1]].pos - center;
+        mini::V3 vyl = nodes[w.n[2]].pos - center;
+        mini::V3 vzl = nodes[w.n[4]].pos - center;
+        mini::V3 vyr = nodes[w.n[3]].pos - nodes[w.n[1]].pos;
+        mini::V3 vzr = nodes[w.n[5]].pos - nodes[w.n[1]].pos;
+        mini::V3 fnorm = mini::norm(vx);
+
+        if (hasControl)
+        {
+            float radius = 1.0f - chordRatio;
+            float dRad = wr.deflection / 57.0f;
+            airfoilPos[82] = 0.5f + radius * std::sin(dRad) / rratio;
+            airfoilPos[79] = 0.5f + radius * std::sin(dRad) / lratio;
+            airfoilPos[83] = chordRatio + radius * std::cos(dRad);
+            airfoilPos[80] = airfoilPos[89] = airfoilPos[86] = airfoilPos[83];
+            airfoilPos[88] = airfoilPos[82];
+            airfoilPos[85] = airfoilPos[79];
+        }
+
+        mini::V3 lv[54]{};
+        if (!wr.broken)
+        {
+            for (int i = 0; i < 30; i++)
+            {
+                lv[i] = (i & 1)
+                    ? (vx * airfoilPos[i*3] + vyr * airfoilPos[i*3+1] + vzr * airfoilPos[i*3+2])
+                    : (vx * airfoilPos[i*3] + vyl * airfoilPos[i*3+1] + vzl * airfoilPos[i*3+2]);
+                if (i < 22) lv[i + 30] = lv[i];
+            }
+            lv[30 + 22] = lv[28]; lv[30 + 23] = lv[29];
+        }
+        else
+        {
+            for (int i = 0; i < 30; i++)
+            {
+                lv[i] = {airfoilPos[i*3] * 0.01f, airfoilPos[i*3+1] * 0.01f, airfoilPos[i*3+2] * 0.01f};
+                if (i < 22) lv[i + 30] = lv[i];
+            }
+            lv[30 + 22] = lv[28]; lv[30 + 23] = lv[29];
+        }
+
+        if (isStabilator)
+        {
+            mini::V3 rcent, raxis;
+            if (!stabilLeft)
+            {
+                rcent = ((nodes[w.n[2]].pos + nodes[w.n[4]].pos) * 0.5f + (nodes[w.n[2]].pos - nodes[w.n[6]].pos) * 0.25f) - center;
+                raxis = mini::norm(mini::cross(nodes[w.n[2]].pos - nodes[w.n[0]].pos, nodes[w.n[2]].pos - nodes[w.n[6]].pos));
+            }
+            else
+            {
+                rcent = ((nodes[w.n[3]].pos + nodes[w.n[5]].pos) * 0.5f + (nodes[w.n[3]].pos - nodes[w.n[7]].pos) * 0.25f) - center;
+                raxis = mini::norm(mini::cross(nodes[w.n[3]].pos - nodes[w.n[1]].pos, nodes[w.n[3]].pos - nodes[w.n[7]].pos));
+            }
+            float ang = wr.deflection * 3.14159265f / 180.0f;
+            for (int i = 0; i < 54; i++) lv[i] = rcent + mini::rotAxisAngle(lv[i] - rcent, raxis, ang);
+        }
+
+        mini::V3 nrms[54]{};
+        for (size_t k = 0; k + 2 < indices.size(); k += 3)
+        {
+            uint16_t i0 = indices[k], i1 = indices[k + 1], i2 = indices[k + 2];
+            if (i0 >= 30 || i1 >= 30 || i2 >= 30) continue;
+            mini::V3 fn = mini::norm(mini::cross(lv[i1] - lv[i0], lv[i2] - lv[i0]));
+            nrms[i0] += fn; nrms[i1] += fn; nrms[i2] += fn;
+        }
+        for (int i = 0; i < 30; i++) nrms[i] = mini::norm(nrms[i]);
+        for (int i = 0; i < 24; i++) nrms[i + 30] = (i & 1) ? fnorm : (fnorm * -1.0f);
+
+        for (int i = 0; i < 54; i++)
+        {
+            mini::V3 wp = center + lv[i];
+            float* d = &dynVerts[(size_t)i * 8];
+            d[0] = wp.x; d[1] = wp.y; d[2] = wp.z;
+            d[3] = nrms[i].x; d[4] = nrms[i].y; d[5] = nrms[i].z;
+        }
+    }
+};
+
+struct AirbrakeMeshRuntime
+{
+    int idx = 0;
+    SubMatInfo mat;
+    unsigned vbo = 0, ibo = 0;
+    bool gpuInited = false;
+    std::vector<float> dynVerts;
+    std::vector<uint16_t> indices;
+
+    void build(int i, const mini::SimAirbrake& def, const SubMatInfo& m)
+    {
+        idx = i; mat = m;
+        dynVerts.assign(4 * 8, 0.0f);
+        dynVerts[0*8+6] = def.tx1; dynVerts[0*8+7] = def.ty1;
+        dynVerts[1*8+6] = def.tx2; dynVerts[1*8+7] = def.ty1;
+        dynVerts[2*8+6] = def.tx2; dynVerts[2*8+7] = def.ty2;
+        dynVerts[3*8+6] = def.tx1; dynVerts[3*8+7] = def.ty2;
+        indices = {0,1,2, 0,2,3, 0,2,1, 0,3,2};
+    }
+
+    void update(const mini::RigSim::AirbrakeRuntime& ab, const std::vector<mini::RigSim::N>& nodes)
+    {
+        const auto& def = ab.def;
+        if (def.ref < 0 || def.nx < 0 || def.ny < 0) return;
+        mini::V3 dx = nodes[def.nx].pos - nodes[def.ref].pos;
+        mini::V3 dy = nodes[def.ny].pos - nodes[def.ref].pos;
+        mini::V3 nm = mini::norm(mini::cross(dy, dx));
+        mini::V3 rx = mini::norm(dx);
+        mini::V3 rz = mini::cross(rx, nm);
+        mini::V3 pos = nodes[def.ref].pos + dx * def.ox + dy * def.oy + nm * def.oz;
+        float ang = (-ab.ratio * def.max_ang) * 3.14159265f / 180.0f;
+        M3 rot = {rx, mini::rotAxisAngle(nm, rx, ang), mini::rotAxisAngle(rz, rx, ang)};
+        mini::V3 pts[4] = {
+            pos,
+            pos + rot.mul({def.width, 0, 0}),
+            pos + rot.mul({def.width, 0, def.height}),
+            pos + rot.mul({0, 0, def.height})
+        };
+        mini::V3 nrm = rot.c1;
+        for (int k = 0; k < 4; k++)
+        {
+            float* d = &dynVerts[(size_t)k * 8];
+            d[0] = pts[k].x; d[1] = pts[k].y; d[2] = pts[k].z;
+            d[3] = nrm.x; d[4] = nrm.y; d[5] = nrm.z;
         }
     }
 };

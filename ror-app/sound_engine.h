@@ -61,6 +61,11 @@ enum TriggerType
     TRIG_AIR_PURGE,
     TRIG_PUMP,
     TRIG_IGNITION,
+    TRIG_AEROENGINE1, TRIG_AEROENGINE2, TRIG_AEROENGINE3, TRIG_AEROENGINE4,
+    TRIG_AEROENGINE5, TRIG_AEROENGINE6, TRIG_AEROENGINE7, TRIG_AEROENGINE8,
+    TRIG_AFTERBURNER1, TRIG_AFTERBURNER2, TRIG_AFTERBURNER3, TRIG_AFTERBURNER4,
+    TRIG_AFTERBURNER5, TRIG_AFTERBURNER6, TRIG_AFTERBURNER7, TRIG_AFTERBURNER8,
+    TRIG_AOA,
     TRIG_MAX
 };
 
@@ -78,6 +83,10 @@ enum ModType
     MOD_SCREETCH,
     MOD_AIRSPEED,
     MOD_PUMP,
+    MOD_AEROENGINE1, MOD_AEROENGINE2, MOD_AEROENGINE3, MOD_AEROENGINE4,
+    MOD_AEROENGINE5, MOD_AEROENGINE6, MOD_AEROENGINE7, MOD_AEROENGINE8,
+    MOD_THROTTLE1, MOD_THROTTLE2, MOD_THROTTLE3, MOD_THROTTLE4,
+    MOD_THROTTLE5, MOD_THROTTLE6, MOD_THROTTLE7, MOD_THROTTLE8,
     MOD_MAX
 };
 
@@ -195,6 +204,12 @@ inline TriggerType ParseTriggerName(const std::string& s)
     if (l == "air_purge") return TRIG_AIR_PURGE;
     if (l == "pump") return TRIG_PUMP;
     if (l == "ignition") return TRIG_IGNITION;
+    if (l == "aoa_horn") return TRIG_AOA;
+    for (int i = 1; i <= 8; i++)
+    {
+        if (l == "aeroengine" + std::to_string(i)) return (TriggerType)(TRIG_AEROENGINE1 + (i - 1));
+        if (l == "afterburner" + std::to_string(i)) return (TriggerType)(TRIG_AFTERBURNER1 + (i - 1));
+    }
     return TRIG_NONE;
 }
 
@@ -212,6 +227,11 @@ inline ModType ParseModName(const std::string& s)
     if (l == "screetch") return MOD_SCREETCH;
     if (l == "air_speed_knots") return MOD_AIRSPEED;
     if (l == "pump_rpm") return MOD_PUMP;
+    for (int i = 1; i <= 8; i++)
+    {
+        if (l == "aeroengine" + std::to_string(i) + "_rpm") return (ModType)(MOD_AEROENGINE1 + (i - 1));
+        if (l == "aeroengine" + std::to_string(i) + "_throttle") return (ModType)(MOD_THROTTLE1 + (i - 1));
+    }
     return MOD_NONE;
 }
 
@@ -494,6 +514,35 @@ public:
             addDef(TRIG_BREAK, "tracks/default_break");
             addDef(TRIG_CREAK, "tracks/default_creak");
             addDef(TRIG_PARK, "tracks/default_parkbrakes");
+
+            if (!model.screwprops.empty() && !model.engine.present)
+            {
+                addDef(TRIG_ENGINE, (model.dry_mass + model.cargo_mass > 50000.0f)
+                    ? "tracks/default_marine_large" : "tracks/default_marine_small");
+            }
+            int aeroIdx = 0;
+            for (const auto& ap : model.aeroprops)
+            {
+                if (aeroIdx >= 8) break;
+                std::string is = std::to_string(aeroIdx + 1);
+                const char* pfx = ap.is_piston ? "tracks/default_pistonprop_" : "tracks/default_turboprop_";
+                names.push_back(std::string(pfx) + "start" + is);
+                names.push_back(std::string(pfx) + "lopower" + is);
+                names.push_back(std::string(pfx) + "hipower" + is);
+                aeroIdx++;
+            }
+            for (const auto& tj : model.turbojets)
+            {
+                if (aeroIdx >= 8) break;
+                std::string is = std::to_string(aeroIdx + 1);
+                names.push_back("tracks/default_turbojet_start" + is);
+                names.push_back("tracks/default_turbojet_lopower" + is);
+                names.push_back("tracks/default_turbojet_hipower" + is);
+                if (tj.wet_thrust > 0.0f) names.push_back("tracks/default_turbojet_afterburner" + is);
+                aeroIdx++;
+            }
+            if (aeroIdx > 0 || !model.wings.empty())
+                addDef(TRIG_AOA, "tracks/default_aoa_warning");
         }
 
         // Предзагружаем WAV вне аудио-потока
@@ -631,6 +680,13 @@ public:
         bool alb = false, tc = false, horn = false, turnSignal = false;
         float screechVal = -1.0f;
         float creakVal = 0.0f, breakVal = 0.0f;
+        bool isBoat = false;
+        float boatThrottle = 0.0f;
+        int numAero = 0;
+        bool aeroIgn[8]{};
+        bool aeroAb[8]{};
+        float aeroRpm[8]{};
+        float aeroThr[8]{};
     };
 
     void applyActorFrame(int actorId, const FrameAudioCmd& c)
@@ -685,7 +741,22 @@ public:
 
         setTrig(TRIG_IGNITION, c.ignition);
         setTrig(TRIG_STARTER, c.starter);
-        setTrig(TRIG_ENGINE, c.engine);
+        if (c.isBoat && !c.hasEng)
+        {
+            setTrig(TRIG_ENGINE, true);
+            modVal(MOD_ENGINE, (0.5f + std::fabs(c.boatThrottle) * 0.5f) * 100.0f);
+        }
+        else
+        {
+            setTrig(TRIG_ENGINE, c.engine);
+        }
+        for (int ai = 0; ai < c.numAero && ai < 8; ai++)
+        {
+            setTrig((TriggerType)(TRIG_AEROENGINE1 + ai), c.aeroIgn[ai]);
+            setTrig((TriggerType)(TRIG_AFTERBURNER1 + ai), c.aeroAb[ai]);
+            modVal((ModType)(MOD_AEROENGINE1 + ai), c.aeroIgn[ai] ? c.aeroRpm[ai] : 0.0f);
+            modVal((ModType)(MOD_THROTTLE1 + ai), c.aeroIgn[ai] ? c.aeroThr[ai] : 0.0f);
+        }
         if (c.hasEng)
         {
             modVal(MOD_ENGINE, c.rpm);
