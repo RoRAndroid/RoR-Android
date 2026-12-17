@@ -2033,7 +2033,13 @@ public:
     const std::vector<TieState>&  ties()  const { return ties_; }
     const std::vector<RopeState>& ropes() const { return ropes_; }
     const std::vector<SimRopable>& ropables() const { return ropables_; }
-    bool isAircraft() const { return !wings_.empty() || !turbojets_.empty() || !aeroprops_.empty(); }
+    bool isAircraft() const
+    {
+        if (!turbojets_.empty() || !aeroprops_.empty() || !airbrakes_.empty()) return true;
+        for (const auto& w : wings_)
+            if (w.control != 'n' && w.control != 'f' && w.control != 0) return true;
+        return false;
+    }
     bool isBoat() const { return !screwprops_.empty(); }
     const std::vector<SimWing>& wings() const { return wings_; }
     const std::vector<std::vector<int>>& colBoxes() const { return col_boxes_; }
@@ -2263,7 +2269,7 @@ private:
         float c = 1.8f * std::sqrt(k * n.mass);
         V3 diff = g.target - n.pos;
         V3 f = diff * k - n.vel * c;
-        float maxF = std::fmax(2000.0f, total_mass_ * 28.0f * g.power);
+        float maxF = std::fmin(std::fmax(2000.0f, total_mass_ * 28.0f * g.power), std::fmax(400.0f, n.mass * 1600.0f * g.power));
         float fl = std::sqrt(dot(f, f));
         if (fl > maxF && fl > 1e-6f) { f = f * (maxF / fl); fl = maxF; }
         n.force += f;

@@ -22,7 +22,7 @@ const char* kVS3D =
     "attribute vec3 aPos; attribute vec3 aCol; uniform mat4 uMVP; varying vec3 vCol; varying vec3 vWorldPos;\n"
     "void main(){ vWorldPos = aPos; gl_Position = uMVP * vec4(aPos,1.0); vCol = aCol; }\n";
 const char* kFS3D =
-    "precision mediump float; uniform float uAmbient;\n"
+    "#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\nuniform float uAmbient;\n"
     "uniform vec3 uHeadPos; uniform vec3 uHeadDir; uniform float uHeadRange; uniform float uHeadPow;\n"
     "varying vec3 vCol; varying vec3 vWorldPos;\n"
     "void main(){\n"
@@ -55,7 +55,7 @@ const char* kVSTex =
     "}\n";
 
 const char* kFSTex =
-    "precision mediump float;\n"
+    "#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\n"
     "uniform sampler2D uTex; uniform vec4 uColor; uniform float uAlphaTest;\n"
     "uniform float uAmbient; uniform float uEmissive;\n"
     "uniform vec3 uHeadPos; uniform vec3 uHeadDir; uniform float uHeadRange; uniform float uHeadPow;\n"
@@ -95,7 +95,7 @@ const char* kVSTerr =
     "}\n";
 
 const char* kFSTerr =
-    "precision mediump float;\n"
+    "#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\n"
     "uniform sampler2D uSplat;\n"
     "uniform sampler2D uLayer0; uniform sampler2D uLayer1; uniform sampler2D uLayer2; uniform sampler2D uLayer3; uniform sampler2D uLayer4;\n"
     "uniform vec3 uScales012; uniform vec2 uScales34;\n"
@@ -126,9 +126,9 @@ const char* kFSTerr =
     "}\n";
 
 const char* kVSTexUI =
-    "attribute vec2 aPos; attribute vec2 aUV; attribute vec4 aCol; uniform vec2 uScr;\n"
+    "attribute vec2 aPos; attribute vec2 aUV; attribute vec4 aCol; uniform vec2 uScr; uniform float uFlipY;\n"
     "varying vec2 vUV; varying vec4 vCol;\n"
-    "void main(){ gl_Position = vec4(aPos.x/uScr.x*2.0-1.0, 1.0-aPos.y/uScr.y*2.0, 0.0, 1.0); vUV = aUV; vCol = aCol; }\n";
+    "void main(){ gl_Position = vec4(aPos.x/uScr.x*2.0-1.0, (1.0-aPos.y/uScr.y*2.0)*uFlipY, 0.0, 1.0); vUV = aUV; vCol = aCol; }\n";
 const char* kFSTexUI =
     "precision mediump float; uniform sampler2D uTex; varying vec2 vUV; varying vec4 vCol;\n"
     "void main(){ vec4 t = texture2D(uTex, vUV); gl_FragColor = vec4(t.rgb * vCol.rgb, t.a * vCol.a); }\n";
@@ -404,6 +404,12 @@ void Game::loadSettings()
             else if (k == "lang") cfg_.langRu = (v == "ru" || v == "1");
             else if (k == "rorDash") cfg_.rorDashboard = (std::atoi(v.c_str()) != 0);
             else if (k == "radialHud") cfg_.radialHud = (std::atoi(v.c_str()) != 0);
+            else if (k == "renderScale") { int rs = std::atoi(v.c_str()); cfg_.renderScalePct = (rs <= 55) ? 50 : ((rs <= 80) ? 75 : 100); }
+            else if (k == "gfxDist") cfg_.gfxDistMode = std::max(0, std::min(3, std::atoi(v.c_str())));
+            else if (k == "gfxSplat") cfg_.gfxSplat = (std::atoi(v.c_str()) != 0);
+            else if (k == "gfxLights") cfg_.gfxLights = (std::atoi(v.c_str()) != 0);
+            else if (k == "gfxParticles") cfg_.gfxParticles = (std::atoi(v.c_str()) != 0);
+            else if (k == "gfxMirrors") cfg_.gfxMirrors = (std::atoi(v.c_str()) != 0);
             else if (k == "spawnEngineOn") cfg_.spawnEngineOn = (std::atoi(v.c_str()) != 0);
             else if (k == "enableKeyboard") cfg_.enableKeyboard = (std::atoi(v.c_str()) != 0);
             else if (k == "mpHost") cfg_.mpHost = v;
@@ -448,6 +454,12 @@ void Game::saveSettings() const
           << "lang=" << (cfg_.langRu ? "ru" : "en") << "\n"
           << "rorDash=" << (cfg_.rorDashboard ? 1 : 0) << "\n"
           << "radialHud=" << (cfg_.radialHud ? 1 : 0) << "\n"
+          << "renderScale=" << cfg_.renderScalePct << "\n"
+          << "gfxDist=" << cfg_.gfxDistMode << "\n"
+          << "gfxSplat=" << (cfg_.gfxSplat ? 1 : 0) << "\n"
+          << "gfxLights=" << (cfg_.gfxLights ? 1 : 0) << "\n"
+          << "gfxParticles=" << (cfg_.gfxParticles ? 1 : 0) << "\n"
+          << "gfxMirrors=" << (cfg_.gfxMirrors ? 1 : 0) << "\n"
           << "spawnEngineOn=" << (cfg_.spawnEngineOn ? 1 : 0) << "\n"
           << "enableKeyboard=" << (cfg_.enableKeyboard ? 1 : 0) << "\n"
           << "mpHost=" << cfg_.mpHost << "\n"
@@ -493,6 +505,7 @@ void Game::gfxInit()
     locTUICol_ = glGetAttribLocation(progTexUI_, "aCol");
     locTUIScr_ = glGetUniformLocation(progTexUI_, "uScr");
     locTUITex_ = glGetUniformLocation(progTexUI_, "uTex");
+    locTUIFlipY_ = glGetUniformLocation(progTexUI_, "uFlipY");
 
     locTexPos_       = glGetAttribLocation(progTex_, "aPos");
     locTexNorm_      = glGetAttribLocation(progTex_, "aNorm");
@@ -574,6 +587,7 @@ void Game::gfxLost()
     gfxReady_ = false;
     whiteTex_ = 0; renderdashTex_ = 0; glowTex_ = 0; menuBgTex_ = 0; menuBgTried_ = false; font_.lostGL();
     dash_ = DashTexSet(); localThumbs_.clear(); repoThumbs_.clear();
+    sceneFbo_ = 0; sceneTex_ = 0; sceneRbo_ = 0; sceneFboW_ = 0; sceneFboH_ = 0;
     dynVbo_ = 0; dynIbo_ = 0; dynVboCap_ = 0; dynIboCap_ = 0;
     for (Actor& a : actors_)
     {
@@ -1474,6 +1488,7 @@ void Game::drawUiTex(unsigned texId, float x, float y, float w, float h,
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glUseProgram(progTexUI_);
     glUniform2f(locTUIScr_, (float)W_, (float)H_);
+    if (locTUIFlipY_ >= 0) glUniform1f(locTUIFlipY_, uiFlipY_);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, texId);
     glUniform1i(locTUITex_, 0);
@@ -1519,6 +1534,7 @@ void Game::drawUiTexRot(unsigned texId, float cx, float cy, float w, float h, fl
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glUseProgram(progTexUI_);
     glUniform2f(locTUIScr_, (float)W_, (float)H_);
+    if (locTUIFlipY_ >= 0) glUniform1f(locTUIFlipY_, uiFlipY_);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, texId);
     glUniform1i(locTUITex_, 0);
@@ -1640,8 +1656,8 @@ void Game::updateRenderdashFBO(Actor& a)
         return;
     }
 
-    int savedW = W_, savedH = H_;
-    W_ = W; H_ = H;
+    int savedW = W_, savedH = H_; float savedFlip = uiFlipY_;
+    W_ = W; H_ = H; uiFlipY_ = -1.0f;
     glViewport(0, 0, W, H);
     glDisable(GL_DEPTH_TEST);
     glClearColor(0.06f, 0.06f, 0.08f, 1.0f);
@@ -1673,7 +1689,7 @@ void Game::updateRenderdashFBO(Actor& a)
         drawUiTexRot(ndl, 256.5f + 92.0f, 261.0f + 92.0f, 153.0f, 153.0f, sAng);
     }
 
-    W_ = savedW; H_ = savedH;
+    W_ = savedW; H_ = savedH; uiFlipY_ = savedFlip;
     glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prevFbo);
     glDeleteFramebuffers(1, &fbo);
     glViewport(prevVp[0], prevVp[1], prevVp[2], prevVp[3]);
@@ -1756,6 +1772,7 @@ void Game::updateVideoCamerasFBO(Actor& a)
 
         float P[16], V[16];
         perspective(vc.fov * 3.14159265f / 180.0f, (float)VW / (float)VH, vc.near_clip, vc.far_clip, P);
+        P[5] = -P[5];
         if (vc.role == 1) P[0] = -P[0];
         float eyeV[3] = {pos.x, pos.y, pos.z};
         float ctrV[3] = {pos.x + lookDir.x * 10.0f, pos.y + lookDir.y * 10.0f, pos.z + lookDir.z * 10.0f};
@@ -2048,6 +2065,7 @@ void Game::flushUI()
     {
         glUseProgram(progTexUI_);
         glUniform2f(locTUIScr_, (float)W_, (float)H_);
+    if (locTUIFlipY_ >= 0) glUniform1f(locTUIFlipY_, uiFlipY_);
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, font_.tex);
         glUniform1i(locTUITex_, 0);
@@ -2988,7 +3006,7 @@ void Game::layout()
         }
         if (!cfg_.radialHud || editHudMode_)
         {
-            btns_.push_back({applyHudSlot(HS_SLOWMO, {W_ - m - topW * 1.90f - pad * 0.6f, row2y, topW * 0.90f, topH}), manualSlowMo_ ? "0.25x" : "SLOW", B_SLOWMO_TOG, manualSlowMo_ ? ST_GEAR : ST_DEFAULT});
+            btns_.push_back({applyHudSlot(HS_SLOWMO, {grabMode_ ? (W_ - m - topW * 2.95f - pad * 1.2f) : (W_ - m - topW * 1.90f - pad * 0.6f), row2y, topW * 0.90f, topH}), manualSlowMo_ ? "0.25x" : "SLOW", B_SLOWMO_TOG, manualSlowMo_ ? ST_GEAR : ST_DEFAULT});
             btns_.push_back({applyHudSlot(HS_GRAB, {W_ - m - topW, row2y, topW, topH}), "GRAB", B_GRAB, ST_HAND});
         }
 
@@ -3201,9 +3219,39 @@ void Game::layout()
                                      cap ? "..." : KeyCodeName(cfg_.keyBinds[i]), B_BIND_ROW_BASE + i, cap ? ST_HAND : ST_ACCENT});
                 }
             }
+            else if (showGfxMenu_)
+            {
+                btns_.push_back({{m, listTop, 110 * sc_, 32 * sc_}, TrStr(ru, "< BACK", "< НАЗАД"), B_GFX_BACK, ST_DEFAULT});
+                float gTop = listTop + 38 * sc_;
+                float maxScroll = std::max(0.0f, 9.0f * rowH - std::max(1.0f, listBottom - gTop));
+                scroll_ = std::min(std::max(scroll_, 0.0f), maxScroll);
+                float bw = 44 * sc_, bh2 = 25 * sc_, rx = W_ - m - bw * 2 - 12 * sc_;
+                auto addGPair = [&](int idx, int idM, int idP) {
+                    float y = gTop + (float)idx * rowH - scroll_;
+                    if (y < gTop - 1.0f || y + (rowH - 4 * sc_) > listBottom + 1.0f) return;
+                    btns_.push_back({{rx, y + 2.5f * sc_, bw, bh2}, "-", idM, ST_DEFAULT});
+                    btns_.push_back({{rx + bw + 8 * sc_, y + 2.5f * sc_, bw, bh2}, "+", idP, ST_DEFAULT});
+                };
+                auto addGTog = [&](int idx, int id, const std::string& lbl) {
+                    float y = gTop + (float)idx * rowH - scroll_;
+                    if (y < gTop - 1.0f || y + (rowH - 4 * sc_) > listBottom + 1.0f) return;
+                    btns_.push_back({{rx, y + 2.5f * sc_, bw * 2 + 8 * sc_, bh2}, lbl, id, ST_ACCENT});
+                };
+                addGTog(0, B_GFX_SCALE, std::to_string(cfg_.renderScalePct) + "%");
+                addGPair(1, B_SET_FPS_M, B_SET_FPS_P);
+                static const char* dEn[4] = {"LOW", "MED", "HIGH", "MAX"};
+                static const char* dRu[4] = {"НИЗК.", "СРЕД.", "ВЫС.", "МАКС."};
+                addGTog(2, B_GFX_DIST, ru ? dRu[cfg_.gfxDistMode & 3] : dEn[cfg_.gfxDistMode & 3]);
+                addGTog(3, B_GFX_SPLAT, cfg_.gfxSplat ? (ru ? "ВЫСОК." : "HIGH") : (ru ? "БЫСТР." : "FAST"));
+                addGTog(4, B_GFX_LIGHTS, cfg_.gfxLights ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
+                addGTog(5, B_GFX_PART, cfg_.gfxParticles ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
+                addGTog(6, B_GFX_MIRROR, cfg_.gfxMirrors ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
+                addGPair(7, B_SET_FOV_M, B_SET_FOV_P);
+                addGTog(8, B_SET_TOD, cfg_.timeOfDay == 0 ? (ru ? "ДЕНЬ" : "DAY") : (cfg_.timeOfDay == 1 ? (ru ? "ЗАКАТ" : "DUSK") : (ru ? "НОЧЬ" : "NIGHT")));
+            }
             else
             {
-                float maxScroll = std::max(0.0f, (22 * rowH + 64 * sc_) - (listBottom - listTop));
+                float maxScroll = std::max(0.0f, (20 * rowH + 64 * sc_) - (listBottom - listTop));
                 scroll_ = std::min(std::max(scroll_, 0.0f), maxScroll);
                 float bw = 44 * sc_, bh2 = 25 * sc_, rx = W_ - m - bw * 2 - 12 * sc_;
                 auto addPair = [&](int idx, int idM, int idP) {
@@ -3217,28 +3265,26 @@ void Game::layout()
                     if (y < listTop - 1.0f || y + (rowH - 4 * sc_) > listBottom + 1.0f) return;
                     btns_.push_back({{rx, y + 2.5f * sc_, bw * 2 + 8 * sc_, bh2}, lbl, id, ST_ACCENT});
                 };
-                addPair(0, B_SET_SZ_M, B_SET_SZ_P);
-                addPair(1, B_SET_OP_M, B_SET_OP_P);
-                addPair(2, B_SET_FOV_M, B_SET_FOV_P);
-                addPair(3, B_SET_FPS_M, B_SET_FPS_P);
-                addToggle(4, B_SET_TOD, cfg_.timeOfDay == 0 ? (ru ? "ДЕНЬ" : "DAY") : (cfg_.timeOfDay == 1 ? (ru ? "ЗАКАТ" : "DUSK") : (ru ? "НОЧЬ" : "NIGHT")));
-                addToggle(5, B_SET_INV_X, cfg_.camInvertX ? (ru ? "ИНВ." : "INVERT") : (ru ? "ОБЫЧН." : "NORMAL"));
-                addToggle(6, B_SET_INV_Y, cfg_.camInvertY ? (ru ? "ИНВ." : "INVERT") : (ru ? "ОБЫЧН." : "NORMAL"));
-                addToggle(7, B_SET_STEER, cfg_.steerMode == 0 ? (ru ? "ПЛАВН." : "DIRECT") : (cfg_.steerMode == 1 ? "ROR SPD" : "PHYS FFB"));
-                addToggle(8, B_SET_SLOWMO, cfg_.autoSlowMo ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
-                addToggle(9, B_SET_OBS, cfg_.enableCourse ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
-                addToggle(10, B_SET_DRAG, cfg_.rorDrag ? "ROR" : "AREA");
-                addToggle(11, B_SET_THEME, cfg_.vividTheme ? (ru ? "ЯРКИЕ" : "VIVID") : (ru ? "КЛАСС." : "CALM"));
-                addToggle(12, B_SET_SOUND, cfg_.enableSound ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "MUTED"));
-                addToggle(13, B_SET_ENG_SPAWN, cfg_.spawnEngineOn ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
-                addToggle(14, B_SET_KBD, cfg_.enableKeyboard ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
-                addToggle(15, B_SET_CAM_MODE, cfg_.originalCam ? "ROR ORIG" : "CHASE");
-                addToggle(16, B_SET_MENUMUSIC, cfg_.menuMusic ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
-                addToggle(17, B_SET_LANG, ru ? "РУССКИЙ" : "ENGLISH");
-                addToggle(18, B_SET_DASH, cfg_.rorDashboard ? (ru ? "ПРИБОРКА" : "ANALOG") : (ru ? "ТЕКСТ" : "COMPACT"));
-                addToggle(19, B_SET_RADIAL, cfg_.radialHud ? (ru ? "РАДИАЛ" : "RADIAL") : (ru ? "КЛАССИКА" : "CLASSIC"));
-                addToggle(20, B_SET_BINDS, ru ? "НАСТРОИТЬ" : "VIEW / EDIT");
-                addToggle(21, B_SET_HUD_EDIT, ru ? "ИЗМЕНИТЬ" : "CUSTOMIZE");
+                addToggle(0, B_SET_GFX, ru ? "ОТКРЫТЬ" : "OPEN");
+                addPair(1, B_SET_SZ_M, B_SET_SZ_P);
+                addPair(2, B_SET_OP_M, B_SET_OP_P);
+                addToggle(3, B_SET_INV_X, cfg_.camInvertX ? (ru ? "ИНВ." : "INVERT") : (ru ? "ОБЫЧН." : "NORMAL"));
+                addToggle(4, B_SET_INV_Y, cfg_.camInvertY ? (ru ? "ИНВ." : "INVERT") : (ru ? "ОБЫЧН." : "NORMAL"));
+                addToggle(5, B_SET_STEER, cfg_.steerMode == 0 ? (ru ? "ПЛАВН." : "DIRECT") : (cfg_.steerMode == 1 ? "ROR SPD" : "PHYS FFB"));
+                addToggle(6, B_SET_SLOWMO, cfg_.autoSlowMo ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
+                addToggle(7, B_SET_OBS, cfg_.enableCourse ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
+                addToggle(8, B_SET_DRAG, cfg_.rorDrag ? "ROR" : "AREA");
+                addToggle(9, B_SET_THEME, cfg_.vividTheme ? (ru ? "ЯРКИЕ" : "VIVID") : (ru ? "КЛАСС." : "CALM"));
+                addToggle(10, B_SET_SOUND, cfg_.enableSound ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "MUTED"));
+                addToggle(11, B_SET_ENG_SPAWN, cfg_.spawnEngineOn ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
+                addToggle(12, B_SET_KBD, cfg_.enableKeyboard ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
+                addToggle(13, B_SET_CAM_MODE, cfg_.originalCam ? "ROR ORIG" : "CHASE");
+                addToggle(14, B_SET_MENUMUSIC, cfg_.menuMusic ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
+                addToggle(15, B_SET_LANG, ru ? "РУССКИЙ" : "ENGLISH");
+                addToggle(16, B_SET_DASH, cfg_.rorDashboard ? (ru ? "ПРИБОРКА" : "ANALOG") : (ru ? "ТЕКСТ" : "COMPACT"));
+                addToggle(17, B_SET_RADIAL, cfg_.radialHud ? (ru ? "РАДИАЛ" : "RADIAL") : (ru ? "КЛАССИКА" : "CLASSIC"));
+                addToggle(18, B_SET_BINDS, ru ? "НАСТРОИТЬ" : "VIEW / EDIT");
+                addToggle(19, B_SET_HUD_EDIT, ru ? "ИЗМЕНИТЬ" : "CUSTOMIZE");
             }
         }
     }
@@ -3394,14 +3440,14 @@ void Game::buttonPressed(int id)
     case B_RESCAN: rescan(true); break;
     case B_PERM: if (requestStorage) requestStorage(); break;
 
-    case B_TAB_VEH:   activeInputReq_ = 0; menuTab_ = TAB_VEHICLES; showBindsMenu_ = false; captureBindIdx_ = -1; scroll_ = 0; break;
-    case B_TAB_MAPS:  activeInputReq_ = 0; menuTab_ = TAB_MAPS; showBindsMenu_ = false; captureBindIdx_ = -1; scroll_ = 0; break;
+    case B_TAB_VEH:   activeInputReq_ = 0; menuTab_ = TAB_VEHICLES; showBindsMenu_ = false; showGfxMenu_ = false; captureBindIdx_ = -1; scroll_ = 0; break;
+    case B_TAB_MAPS:  activeInputReq_ = 0; menuTab_ = TAB_MAPS; showBindsMenu_ = false; showGfxMenu_ = false; captureBindIdx_ = -1; scroll_ = 0; break;
     case B_TAB_MULTI: activeInputReq_ = 0; 
-        menuTab_ = TAB_MULTI; showBindsMenu_ = false; captureBindIdx_ = -1; scroll_ = 0;
+        menuTab_ = TAB_MULTI; showBindsMenu_ = false; showGfxMenu_ = false; captureBindIdx_ = -1; scroll_ = 0;
         if (net_.servers_.empty() && !net_.listBusy()) net_.refreshServers();
         break;
     case B_TAB_REPO:
-        menuTab_ = TAB_REPO; showBindsMenu_ = false; captureBindIdx_ = -1; scroll_ = 0;
+        menuTab_ = TAB_REPO; showBindsMenu_ = false; showGfxMenu_ = false; captureBindIdx_ = -1; scroll_ = 0;
         if (!repo_.loaded() && !repo_.busy()) repo_.refreshList();
         break;
     case B_TAB_SET:   activeInputReq_ = 0; menuTab_ = TAB_SETTINGS; captureBindIdx_ = -1; scroll_ = 0; break;
@@ -3496,6 +3542,14 @@ void Game::buttonPressed(int id)
     case B_SET_LANG: cfg_.langRu = !cfg_.langRu; saveSettings(); break;
     case B_SET_DASH: cfg_.rorDashboard = !cfg_.rorDashboard; saveSettings(); break;
     case B_SET_RADIAL: cfg_.radialHud = !cfg_.radialHud; radialOpen_ = 0; showCtrlPanel_ = false; saveSettings(); break;
+    case B_SET_GFX: showGfxMenu_ = true; showBindsMenu_ = false; scroll_ = 0; break;
+    case B_GFX_BACK: showGfxMenu_ = false; scroll_ = 0; break;
+    case B_GFX_SCALE: cfg_.renderScalePct = (cfg_.renderScalePct == 100) ? 75 : (cfg_.renderScalePct == 75 ? 50 : 100); saveSettings(); break;
+    case B_GFX_DIST: cfg_.gfxDistMode = (cfg_.gfxDistMode + 1) % 4; saveSettings(); break;
+    case B_GFX_SPLAT: cfg_.gfxSplat = !cfg_.gfxSplat; saveSettings(); break;
+    case B_GFX_LIGHTS: cfg_.gfxLights = !cfg_.gfxLights; saveSettings(); break;
+    case B_GFX_PART: cfg_.gfxParticles = !cfg_.gfxParticles; if (!cfg_.gfxParticles) particles_.clear(); saveSettings(); break;
+    case B_GFX_MIRROR: cfg_.gfxMirrors = !cfg_.gfxMirrors; saveSettings(); break;
     case B_SET_TOD: cfg_.timeOfDay = (cfg_.timeOfDay + 1) % 3; saveSettings(); break;
     case B_CAM_CTR:
         camYaw_ = 0.0f; camSmoothInit_ = false;
@@ -3558,7 +3612,7 @@ void Game::buttonPressed(int id)
     case B_SET_ENG_SPAWN: cfg_.spawnEngineOn = !cfg_.spawnEngineOn; saveSettings(); break;
     case B_SET_KBD: cfg_.enableKeyboard = !cfg_.enableKeyboard; std::memset(keys_, 0, sizeof(keys_)); saveSettings(); break;
     case B_SET_BINDS: showBindsMenu_ = true; captureBindIdx_ = -1; scroll_ = 0; break;
-    case B_BIND_BACK: showBindsMenu_ = false; captureBindIdx_ = -1; scroll_ = 0; break;
+    case B_BIND_BACK: showBindsMenu_ = false; showGfxMenu_ = false; captureBindIdx_ = -1; scroll_ = 0; break;
     case B_BIND_DEF: cfg_.resetBinds(); captureBindIdx_ = -1; saveSettings(); break;
     case B_LIGHTS: if (!actors_.empty()) actors_[activeActor_].sim.toggleHeadlights(); break;
     case B_BLINK:  if (!actors_.empty()) actors_[activeActor_].sim.cycleBlink(); break;
@@ -4027,6 +4081,10 @@ bool Game::back()
         if (captureBindIdx_ >= 0) { captureBindIdx_ = -1; return true; }
         showBindsMenu_ = false; scroll_ = 0; return true;
     }
+    if (state_ == MENU && menuTab_ == TAB_SETTINGS && showGfxMenu_)
+    {
+        showGfxMenu_ = false; scroll_ = 0; return true;
+    }
     if (state_ == MENU && activeInputReq_ > 0) { activeInputReq_ = 0; return true; }
     if (state_ == MENU && menuTab_ != TAB_VEHICLES) { menuTab_ = TAB_VEHICLES; return true; }
     return false;
@@ -4234,10 +4292,29 @@ void Game::drawButton(const Btn& b, bool pressed, bool active)
 
 void Game::drawSettingsTab(float listTop, float listBottom, float m)
 {
+    bool ru = cfg_.langRu;
     float rowH = 34 * sc_;
+    float rx = W_ - m - 102 * sc_;
+    auto drawRow = [&](float topY, int idx, const char* title, const char* val) {
+        float y = topY + (float)idx * rowH - scroll_, boxH = rowH - 4 * sc_;
+        if (y < topY - 1.0f || y + boxH > listBottom + 1.0f) return;
+        rect(m, y, W_ - 2 * m, boxH, 0.12f, 0.16f, 0.23f, 0.92f);
+        drawOutlineRect(m, y, W_ - 2 * m, boxH, 1.2f * sc_, 0.24f, 0.34f, 0.48f, 0.7f);
+        float titleMaxW = std::max(100.0f * sc_, (rx - m - 24 * sc_) * 0.54f);
+        float valMaxW = std::max(40.0f * sc_, (rx - 10 * sc_) - (m + 18 * sc_ + titleMaxW));
+        std::string ft = fit(title, titleMaxW, 1.38f * sc_);
+        std::string fv = fit(val, valMaxW, 1.24f * sc_);
+        float vx = rx - 10 * sc_ - textWidth(fv, 1.24f * sc_);
+        text(m + 12 * sc_, y + 8 * sc_, ft, 1.38f * sc_, 0.92f, 0.95f, 1.0f);
+        text(vx, y + 9 * sc_, fv, 1.24f * sc_, 0.35f, 0.88f, 0.96f);
+    };
+
     if (showBindsMenu_)
     {
-        text(m + 104 * sc_, listTop + 8 * sc_, captureBindIdx_ >= 0 ? "Press any key to assign (Back=Cancel)" : "Key Bindings (F1-F12 = Commands)", 1.45f * sc_, 0.95f, 0.96f, 0.72f);
+        text(m + 104 * sc_, listTop + 8 * sc_,
+             captureBindIdx_ >= 0 ? TrStr(ru, "Press any key to assign (Back=Cancel)", "Нажмите клавишу (Назад=Отмена)")
+                                  : TrStr(ru, "Key Bindings (F1-F12 = Commands)", "Назначение клавиш (F1-F12 = Команды)"),
+             1.4f * sc_, 0.95f, 0.96f, 0.72f);
         float bTop = listTop + 38 * sc_, viewH = std::max(1.0f, listBottom - bTop);
         float contentH = (float)KA_COUNT * rowH, maxScroll = std::max(0.0f, contentH - viewH);
         scroll_ = std::min(std::max(scroll_, 0.0f), maxScroll);
@@ -4248,7 +4325,7 @@ void Game::drawSettingsTab(float listTop, float listBottom, float m)
             bool cap = (captureBindIdx_ == i);
             rect(m, y, W_ - 2 * m, boxH, cap ? 0.25f : 0.12f, cap ? 0.20f : 0.16f, cap ? 0.10f : 0.23f, 0.94f);
             drawOutlineRect(m, y, W_ - 2 * m, boxH, 1.2f * sc_, cap ? 0.95f : 0.24f, cap ? 0.65f : 0.34f, cap ? 0.2f : 0.48f, 0.8f);
-            text(m + 12 * sc_, y + 8 * sc_, KeyActionName(i), 1.45f * sc_, 0.92f, 0.95f, 1.0f);
+            text(m + 12 * sc_, y + 8 * sc_, KeyActionName(i), 1.40f * sc_, 0.92f, 0.95f, 1.0f);
         }
         if (maxScroll > 1.0f)
         {
@@ -4260,58 +4337,81 @@ void Game::drawSettingsTab(float listTop, float listBottom, float m)
         return;
     }
 
-    float contentH = 22 * rowH + 64 * sc_, viewH = std::max(1.0f, listBottom - listTop);
+    if (showGfxMenu_)
+    {
+        text(m + 120 * sc_, listTop + 8 * sc_,
+             TrStr(ru, "Graphics & Performance Settings", "Настройки графики и производительности"),
+             1.45f * sc_, 0.45f, 0.88f, 0.98f);
+        float gTop = listTop + 38 * sc_, viewH = std::max(1.0f, listBottom - gTop);
+        float contentH = 9.0f * rowH, maxScroll = std::max(0.0f, contentH - viewH);
+        scroll_ = std::min(std::max(scroll_, 0.0f), maxScroll);
+
+        char vSc[24], vFps[32], vFov[24];
+        std::snprintf(vSc, sizeof(vSc), "%d%%", cfg_.renderScalePct);
+        if (cfg_.fpsLimit > 0) std::snprintf(vFps, sizeof(vFps), "%d fps", cfg_.fpsLimit);
+        else std::snprintf(vFps, sizeof(vFps), ru ? "Без лимита" : "Unlimited");
+        std::snprintf(vFov, sizeof(vFov), "%.0f deg", cfg_.fov1stDeg);
+        static const char* dEn[4] = {"Low (180m)", "Med (350m)", "High (550m)", "Max (900m)"};
+        static const char* dRu[4] = {"Низк. (180м)", "Сред. (350м)", "Выс. (550м)", "Макс. (900м)"};
+
+        drawRow(gTop, 0, ru ? "Разрешение 3D (FPS буст)" : "3D Render Scale (FPS)", vSc);
+        drawRow(gTop, 1, ru ? "Лимит FPS" : "FPS Limit", vFps);
+        drawRow(gTop, 2, ru ? "Дальность прорисовки" : "Draw Distance", ru ? dRu[cfg_.gfxDistMode & 3] : dEn[cfg_.gfxDistMode & 3]);
+        drawRow(gTop, 3, ru ? "Шейдер земли (слои)" : "Terrain Shader", cfg_.gfxSplat ? (ru ? "5 слоёв (чёткий)" : "High (Splat)") : (ru ? "Быстрый (1 слой)" : "Fast (Simple)"));
+        drawRow(gTop, 4, ru ? "Фары и свечение" : "Lights & Flares", cfg_.gfxLights ? (ru ? "Вкл" : "On") : (ru ? "Выкл" : "Off"));
+        drawRow(gTop, 5, ru ? "Дым и частицы" : "Particles & Smoke", cfg_.gfxParticles ? (ru ? "Вкл" : "On") : (ru ? "Выкл" : "Off"));
+        drawRow(gTop, 6, ru ? "Зеркала и видеокамеры" : "Mirrors & VideoCams", cfg_.gfxMirrors ? (ru ? "Вкл" : "On") : (ru ? "Выкл (быстрее)" : "Off (Faster)"));
+        drawRow(gTop, 7, ru ? "FOV от 1-го лица" : "1st-Person FOV", vFov);
+        drawRow(gTop, 8, ru ? "Время суток" : "Time of Day", cfg_.timeOfDay == 0 ? (ru ? "День" : "Daylight") : (cfg_.timeOfDay == 1 ? (ru ? "Закат" : "Sunset") : (ru ? "Ночь" : "Night")));
+
+        if (maxScroll > 1.0f)
+        {
+            float trackH = viewH - 8 * sc_, thumbH = std::max(24 * sc_, trackH * (viewH / contentH));
+            float thumbY = gTop + 4 * sc_ + (trackH - thumbH) * (scroll_ / maxScroll);
+            rect(W_ - m + 3 * sc_, gTop + 4 * sc_, 3 * sc_, trackH, 0.15f, 0.20f, 0.28f, 0.6f);
+            rect(W_ - m + 3 * sc_, thumbY, 3 * sc_, thumbH, 0.35f, 0.80f, 0.96f, 0.9f);
+        }
+        return;
+    }
+
+    float contentH = 20 * rowH + 64 * sc_, viewH = std::max(1.0f, listBottom - listTop);
     float maxScroll = std::max(0.0f, contentH - viewH);
     scroll_ = std::min(std::max(scroll_, 0.0f), maxScroll);
 
-    auto row = [&](int idx, const char* title, const char* val) {
-        float y = listTop + (float)idx * rowH - scroll_, boxH = rowH - 4 * sc_;
-        if (y < listTop - 1.0f || y + boxH > listBottom + 1.0f) return;
-        rect(m, y, W_ - 2 * m, boxH, 0.12f, 0.16f, 0.23f, 0.92f);
-        drawOutlineRect(m, y, W_ - 2 * m, boxH, 1.2f * sc_, 0.24f, 0.34f, 0.48f, 0.7f);
-        text(m + 12 * sc_, y + 8 * sc_, title, 1.45f * sc_, 0.92f, 0.95f, 1.0f);
-        text(W_ - m - 235 * sc_, y + 8 * sc_, val, 1.45f * sc_, 0.35f, 0.88f, 0.96f);
-    };
-
-    char v1[32], v2[32], v3[32], v4[32];
+    char gfxSum[48], v1[32], v2[32];
+    std::snprintf(gfxSum, sizeof(gfxSum), "%d%% | %s", cfg_.renderScalePct, cfg_.gfxSplat ? (ru ? "Высокая" : "High") : (ru ? "Быстрая" : "Fast"));
     std::snprintf(v1, sizeof(v1), "%.0f%%", cfg_.btnScale * 100.0f);
     std::snprintf(v2, sizeof(v2), "%.0f%%", cfg_.btnOpacity * 100.0f);
-    std::snprintf(v3, sizeof(v3), "%.0f deg", cfg_.fov1stDeg);
-    if (cfg_.fpsLimit > 0) std::snprintf(v4, sizeof(v4), "%d fps", cfg_.fpsLimit);
-    else std::snprintf(v4, sizeof(v4), "Unlimited");
-    bool ruS = cfg_.langRu;
-    row(0,  ruS ? "Размер кнопок" : "Button Size", v1);
-    row(1,  ruS ? "Прозрачность кнопок" : "Button Opacity", v2);
-    row(2,  ruS ? "FOV от 1-го лица" : "1st-Person FOV", v3);
-    row(3,  ruS ? "Лимит FPS" : "FPS Limit", v4);
-    row(4,  ruS ? "Время суток" : "Time of Day", cfg_.timeOfDay == 0 ? (ruS ? "День" : "Daylight") : (cfg_.timeOfDay == 1 ? (ruS ? "Закат" : "Sunset / Dusk") : (ruS ? "Ночь (фары)" : "Night (Headlights)")));
-    row(5,  ruS ? "Инверсия камеры X" : "Camera Invert X", cfg_.camInvertX ? (ruS ? "Да" : "Inverted") : (ruS ? "Нет" : "Normal"));
-    row(6,  ruS ? "Инверсия камеры Y" : "Camera Invert Y", cfg_.camInvertY ? (ruS ? "Да" : "Inverted") : (ruS ? "Нет" : "Normal"));
-    row(7,  ruS ? "Режим руля" : "Steering Mode", cfg_.steerMode == 0 ? (ruS ? "Плавный" : "Direct Smooth") : (cfg_.steerMode == 1 ? (ruS ? "От скорости RoR" : "RoR Speed-Coupled") : (ruS ? "Физика FFB" : "Physics FFB")));
-    row(8,  ruS ? "Авто Slow-Motion" : "Auto Slow-Motion", cfg_.autoSlowMo ? (ruS ? "Вкл (беречь FPS)" : "On (Protect FPS)") : (ruS ? "Выкл (1x реалтайм)" : "Off (Full 1x Real-Time)"));
-    row(9,  ruS ? "Ящики и трамплин" : "Arena Crates & Ramp", cfg_.enableCourse ? (ruS ? "Вкл" : "Enabled") : (ruS ? "Выкл" : "Disabled"));
-    row(10, ruS ? "Аэродинамика" : "Air Drag Model", cfg_.rorDrag ? (ruS ? "Классика RoR" : "RoR Classic") : (ruS ? "Реалистичная" : "Area Realistic"));
-    row(11, ruS ? "Цвета кнопок" : "Button Colors", cfg_.vividTheme ? (ruS ? "Яркие" : "Vivid") : (ruS ? "Классика" : "Calm Classic"));
-    row(12, ruS ? "Звук двигателя" : "Engine & Car Audio", cfg_.enableSound ? (ruS ? "Вкл" : "Enabled") : (ruS ? "Без звука" : "Muted"));
-    row(13, ruS ? "Мотор при спавне" : "Engine On Spawn", cfg_.spawnEngineOn ? (ruS ? "Заведён" : "Running (Quick)") : (ruS ? "Заглушён" : "Off (Cold Start)"));
-    row(14, ruS ? "Клавиатура" : "Keyboard Controls", cfg_.enableKeyboard ? (ruS ? "Вкл" : "Enabled") : (ruS ? "Выкл" : "Disabled"));
-    bool ru = cfg_.langRu;
-    row(15, ru ? "Режим камеры" : "Camera Style", cfg_.originalCam ? (ru ? "Оригинал RoR (плавная)" : "Original RoR (Smooth)") : (ru ? "Порт Chase" : "Port Chase"));
-    row(16, ru ? "Музыка в меню" : "Main Menu Music", cfg_.menuMusic ? (ru ? "Включена" : "Enabled") : (ru ? "Выключена" : "Off"));
-    row(17, ru ? "Язык / Language" : "Language / Язык", ru ? "Русский (RU)" : "English (EN)");
-    row(18, ru ? "Приборная панель" : "HUD Dashboard", cfg_.rorDashboard ? (ru ? "Оригинал RoR (стрелки)" : "Original RoR Analog") : (ru ? "Компактный текст" : "Compact Text"));
-    row(19, ru ? "Стиль кнопок HUD" : "HUD Buttons Style", cfg_.radialHud ? (ru ? "Радиальное колесо (свайп)" : "Radial Wheel (Swipe)") : (ru ? "Классические кнопки" : "Classic Buttons"));
-    row(20, ru ? "Клавиши управления" : "Key Bindings", ru ? "Просмотр / Изменить" : "Customize / View");
-    static const char* pLbls[4] = {"Preset: Default", "Preset: 1", "Preset: 2", "Preset: 3"};
-    row(21, ru ? "Раскладка кнопок HUD" : "Touch Control Layout", pLbls[cfg_.hudPreset % 4]);
 
-    float py = listTop + 22 * rowH + 6 * sc_ - scroll_;
+    drawRow(listTop, 0,  ru ? "Настройки графики" : "Graphics Settings", gfxSum);
+    drawRow(listTop, 1,  ru ? "Размер кнопок" : "Button Size", v1);
+    drawRow(listTop, 2,  ru ? "Прозрачность кнопок" : "Button Opacity", v2);
+    drawRow(listTop, 3,  ru ? "Инверсия камеры X" : "Camera Invert X", cfg_.camInvertX ? (ru ? "Да" : "Inverted") : (ru ? "Нет" : "Normal"));
+    drawRow(listTop, 4,  ru ? "Инверсия камеры Y" : "Camera Invert Y", cfg_.camInvertY ? (ru ? "Да" : "Inverted") : (ru ? "Нет" : "Normal"));
+    drawRow(listTop, 5,  ru ? "Режим руля" : "Steering Mode", cfg_.steerMode == 0 ? (ru ? "Плавный" : "Direct") : (cfg_.steerMode == 1 ? (ru ? "От скорости RoR" : "RoR Speed") : (ru ? "Физика FFB" : "Physics FFB")));
+    drawRow(listTop, 6,  ru ? "Авто Slow-Motion" : "Auto Slow-Motion", cfg_.autoSlowMo ? (ru ? "Вкл" : "On") : (ru ? "Выкл (1x)" : "Off (1x)"));
+    drawRow(listTop, 7,  ru ? "Ящики и трамплин" : "Arena Crates & Ramp", cfg_.enableCourse ? (ru ? "Вкл" : "Enabled") : (ru ? "Выкл" : "Disabled"));
+    drawRow(listTop, 8,  ru ? "Аэродинамика" : "Air Drag Model", cfg_.rorDrag ? (ru ? "Классика RoR" : "RoR Classic") : (ru ? "Реалистичная" : "Realistic"));
+    drawRow(listTop, 9,  ru ? "Цвета кнопок" : "Button Colors", cfg_.vividTheme ? (ru ? "Яркие" : "Vivid") : (ru ? "Классика" : "Classic"));
+    drawRow(listTop, 10, ru ? "Звук двигателя" : "Engine & Car Audio", cfg_.enableSound ? (ru ? "Вкл" : "Enabled") : (ru ? "Без звука" : "Muted"));
+    drawRow(listTop, 11, ru ? "Мотор при спавне" : "Engine On Spawn", cfg_.spawnEngineOn ? (ru ? "Заведён" : "Running") : (ru ? "Заглушён" : "Off"));
+    drawRow(listTop, 12, ru ? "Клавиатура" : "Keyboard Controls", cfg_.enableKeyboard ? (ru ? "Вкл" : "Enabled") : (ru ? "Выкл" : "Disabled"));
+    drawRow(listTop, 13, ru ? "Режим камеры" : "Camera Style", cfg_.originalCam ? (ru ? "Оригинал RoR" : "Original RoR") : (ru ? "Порт Chase" : "Port Chase"));
+    drawRow(listTop, 14, ru ? "Музыка в меню" : "Main Menu Music", cfg_.menuMusic ? (ru ? "Вкл" : "Enabled") : (ru ? "Выкл" : "Off"));
+    drawRow(listTop, 15, ru ? "Язык / Language" : "Language / Язык", ru ? "Русский (RU)" : "English (EN)");
+    drawRow(listTop, 16, ru ? "Приборная панель" : "HUD Dashboard", cfg_.rorDashboard ? (ru ? "Аналоговая RoR" : "RoR Analog") : (ru ? "Текст" : "Compact"));
+    drawRow(listTop, 17, ru ? "Стиль кнопок HUD" : "HUD Buttons Style", cfg_.radialHud ? (ru ? "Радиальное" : "Radial Wheel") : (ru ? "Классика" : "Classic"));
+    drawRow(listTop, 18, ru ? "Клавиши управления" : "Key Bindings", ru ? "Настроить" : "Customize");
+    static const char* pLbls[4] = {"Preset: Default", "Preset: 1", "Preset: 2", "Preset: 3"};
+    drawRow(listTop, 19, ru ? "Раскладка кнопок HUD" : "Touch Control Layout", pLbls[cfg_.hudPreset % 4]);
+
+    float py = listTop + 20 * rowH + 6 * sc_ - scroll_;
     if (py >= listTop && py + 50 * sc_ <= listBottom)
     {
-        text(m, py, "Button Preview:", 1.4f * sc_, 0.75f, 0.85f, 0.95f);
+        text(m, py, TrStr(ru, "Button Preview:", "Предпросмотр кнопки:"), 1.35f * sc_, 0.75f, 0.85f, 0.95f);
         float pw = 90 * sc_ * cfg_.btnScale;
         float ph = 42 * sc_ * std::min(1.2f, cfg_.btnScale);
-        Btn prev{{m + 145 * sc_, py - 4 * sc_, pw, ph}, "GAS", 0, ST_GAS};
+        Btn prev{{m + 175 * sc_, py - 4 * sc_, pw, ph}, "GAS", 0, ST_GAS};
         float oldOp = cfg_.btnOpacity;
         State oldSt = state_;
         state_ = DRIVE;
@@ -4329,7 +4429,6 @@ void Game::drawSettingsTab(float listTop, float listBottom, float m)
         rect(W_ - m + 3 * sc_, thumbY, 3 * sc_, thumbH, 0.35f, 0.80f, 0.96f, 0.9f);
     }
 }
-
 void Game::drawMenu()
 {
     if (gfxReady_ && !menuBgTried_)
@@ -5537,7 +5636,8 @@ void Game::drawDrive(double dt)
     if (cur.sim.brokenBeams() > 0)
     {
         std::snprintf(b, sizeof(b), "damage: %d beams broken", cur.sim.brokenBeams());
-        text(m, H_ * 0.52f, b, 1.4f * sc_, 1.0f, 0.48f, 0.30f);
+        float dw = textWidth(b, 1.15f * sc_);
+        text((W_ - dw) * 0.5f, m + 28 * sc_, b, 1.15f * sc_, 1.0f, 0.48f, 0.30f);
     }
     {
         float topW = std::max(58.0f * sc_, 76.0f * sc_ * std::min(1.1f, cfg_.btnScale));

@@ -110,7 +110,7 @@ private:
         B_LIGHTS, B_BLINK, B_BEACON,
         B_DIFF_TOG, B_TCASE_4WD, B_TCASE_LO, B_LINK_HOOK, B_LINK_TIE, B_LINK_ROPE,
         B_MAP_TOG, B_MAP_ZOOM, B_CAM_CTR,
-        B_SET_INV_X, B_SET_INV_Y, B_SET_STEER, B_SET_SLOWMO, B_SET_CAM_MODE, B_SET_LANG, B_SET_MENUMUSIC, B_SET_DASH, B_SET_RADIAL, B_RAD_ACT, B_RAD_CAR, B_SET_HUD_EDIT, B_ELEV_UP, B_ELEV_DN, B_FLAPS, B_AIRBRAKE, B_REVERSER,
+        B_SET_INV_X, B_SET_INV_Y, B_SET_STEER, B_SET_SLOWMO, B_SET_CAM_MODE, B_SET_LANG, B_SET_MENUMUSIC, B_SET_DASH, B_SET_GFX, B_GFX_BACK, B_GFX_SCALE, B_GFX_DIST, B_GFX_SPLAT, B_GFX_LIGHTS, B_GFX_PART, B_GFX_MIRROR, B_SET_RADIAL, B_RAD_ACT, B_RAD_CAR, B_SET_HUD_EDIT, B_ELEV_UP, B_ELEV_DN, B_FLAPS, B_AIRBRAKE, B_REVERSER,
         B_HUD_PRESET, B_HUD_SZ_M, B_HUD_SZ_P, B_HUD_RESET, B_HUD_DONE,
         B_REPO_DL_BASE = 1500,
         B_CMD_HOLD_BASE = 2000,
@@ -150,6 +150,9 @@ private:
         bool langRu = false;
         bool rorDashboard = true;
         bool radialHud = false;
+        int renderScalePct = 100;
+        int gfxDistMode = 2; // 0=180m, 1=350m, 2=550m, 3=900m
+        bool gfxSplat = true, gfxLights = true, gfxParticles = true, gfxMirrors = true;
         bool spawnEngineOn = true;
         bool enableKeyboard = true;
         std::string mpHost = "127.0.0.1";
@@ -304,6 +307,7 @@ private:
     int spawnMode_ = SP_REPLACE;
     repo::RepoClient repo_;
     bool showBindsMenu_ = false;
+    bool showGfxMenu_ = false;
     int captureBindIdx_ = -1;
     double lightAnimSec_ = 0.0;
     rornet::NetClient net_;
@@ -369,7 +373,10 @@ private:
     unsigned prog3d_ = 0, progUI_ = 0, progTexUI_ = 0, progTex_ = 0, progTerr_ = 0;
     int loc3Pos_ = 0, loc3Col_ = 0, loc3Mvp_ = 0, loc3Amb_ = 0, loc3HeadPos_ = 0, loc3HeadDir_ = 0, loc3HeadRange_ = 0, loc3HeadPow_ = 0;
     int locUIPos_ = 0, locUICol_ = 0, locUIScr_ = 0;
-    int locTUIPos_ = 0, locTUIUV_ = 0, locTUICol_ = 0, locTUIScr_ = 0, locTUITex_ = 0;
+    int locTUIPos_ = 0, locTUIUV_ = 0, locTUICol_ = 0, locTUIScr_ = 0, locTUITex_ = 0, locTUIFlipY_ = 0;
+    float uiFlipY_ = 1.0f;
+    unsigned sceneFbo_ = 0, sceneTex_ = 0, sceneRbo_ = 0;
+    int sceneFboW_ = 0, sceneFboH_ = 0;
     int locTexPos_ = 0, locTexNorm_ = 0, locTexUV_ = 0, locTexMvp_ = 0, locTexModel_ = 0, locTexSamp_ = 0, locTexCol_ = 0, locTexAlpha_ = 0;
     int locTexAmb_ = 0, locTexEmissive_ = 0, locTexHeadPos_ = 0, locTexHeadDir_ = 0, locTexHeadRange_ = 0, locTexHeadPow_ = 0;
     int locTerrPos_ = 0, locTerrNorm_ = 0, locTerrUV_ = 0, locTerrMvp_ = 0, locTerrWorld_ = 0;
