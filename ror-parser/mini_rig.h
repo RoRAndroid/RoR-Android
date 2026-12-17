@@ -2733,7 +2733,7 @@ public:
                             V3 liftv = norm(cross(spanv, wind * -1.0f));
                             V3 chordv = rotAxisAngle(refchordv, spanv, (ap.pitch + kTwistMap[j] - 7.0f) * 3.14159265f / 180.0f);
                             V3 normv = norm(cross(chordv, spanv));
-                            V3 pwind = wind - normv * dot(wind, normv);
+                            V3 pwind = wind - spanv * dot(wind, spanv);
                             float cw = dot(chordv, pwind);
                             float cl0 = std::sqrt(dot(chordv, chordv)) * std::sqrt(dot(pwind, pwind));
                             float cosA = (cl0 > 1e-6f) ? std::fmax(-1.0f, std::fmin(1.0f, cw / cl0)) : 1.0f;
@@ -2837,8 +2837,8 @@ public:
 
                 V3 liftv = cross(spanv, wind * -1.0f);
                 V3 normv = norm(cross(chordv, spanv));
-                V3 pwind = wind;
-                pwind -= normv * dot(pwind, normv);
+                V3 spanU = spanv * (1.0f / span);
+                V3 pwind = wind - spanU * dot(wind, spanU);
                 float pLen = std::sqrt(dot(pwind, pwind));
                 float aoa = 0.0f;
                 if (pLen > 1e-5f)
