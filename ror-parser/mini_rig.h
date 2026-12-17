@@ -1167,6 +1167,7 @@ public:
         has_cc_ = m.has_cruisecontrol; cc_min_speed_ = m.cc_min_speed; cc_autobrake_ = m.cc_autobrake;
         cc_active_ = false; cc_target_ = 0.0f;
         has_sl_ = m.has_speedlimiter; max_speed_ms_ = m.max_speed_ms;
+        has_fusedrag_ = m.has_fusedrag;
         fusedrag_k_ = m.has_fusedrag ? m.fusedrag_area_k : 0.0f;
         fusedrag_front_ = m.fusedrag_front; fusedrag_back_ = m.fusedrag_back;
         fusedrag_width_ = m.fusedrag_width; fusedrag_airfoil_name_ = m.fusedrag_airfoil;
@@ -1661,8 +1662,8 @@ public:
 
             n.force = V3{0.0f, n.mass * GRAVITY, 0.0f};
             float speed = approx_sqrt(dot(n.vel, n.vel));
-            if (fusedrag_width_ > 0.0f) n.force += fuseDragVec;
-            else n.force += n.vel * (-(drag_k_ + fusedrag_k_) * speed);
+            if (has_fusedrag_) { if (fusedrag_width_ > 0.0f) n.force += fuseDragVec; }
+            else n.force += n.vel * (-drag_k_ * speed);
 
             if (useWater && n.pos.y < waterY && !hasBuoyCabs)
             {
@@ -2931,7 +2932,7 @@ private:
     std::vector<SimCamera> cameras_;
     std::string tacho_mat_, speedo_mat_;
     int extcam_mode_ = 0, extcam_node_ = -1, cc_autobrake_ = 0, pending_detach_grp_ = 0;
-    bool has_cc_ = false, cc_active_ = false, has_sl_ = false;
+    bool has_cc_ = false, cc_active_ = false, has_sl_ = false, has_fusedrag_ = false;
     float cc_min_speed_ = 0.0f, cc_target_ = 0.0f, max_speed_ms_ = 0.0f, fusedrag_k_ = 0.0f, collision_range_ = 0.02f;
     int fusedrag_front_ = -1, fusedrag_back_ = -1, fusedrag_airfoil_idx_ = -1;
     float fusedrag_width_ = 0.0f; std::string fusedrag_airfoil_name_;
@@ -3167,7 +3168,9 @@ private:
             lo = std::fmin(lo, w); hi = std::fmax(hi, w);
             ylo = std::fmin(ylo, n.pos.y); yhi = std::fmax(yhi, n.pos.y);
         }
-        float area = 0.8f * (hi - lo) * (yhi - ylo);
+        float width = hi - lo;
+        if (!wings_.empty()) width = std::fmin(width, 3.2f);
+        float area = 0.8f * width * (yhi - ylo);
         float total = 0.5f * 1.2f * 0.4f * area;
         drag_k_ = std::fmin(DEFAULT_DRAG, total / (float)nodes_.size());
     }

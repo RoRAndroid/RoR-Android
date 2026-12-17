@@ -4232,8 +4232,8 @@ void Game::updateControls()
     Actor& curAct = actors_[activeActor_];
     if (curAct.sim.isAircraft())
     {
-        if (gas)   curAct.aeroThrottle = std::min(1.0f, curAct.aeroThrottle + 0.012f);
-        if (brake) curAct.aeroThrottle = std::max(0.0f, curAct.aeroThrottle - 0.018f);
+        if (gas)   curAct.aeroThrottle = std::min(1.0f, curAct.aeroThrottle + 0.022f);
+        if (brake) curAct.aeroThrottle = std::max(0.0f, curAct.aeroThrottle - 0.028f);
         ctl.brake = (brake && curAct.aeroThrottle <= 0.02f) ? 1.0f : 0.0f;
         ctl.aero_throttle = curAct.aeroThrottle;
         ctl.airbrake = curAct.airbrakeState;
