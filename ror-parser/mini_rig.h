@@ -585,6 +585,7 @@ class RigSim
 {
 public:
     enum DragMode { DRAG_AREA, DRAG_ROR };
+    enum SteerMode { STEER_DIRECT = 0, STEER_ROR_SPEED = 1, STEER_PHYSICS_FFB = 2 };
     struct N { V3 pos, vel, force; float mass; bool tyre; bool rim; bool immovable; bool no_ground_contact; bool cab_node; float friction; int lockgroup; std::string name; };
     struct B { int n1, n2; float k, d, L, ref; bool hydro, dir, speed; float hspeed;
               bool is_rope = false, is_support = false; int shock_kind = 0, shock_idx = -1; float shortbound = 0.0f, longbound = 4.0f;
@@ -598,6 +599,7 @@ public:
     GroundModel ground;
     Controls controls;
     DragMode drag_mode = DRAG_AREA;
+    SteerMode steer_mode = STEER_DIRECT;
     bool course = true;
     const TerrainField* terrain = nullptr;
     std::vector<Obstacle> obstacles;
@@ -901,10 +903,45 @@ public:
     {
         const float dt = kPhysicsDt;
 
+        if (steer_mode == STEER_DIRECT)
         {
             float diff = controls.steer - steer_state_;
             float rate = std::exp(-std::fmin(std::fabs(diff), 1.0f)) * diff;
             steer_state_ += 10.0f * dt * rate;
+        }
+        else if (steer_mode == STEER_ROR_SPEED)
+        {
+            if (std::fabs(controls.steer) > 0.01f)
+            {
+                float rate = std::fmax(1.2f, 30.0f / (10.0f + std::fabs(wheel_speed_ * 0.5f)));
+                if (steer_state_ > controls.steer) steer_state_ = std::fmax(controls.steer, steer_state_ - dt * rate);
+                else steer_state_ = std::fmin(controls.steer, steer_state_ + dt * rate);
+            }
+            else
+            {
+                if (steer_state_ > dt) steer_state_ -= dt;
+                else if (steer_state_ < -dt) steer_state_ += dt;
+                else steer_state_ = 0.0f;
+            }
+        }
+        else // STEER_PHYSICS_FFB: скорость руля от скорости авто + обратная связь/самовозврат от рулевых тяг
+        {
+            float rackRef = std::fmax(50000.0f, total_mass_ * 45.0f);
+            float fb = std::fmax(-1.0f, std::fmin(1.0f, steer_rack_fb_ / rackRef));
+            if (std::fabs(controls.steer) > 0.05f)
+            {
+                float rate = std::fmax(1.4f, 30.0f / (10.0f + std::fabs(wheel_speed_ * 0.5f)));
+                float target = controls.steer;
+                if (steer_state_ > target) steer_state_ = std::fmax(target, steer_state_ - dt * rate);
+                else steer_state_ = std::fmin(target, steer_state_ + dt * rate);
+                steer_state_ += fb * 1.1f * dt;
+            }
+            else
+            {
+                float align = 0.9f + std::fmin(2.6f, std::fabs(wheel_speed_) * 0.14f);
+                steer_state_ += (-steer_state_ * align + fb * 2.0f) * dt;
+            }
+            steer_state_ = std::fmax(-1.0f, std::fmin(1.0f, steer_state_));
         }
         if (blink_ == 1 || blink_ == 2)
         {
@@ -1011,6 +1048,7 @@ public:
             }
         }
 
+        float rackAcc = 0.0f;
         for (B& b : beams_)
         {
             if (b.broken || b.disabled) continue;
@@ -1170,9 +1208,11 @@ public:
                     }
                 }
             }
+            if (b.hydro && (b.dir || b.speed)) rackAcc += slen * b.hspeed;
             V3 f = dis * (slen * inv);
             a.force += f; c.force -= f;
         }
+        steer_rack_fb_ = steer_rack_fb_ * 0.92f + rackAcc * 0.08f;
         if (!slidenodes_.empty()) updateSlideNodes(dt);
 
         if (!cmd_beams_.empty() || !rotators_.empty()) calcCommands(dt);
@@ -2117,6 +2157,7 @@ private:
     std::vector<W> wheels_;
     std::vector<SimTri> submesh_tris_;
     float steer_state_ = 0.0f;
+    float steer_rack_fb_ = 0.0f;
     float wheel_speed_ = 0.0f;
     int cam_center_ = -1, cam_back_ = -1, cam_left_ = -1;
     int fback_front_ = -1, fback_back_ = -1;

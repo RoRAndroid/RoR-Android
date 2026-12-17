@@ -30,7 +30,7 @@ public:
         KA_GAS = 0, KA_BRAKE, KA_LEFT, KA_RIGHT, KA_HANDBRAKE, KA_PARKBRAKE,
         KA_HORN, KA_STARTER, KA_IGNITION, KA_GEAR_MODE, KA_SHIFT_UP, KA_SHIFT_DN, KA_CLUTCH,
         KA_LIGHTS, KA_BLINK_L, KA_BLINK_R, KA_BLINK_HZ, KA_BEACON,
-        KA_DIFF, KA_TCASE, KA_LINK, KA_CAM, KA_NEXT_CAR, KA_WIRE, KA_RESET, KA_GRAB, KA_MAP,
+        KA_DIFF, KA_TCASE, KA_LINK, KA_CAM, KA_CAM_CTR, KA_NEXT_CAR, KA_WIRE, KA_RESET, KA_GRAB, KA_MAP,
         KA_COUNT
     };
 
@@ -94,12 +94,20 @@ private:
         B_ENG_IGN, B_ENG_START, B_GB_MODE, B_SHIFT_UP, B_SHIFT_DN, B_CLUTCH,
         B_LIGHTS, B_BLINK, B_BEACON,
         B_DIFF_TOG, B_TCASE_4WD, B_TCASE_LO, B_LINK_HOOK, B_LINK_TIE, B_LINK_ROPE,
-        B_MAP_TOG, B_MAP_ZOOM,
+        B_MAP_TOG, B_MAP_ZOOM, B_CAM_CTR,
+        B_SET_INV_X, B_SET_INV_Y, B_SET_STEER, B_SET_SLOWMO, B_SET_HUD_EDIT,
+        B_HUD_PRESET, B_HUD_SZ_M, B_HUD_SZ_P, B_HUD_RESET, B_HUD_DONE,
         B_REPO_DL_BASE = 1500,
         B_CMD_HOLD_BASE = 2000,
         B_BIND_ROW_BASE = 2200,
     };
 
+    enum HudSlot {
+        HS_LEFT = 0, HS_RIGHT, HS_GAS, HS_BRAKE, HS_GEAR, HS_HAND, HS_HORN, HS_CLUTCH,
+        HS_MENU, HS_RESET, HS_CAM, HS_CAM_CTR, HS_WIRE, HS_GRAB, HS_MAP, HS_CTRL, HS_CMD,
+        HS_COUNT
+    };
+    struct HudSlotCfg { bool custom = false; float cx = 0.5f, cy = 0.5f, scale = 1.0f; };
     struct AppSettings
     {
         float btnScale = 1.0f;
@@ -108,6 +116,12 @@ private:
         float fov3rdDeg = 60.0f;
         int fpsLimit = 60;
         int timeOfDay = 0; // 0=DAY, 1=DUSK, 2=NIGHT
+        bool camInvertX = false;
+        bool camInvertY = false;
+        int steerMode = 0; // 0=DIRECT, 1=ROR SPEED, 2=PHYSICS FFB
+        bool autoSlowMo = true;
+        int hudPreset = 0; // 0=DEFAULT, 1..3=CUSTOM PRESETS
+        HudSlotCfg hudPresets[4][HS_COUNT];
         bool enableCourse = true;
         bool rorDrag = false;
         bool vividTheme = false;
@@ -128,7 +142,7 @@ private:
                 51, 47, 29, 32, 62, 44,
                 36, 43, 37, 45, 52, 54, 59,
                 42, 55, 56, 76, 41,
-                38, 48, 40, 31, 50, 30, 46, 35, 49
+                38, 48, 40, 31, 53, 50, 30, 46, 35, 49
             };
             for (int i = 0; i < KA_COUNT; i++) keyBinds[i] = def[i];
         }
@@ -217,6 +231,9 @@ private:
     void uploadDynIBO(const void* data, size_t bytes);
     void drawTerrain();
     void drawSurveyMap();
+    int btnIdToHudSlot(int id) const;
+    Rect applyHudSlot(int slot, Rect defRect) const;
+    void resetHudPreset(int p);
     void getSurveyBounds(float& x0, float& z0, float& x1, float& z1) const;
     Rect surveyMapRect() const;
     void flushLines();
@@ -319,6 +336,10 @@ private:
     float mapToastTimer_ = 0.0f;
     std::string mapToastMsg_;
     bool showCtrlPanel_ = false;
+    bool editHudMode_ = false;
+    bool editHudFromMenu_ = false;
+    int editHudSel_ = HS_GAS;
+    float editHudOffX_ = 0.0f, editHudOffY_ = 0.0f;
     bool showCmdPanel_ = false;
     int cmdPage_ = 0;
 

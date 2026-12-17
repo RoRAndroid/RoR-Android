@@ -4,9 +4,13 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.content.DialogInterface;
+import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
 import android.text.InputType;
 import android.util.TypedValue;
+import android.view.Gravity;
 import android.view.KeyEvent;
+import android.view.Window;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
@@ -35,22 +39,35 @@ public class NetHelper {
             @Override
             public void run() {
                 try {
+                    final float d = act.getResources().getDisplayMetrics().density;
                     final EditText et = new EditText(act);
                     et.setSingleLine(true);
                     int itype = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
                     if (numeric) itype = InputType.TYPE_CLASS_NUMBER;
                     else if (isPassword) itype = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD;
                     et.setInputType(itype);
+                    et.setTextColor(Color.WHITE);
+                    et.setHintTextColor(0xFF8899AA);
+                    et.setHint("Type here...");
+                    et.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+
+                    GradientDrawable bg = new GradientDrawable();
+                    bg.setColor(0xFF121B28);
+                    bg.setStroke((int) Math.max(2, 1.5f * d), 0xFF38B6FF);
+                    bg.setCornerRadius(6 * d);
+                    et.setBackground(bg);
+                    int ep = (int) (10 * d);
+                    et.setPadding(ep, ep, ep, ep);
+
                     if (initial != null && !initial.isEmpty()) {
                         et.setText(initial);
                         et.setSelection(initial.length());
                     }
-                    et.setImeOptions(EditorInfo.IME_ACTION_DONE | EditorInfo.IME_FLAG_NO_FULLSCREEN);
+                    et.setImeOptions(EditorInfo.IME_ACTION_DONE | EditorInfo.IME_FLAG_NO_FULLSCREEN | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
 
                     FrameLayout box = new FrameLayout(act);
-                    int pad = (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 18,
-                            act.getResources().getDisplayMetrics());
-                    box.setPadding(pad, pad / 2, pad, pad / 3);
+                    int pad = (int) (14 * d);
+                    box.setPadding(pad, (int) (6 * d), pad, (int) (4 * d));
                     box.addView(et);
 
                     AlertDialog.Builder b = new AlertDialog.Builder(act, android.R.style.Theme_DeviceDefault_Dialog_Alert);
@@ -58,14 +75,20 @@ public class NetHelper {
                     b.setView(box);
                     b.setPositiveButton("OK", new DialogInterface.OnClickListener() {
                         @Override
-                        public void onClick(DialogInterface d, int w) {
+                        public void onClick(DialogInterface dlg, int w) {
                             nativeOnTextInput(reqId, et.getText().toString());
+                        }
+                    });
+                    b.setNeutralButton("Clear", new DialogInterface.OnClickListener() {
+                        @Override
+                        public void onClick(DialogInterface dlg, int w) {
+                            nativeOnTextInput(reqId, "");
                         }
                     });
                     b.setNegativeButton("Cancel", new DialogInterface.OnClickListener() {
                         @Override
-                        public void onClick(DialogInterface d, int w) {
-                            d.dismiss();
+                        public void onClick(DialogInterface dlg, int w) {
+                            dlg.dismiss();
                         }
                     });
                     final AlertDialog dlg = b.create();
@@ -81,8 +104,14 @@ public class NetHelper {
                             return false;
                         }
                     });
-                    if (dlg.getWindow() != null) {
-                        dlg.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+                    Window win = dlg.getWindow();
+                    if (win != null) {
+                        win.setGravity(Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+                        WindowManager.LayoutParams lp = win.getAttributes();
+                        lp.y = (int) (6 * d);
+                        win.setAttributes(lp);
+                        win.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE |
+                                             WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN);
                     }
                     dlg.show();
                     et.post(new Runnable() {

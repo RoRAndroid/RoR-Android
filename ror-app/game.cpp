@@ -195,7 +195,7 @@ const char* KeyActionName(int a)
         "Handbrake (Hold)", "Park Brake Toggle", "Horn / Siren", "Starter (Hold)",
         "Ignition On/Off", "Gearbox Mode", "Shift Up / +", "Shift Down / -", "Clutch (Hold)",
         "Headlights", "Blink Left", "Blink Right", "Hazard Lights", "Beacons",
-        "Diff Lock", "Transfer Case", "Hook/Tie Lock", "Switch Camera",
+        "Diff Lock", "Transfer Case", "Hook/Tie Lock", "Switch Camera", "Center Camera",
         "Next Vehicle", "Wireframe", "Reset Vehicle", "Node Grabber", "Survey Map"
     };
     return (a >= 0 && a < Game::KA_COUNT) ? kNames[a] : "?";
@@ -320,6 +320,24 @@ void Game::loadSettings()
             else if (k == "fov3rd") cfg_.fov3rdDeg = std::min(85.0f, std::max(40.0f, (float)std::atof(v.c_str())));
             else if (k == "fpsLimit") { int lim = std::atoi(v.c_str()); cfg_.fpsLimit = (lim <= 0) ? 0 : std::min(240, std::max(15, lim)); }
             else if (k == "timeOfDay") cfg_.timeOfDay = std::min(2, std::max(0, std::atoi(v.c_str())));
+            else if (k == "camInvertX") cfg_.camInvertX = (std::atoi(v.c_str()) != 0);
+            else if (k == "camInvertY") cfg_.camInvertY = (std::atoi(v.c_str()) != 0);
+            else if (k == "steerMode") cfg_.steerMode = std::min(2, std::max(0, std::atoi(v.c_str())));
+            else if (k == "autoSlowMo") cfg_.autoSlowMo = (std::atoi(v.c_str()) != 0);
+            else if (k == "hudPreset") cfg_.hudPreset = std::min(3, std::max(0, std::atoi(v.c_str())));
+            else if (k.rfind("hud_", 0) == 0)
+            {
+                int pi = -1, si = -1; float cx = 0.5f, cy = 0.5f, sc = 1.0f;
+                if (std::sscanf(k.c_str() + 4, "%d_%d", &pi, &si) == 2 &&
+                    pi >= 0 && pi < 4 && si >= 0 && si < HS_COUNT &&
+                    std::sscanf(v.c_str(), "%f,%f,%f", &cx, &cy, &sc) == 3)
+                {
+                    cfg_.hudPresets[pi][si].custom = true;
+                    cfg_.hudPresets[pi][si].cx = std::min(0.98f, std::max(0.02f, cx));
+                    cfg_.hudPresets[pi][si].cy = std::min(0.98f, std::max(0.02f, cy));
+                    cfg_.hudPresets[pi][si].scale = std::min(2.2f, std::max(0.45f, sc));
+                }
+            }
             else if (k == "course") cfg_.enableCourse = (std::atoi(v.c_str()) != 0);
             else if (k == "rorDrag") cfg_.rorDrag = (std::atoi(v.c_str()) != 0);
             else if (k == "vividTheme") cfg_.vividTheme = (std::atoi(v.c_str()) != 0);
@@ -354,6 +372,11 @@ void Game::saveSettings() const
           << "fov3rd=" << cfg_.fov3rdDeg << "\n"
           << "fpsLimit=" << cfg_.fpsLimit << "\n"
           << "timeOfDay=" << cfg_.timeOfDay << "\n"
+          << "camInvertX=" << (cfg_.camInvertX ? 1 : 0) << "\n"
+          << "camInvertY=" << (cfg_.camInvertY ? 1 : 0) << "\n"
+          << "steerMode=" << cfg_.steerMode << "\n"
+          << "autoSlowMo=" << (cfg_.autoSlowMo ? 1 : 0) << "\n"
+          << "hudPreset=" << cfg_.hudPreset << "\n"
           << "course=" << (cfg_.enableCourse ? 1 : 0) << "\n"
           << "rorDrag=" << (cfg_.rorDrag ? 1 : 0) << "\n"
           << "vividTheme=" << (cfg_.vividTheme ? 1 : 0) << "\n"
@@ -367,6 +390,10 @@ void Game::saveSettings() const
           << "mpToken=" << cfg_.mpToken << "\n"
           << "mpCollisions=" << (cfg_.mpCollisions ? 1 : 0) << "\n";
         for (int i = 0; i < KA_COUNT; i++) f << "bind_" << i << "=" << cfg_.keyBinds[i] << "\n";
+        for (int pi = 0; pi < 4; pi++)
+            for (int si = 0; si < HS_COUNT; si++)
+                if (cfg_.hudPresets[pi][si].custom)
+                    f << "hud_" << pi << "_" << si << "=" << cfg_.hudPresets[pi][si].cx << "," << cfg_.hudPresets[pi][si].cy << "," << cfg_.hudPresets[pi][si].scale << "\n";
         if (f.good()) return;
     }
 }
@@ -1562,6 +1589,7 @@ void Game::pollMapLoad()
     {
         actors_[i].sim.course = cfg_.enableCourse;
         actors_[i].sim.drag_mode = cfg_.rorDrag ? mini::RigSim::DRAG_ROR : mini::RigSim::DRAG_AREA;
+        actors_[i].sim.steer_mode = (mini::RigSim::SteerMode)cfg_.steerMode;
         actors_[i].sim.init(actors_[i].model, tf, baseX + (float)i * 3.8f, baseZ, cfg_.spawnEngineOn);
         actors_[i].unstable = false;
     }
@@ -1591,6 +1619,7 @@ bool Game::selectMap(int mapIdx)
     {
         actors_[i].sim.course = cfg_.enableCourse;
         actors_[i].sim.drag_mode = cfg_.rorDrag ? mini::RigSim::DRAG_ROR : mini::RigSim::DRAG_AREA;
+        actors_[i].sim.steer_mode = (mini::RigSim::SteerMode)cfg_.steerMode;
         actors_[i].sim.init(actors_[i].model, tf, (float)i * 3.8f, 0.0f, cfg_.spawnEngineOn);
         actors_[i].unstable = false;
     }
@@ -1655,6 +1684,7 @@ bool Game::spawnVehicle(size_t index, bool addToScene, rorai::AIMode aiMode)
     a.name = a.model.name.empty() ? e.label : a.model.name;
     a.sim.course = cfg_.enableCourse;
     a.sim.drag_mode = cfg_.rorDrag ? mini::RigSim::DRAG_ROR : mini::RigSim::DRAG_AREA;
+    a.sim.steer_mode = (mini::RigSim::SteerMode)cfg_.steerMode;
     a.sim.init(a.model, terrain_.loaded ? &terrain_.field : nullptr, spawnX, spawnZ, cfg_.spawnEngineOn);
     loadActorAssets(a);
     a.audioId = sound_.registerActor(a.entry, a.model);
@@ -1716,6 +1746,47 @@ bool Game::loadEntry(size_t i)
 }
 
 // ------------------------------------------------------------------ редизайн кнопок и меню
+int Game::btnIdToHudSlot(int id) const
+{
+    switch (id)
+    {
+    case B_LEFT:     return HS_LEFT;
+    case B_RIGHT:    return HS_RIGHT;
+    case B_GAS:      return HS_GAS;
+    case B_BRAKE:    return HS_BRAKE;
+    case B_GEAR: case B_SHIFT_DN: case B_SHIFT_UP: return HS_GEAR;
+    case B_HAND:     return HS_HAND;
+    case B_HORN:     return HS_HORN;
+    case B_CLUTCH:   return HS_CLUTCH;
+    case B_MENU:     return HS_MENU;
+    case B_RESET:    return HS_RESET;
+    case B_CAM:      return HS_CAM;
+    case B_CAM_CTR:  return HS_CAM_CTR;
+    case B_WIRE:     return HS_WIRE;
+    case B_GRAB:     return HS_GRAB;
+    case B_MAP_TOG:  return HS_MAP;
+    case B_CTRL_TOG: return HS_CTRL;
+    case B_CMD_TOG:  return HS_CMD;
+    default: return -1;
+    }
+}
+
+Game::Rect Game::applyHudSlot(int slot, Rect r) const
+{
+    if (slot < 0 || slot >= HS_COUNT) return r;
+    const int p = std::min(3, std::max(0, cfg_.hudPreset));
+    const auto& hc = cfg_.hudPresets[p][slot];
+    if (!hc.custom) return r;
+    float nw = r.w * hc.scale, nh = r.h * hc.scale;
+    return {hc.cx * (float)W_ - nw * 0.5f, hc.cy * (float)H_ - nh * 0.5f, nw, nh};
+}
+
+void Game::resetHudPreset(int p)
+{
+    if (p < 0 || p >= 4) return;
+    for (int i = 0; i < HS_COUNT; i++) cfg_.hudPresets[p][i] = HudSlotCfg{};
+}
+
 void Game::layout()
 {
     btns_.clear();
@@ -1731,44 +1802,45 @@ void Game::layout()
         btns_.push_back({{px, mr.y + bh + 8 * sc_, bw, bh}, mapZoom_ <= 1.05f ? "ZOOM: ALL" : zLbl, B_MAP_ZOOM, ST_ACCENT});
         btns_.push_back({{px, mr.y + (bh + 8 * sc_) * 2, bw, bh}, "RESET CAR", B_RESET, ST_HAND});
     }
-    else if (state_ == DRIVE)
+    else if (state_ == DRIVE || editHudMode_)
     {
         float bs = cfg_.btnScale;
         float S = std::min(90.0f * sc_ * bs, std::min(W_ * 0.14f, H_ * 0.25f));
         float pad = 10 * sc_;
 
-        btns_.push_back({{m, H_ - m - S, S, S}, "<", B_LEFT, ST_DEFAULT});
-        btns_.push_back({{m + S + pad * 0.8f, H_ - m - S, S, S}, ">", B_RIGHT, ST_DEFAULT});
+        btns_.push_back({applyHudSlot(HS_LEFT,  {m, H_ - m - S, S, S}), "<", B_LEFT, ST_DEFAULT});
+        btns_.push_back({applyHudSlot(HS_RIGHT, {m + S + pad * 0.8f, H_ - m - S, S, S}), ">", B_RIGHT, ST_DEFAULT});
 
         float gw = S * 1.45f, gh = S * 1.65f;
         float bw = S * 1.25f, bh = S * 1.15f;
         float hw = S * 1.05f, hh = S * 0.78f;
         const Actor* act = actors_.empty() ? nullptr : &actors_[activeActor_];
         int gbMode = act ? act->sim.gearboxMode() : 0;
-        btns_.push_back({{W_ - m - gw, H_ - m - gh, gw, gh}, "GAS", B_GAS, ST_GAS});
-        btns_.push_back({{W_ - m - gw - pad - bw, H_ - m - bh, bw, bh}, "BRAKE", B_BRAKE, ST_BRAKE});
+        btns_.push_back({applyHudSlot(HS_GAS,   {W_ - m - gw, H_ - m - gh, gw, gh}), "GAS", B_GAS, ST_GAS});
+        btns_.push_back({applyHudSlot(HS_BRAKE, {W_ - m - gw - pad - bw, H_ - m - bh, bw, bh}), "BRAKE", B_BRAKE, ST_BRAKE});
         float gearY = H_ - m - bh - pad * 0.8f - S * 0.68f;
-        if (gbMode == 0)
+        Rect gearR = applyHudSlot(HS_GEAR, {W_ - m - gw - pad - bw, gearY, bw, S * 0.68f});
+        if (gbMode == 0 || editHudMode_)
         {
             const char* gLabel = (act && act->gearMode > 0) ? "D" : ((act && act->gearMode == 0) ? "N" : "R");
-            btns_.push_back({{W_ - m - gw - pad - bw, gearY, bw, S * 0.68f}, gLabel, B_GEAR, ST_GEAR});
+            btns_.push_back({gearR, gLabel, B_GEAR, ST_GEAR});
         }
         else
         {
-            float shW = (bw - pad * 0.5f) * 0.5f;
-            btns_.push_back({{W_ - m - gw - pad - bw, gearY, shW, S * 0.68f}, "G-", B_SHIFT_DN, ST_GEAR});
-            btns_.push_back({{W_ - m - gw - pad - bw + shW + pad * 0.5f, gearY, shW, S * 0.68f}, "G+", B_SHIFT_UP, ST_GEAR});
+            float shW = (gearR.w - pad * 0.5f) * 0.5f;
+            btns_.push_back({{gearR.x, gearR.y, shW, gearR.h}, "G-", B_SHIFT_DN, ST_GEAR});
+            btns_.push_back({{gearR.x + shW + pad * 0.5f, gearR.y, shW, gearR.h}, "G+", B_SHIFT_UP, ST_GEAR});
         }
-        btns_.push_back({{W_ - m - gw - pad * 2 - bw - hw, H_ - m - hh, hw, hh}, "HAND", B_HAND, ST_HAND});
-        btns_.push_back({{W_ - m - gw - pad * 2 - bw - hw, H_ - m - hh * 1.88f - pad * 0.6f, hw, hh * 0.78f}, "HORN", B_HORN, ST_DEFAULT});
-        if (gbMode == 2)
-            btns_.push_back({{W_ - m - gw - pad * 3 - bw - hw * 2, H_ - m - hh, hw, hh}, "CLUTCH", B_CLUTCH, ST_ACCENT});
+        btns_.push_back({applyHudSlot(HS_HAND, {W_ - m - gw - pad * 2 - bw - hw, H_ - m - hh, hw, hh}), "HAND", B_HAND, ST_HAND});
+        btns_.push_back({applyHudSlot(HS_HORN, {W_ - m - gw - pad * 2 - bw - hw, H_ - m - hh * 1.88f - pad * 0.6f, hw, hh * 0.78f}), "HORN", B_HORN, ST_DEFAULT});
+        if (gbMode == 2 || editHudMode_)
+            btns_.push_back({applyHudSlot(HS_CLUTCH, {W_ - m - gw - pad * 3 - bw - hw * 2, H_ - m - hh, hw, hh}), "CLUTCH", B_CLUTCH, ST_ACCENT});
 
         // Компактные верхние пилюли
         float topH = std::max(26.0f * sc_, 34.0f * sc_ * std::min(1.1f, bs));
         float topW = std::max(58.0f * sc_, 76.0f * sc_ * std::min(1.1f, bs));
-        btns_.push_back({{m, m, topW, topH}, "MENU", B_MENU, ST_DEFAULT});
-        btns_.push_back({{m + topW + pad * 0.6f, m, topW, topH}, "RESET", B_RESET, ST_DANGER});
+        btns_.push_back({applyHudSlot(HS_MENU,  {m, m, topW, topH}), "MENU", B_MENU, ST_DEFAULT});
+        btns_.push_back({applyHudSlot(HS_RESET, {m + topW + pad * 0.6f, m, topW, topH}), "RESET", B_RESET, ST_DANGER});
 
         char camLabel[24];
         if (camMode_ == CAM_CHASE) std::snprintf(camLabel, sizeof(camLabel), "CHASE");
@@ -1783,35 +1855,55 @@ void Game::layout()
         else std::snprintf(camLabel, sizeof(camLabel), "TOP");
 
         float row2y = m + topH + pad * 0.55f;
-        btns_.push_back({{m, row2y, topW, topH}, camLabel, B_CAM, ST_ACCENT});
-        btns_.push_back({{m + topW + pad * 0.6f, row2y, topW, topH}, "WIRE", B_WIRE, ST_DEFAULT});
+        btns_.push_back({applyHudSlot(HS_CAM,     {m, row2y, topW, topH}), camLabel, B_CAM, ST_ACCENT});
+        btns_.push_back({applyHudSlot(HS_CAM_CTR, {m + topW + pad * 0.6f, row2y, topW * 0.68f, topH}), "CTR", B_CAM_CTR, ST_ACCENT});
+        btns_.push_back({applyHudSlot(HS_WIRE,    {m + topW * 1.68f + pad * 1.2f, row2y, topW, topH}), "WIRE", B_WIRE, ST_DEFAULT});
 
         float row3y = row2y + topH + pad * 0.55f;
         float r3x = m;
-        if (actors_.size() > 1)
+        if (!editHudMode_ && actors_.size() > 1)
         {
             char carLbl[24];
             std::snprintf(carLbl, sizeof(carLbl), "CAR %d/%zu", activeActor_ + 1, actors_.size());
             btns_.push_back({{r3x, row3y, topW, topH}, carLbl, B_NEXT_CAR, ST_ACCENT});
             r3x += topW + pad * 0.6f;
         }
-        btns_.push_back({{r3x, row3y, topW * 0.78f, topH}, "+CAR", B_ADD_CAR, ST_ACCENT});
-        r3x += topW * 0.78f + pad * 0.6f;
-        btns_.push_back({{r3x, row3y, topW * 0.78f, topH}, "CTRL", B_CTRL_TOG, ST_GEAR});
-        r3x += topW * 0.78f + pad * 0.6f;
-        btns_.push_back({{r3x, row3y, topW * 0.72f, topH}, "MAP", B_MAP_TOG, ST_ACCENT});
-        r3x += topW * 0.72f + pad * 0.6f;
-        if (act && !act->sim.commandPairs().empty())
+        if (!editHudMode_)
         {
-            btns_.push_back({{r3x, row3y, topW * 0.78f, topH}, "CMD", B_CMD_TOG, ST_HAND});
+            btns_.push_back({{r3x, row3y, topW * 0.78f, topH}, "+CAR", B_ADD_CAR, ST_ACCENT});
             r3x += topW * 0.78f + pad * 0.6f;
         }
-        if (net_.state() == rornet::NetClient::ST_CONNECTED)
+        btns_.push_back({applyHudSlot(HS_CTRL, {r3x, row3y, topW * 0.78f, topH}), "CTRL", B_CTRL_TOG, ST_GEAR});
+        r3x += topW * 0.78f + pad * 0.6f;
+        btns_.push_back({applyHudSlot(HS_MAP,  {r3x, row3y, topW * 0.72f, topH}), "MAP", B_MAP_TOG, ST_ACCENT});
+        r3x += topW * 0.72f + pad * 0.6f;
+        if (editHudMode_ || (act && !act->sim.commandPairs().empty()))
+        {
+            btns_.push_back({applyHudSlot(HS_CMD, {r3x, row3y, topW * 0.78f, topH}), "CMD", B_CMD_TOG, ST_HAND});
+            r3x += topW * 0.78f + pad * 0.6f;
+        }
+        if (!editHudMode_ && net_.state() == rornet::NetClient::ST_CONNECTED)
         {
             btns_.push_back({{r3x, row3y, topW * 0.85f, topH}, "CHAT", B_CHAT_TOG, ST_ACCENT});
         }
 
-        if (showCtrlPanel_ && act)
+        if (editHudMode_)
+        {
+            float th = 30 * sc_, tw = 86 * sc_, gap = 5 * sc_;
+            float totW = tw * 5 + gap * 4;
+            float tx = (W_ - totW) * 0.5f, ty = m;
+            static const char* pNames[4] = {"PRESET: DEF", "PRESET: P1", "PRESET: P2", "PRESET: P3"};
+            btns_.push_back({{tx, ty, tw * 1.15f, th}, pNames[cfg_.hudPreset % 4], B_HUD_PRESET, ST_ACCENT});
+            tx += tw * 1.15f + gap;
+            btns_.push_back({{tx, ty, tw * 0.85f, th}, "SIZE -", B_HUD_SZ_M, ST_DEFAULT});
+            tx += tw * 0.85f + gap;
+            btns_.push_back({{tx, ty, tw * 0.85f, th}, "SIZE +", B_HUD_SZ_P, ST_DEFAULT});
+            tx += tw * 0.85f + gap;
+            btns_.push_back({{tx, ty, tw * 0.9f, th}, "RESET", B_HUD_RESET, ST_DANGER});
+            tx += tw * 0.9f + gap;
+            btns_.push_back({{tx, ty, tw * 1.0f, th}, "SAVE", B_HUD_DONE, ST_GAS});
+        }
+        else if (showCtrlPanel_ && act)
         {
             float py = row3y + topH + pad * 0.65f;
             float pw = topW * 1.48f, ph = topH * 0.90f, px = m;
@@ -1846,9 +1938,10 @@ void Game::layout()
             addCtrl(aiLbl, B_AI_TOG, act->ai.mode != rorai::AI_OFF ? ST_GAS : ST_DEFAULT);
             addCtrl(recWaypoints_ ? "REC WP: ON" : "REC WP", B_WP_REC, recWaypoints_ ? ST_DANGER : ST_ACCENT);
             if (!waypoints_.empty()) addCtrl("CLR WP", B_WP_CLR, ST_DANGER);
+            addCtrl("EDIT HUD", B_SET_HUD_EDIT, ST_ACCENT);
         }
 
-        if (showCmdPanel_ && act && !act->sim.commandPairs().empty())
+        if (!editHudMode_ && showCmdPanel_ && act && !act->sim.commandPairs().empty())
         {
             const auto& pairs = act->sim.commandPairs();
             const int perPage = 4;
@@ -1876,9 +1969,12 @@ void Game::layout()
 
         // Верхний правый блок
         float sq = topH;
-        btns_.push_back({{W_ - m - sq, m, sq, sq}, "+", B_ZOOMIN, ST_DEFAULT});
-        btns_.push_back({{W_ - m - sq * 2 - pad * 0.5f, m, sq, sq}, "-", B_ZOOMOUT, ST_DEFAULT});
-        btns_.push_back({{W_ - m - topW, row2y, topW, topH}, "GRAB", B_GRAB, ST_HAND});
+        if (!editHudMode_)
+        {
+            btns_.push_back({{W_ - m - sq, m, sq, sq}, "+", B_ZOOMIN, ST_DEFAULT});
+            btns_.push_back({{W_ - m - sq * 2 - pad * 0.5f, m, sq, sq}, "-", B_ZOOMOUT, ST_DEFAULT});
+        }
+        btns_.push_back({applyHudSlot(HS_GRAB, {W_ - m - topW, row2y, topW, topH}), "GRAB", B_GRAB, ST_HAND});
 
         if (grabMode_)
         {
@@ -2009,7 +2105,7 @@ void Game::layout()
             }
             else
             {
-                float maxScroll = std::max(0.0f, (12 * rowH + 64 * sc_) - (listBottom - listTop));
+                float maxScroll = std::max(0.0f, (17 * rowH + 64 * sc_) - (listBottom - listTop));
                 scroll_ = std::min(std::max(scroll_, 0.0f), maxScroll);
                 float bw = 44 * sc_, bh2 = 25 * sc_, rx = W_ - m - bw * 2 - 12 * sc_;
                 auto addPair = [&](int idx, int idM, int idP) {
@@ -2028,13 +2124,18 @@ void Game::layout()
                 addPair(2, B_SET_FOV_M, B_SET_FOV_P);
                 addPair(3, B_SET_FPS_M, B_SET_FPS_P);
                 addToggle(4, B_SET_TOD, cfg_.timeOfDay == 0 ? "DAY" : (cfg_.timeOfDay == 1 ? "DUSK" : "NIGHT"));
-                addToggle(5, B_SET_OBS, cfg_.enableCourse ? "ON" : "OFF");
-                addToggle(6, B_SET_DRAG, cfg_.rorDrag ? "ROR" : "AREA");
-                addToggle(7, B_SET_THEME, cfg_.vividTheme ? "VIVID" : "CALM");
-                addToggle(8, B_SET_SOUND, cfg_.enableSound ? "ON" : "MUTED");
-                addToggle(9, B_SET_ENG_SPAWN, cfg_.spawnEngineOn ? "ON" : "OFF");
-                addToggle(10, B_SET_KBD, cfg_.enableKeyboard ? "ON" : "OFF");
-                addToggle(11, B_SET_BINDS, "VIEW / EDIT");
+                addToggle(5, B_SET_INV_X, cfg_.camInvertX ? "INVERTED" : "NORMAL");
+                addToggle(6, B_SET_INV_Y, cfg_.camInvertY ? "INVERTED" : "NORMAL");
+                addToggle(7, B_SET_STEER, cfg_.steerMode == 0 ? "DIRECT" : (cfg_.steerMode == 1 ? "ROR SPD" : "PHYS FFB"));
+                addToggle(8, B_SET_SLOWMO, cfg_.autoSlowMo ? "ON" : "OFF");
+                addToggle(9, B_SET_OBS, cfg_.enableCourse ? "ON" : "OFF");
+                addToggle(10, B_SET_DRAG, cfg_.rorDrag ? "ROR" : "AREA");
+                addToggle(11, B_SET_THEME, cfg_.vividTheme ? "VIVID" : "CALM");
+                addToggle(12, B_SET_SOUND, cfg_.enableSound ? "ON" : "MUTED");
+                addToggle(13, B_SET_ENG_SPAWN, cfg_.spawnEngineOn ? "ON" : "OFF");
+                addToggle(14, B_SET_KBD, cfg_.enableKeyboard ? "ON" : "OFF");
+                addToggle(15, B_SET_BINDS, "VIEW / EDIT");
+                addToggle(16, B_SET_HUD_EDIT, "CUSTOMIZE");
             }
         }
     }
@@ -2160,6 +2261,7 @@ void Game::buttonPressed(int id)
             float sz = terrain_.loaded ? terrain_.startZ : 0.0f;
             act.sim.course = cfg_.enableCourse;
             act.sim.drag_mode = cfg_.rorDrag ? mini::RigSim::DRAG_ROR : mini::RigSim::DRAG_AREA;
+            act.sim.steer_mode = (mini::RigSim::SteerMode)cfg_.steerMode;
             act.sim.init(act.model, terrain_.loaded ? &terrain_.field : nullptr, sx, sz, cfg_.spawnEngineOn);
             act.unstable = false; accum_ = 0;
             act.prevGear = act.sim.gear();
@@ -2279,6 +2381,63 @@ void Game::buttonPressed(int id)
     case B_SET_THEME: cfg_.vividTheme = !cfg_.vividTheme; saveSettings(); break;
     case B_SET_SOUND: cfg_.enableSound = !cfg_.enableSound; sound_.setEnabled(cfg_.enableSound); saveSettings(); break;
     case B_SET_TOD: cfg_.timeOfDay = (cfg_.timeOfDay + 1) % 3; saveSettings(); break;
+    case B_CAM_CTR:
+        camYaw_ = 0.0f;
+        camPitch_ = (camMode_ == CAM_CHASE) ? 0.35f : (camMode_ == CAM_CINE ? -0.05f : 0.0f);
+        if (!actors_.empty()) { float fx = 1, fz = 0; actors_[activeActor_].sim.forward(fx, fz); chaseYaw_ = std::atan2(fz, fx); }
+        break;
+    case B_SET_INV_X: cfg_.camInvertX = !cfg_.camInvertX; saveSettings(); break;
+    case B_SET_INV_Y: cfg_.camInvertY = !cfg_.camInvertY; saveSettings(); break;
+    case B_SET_STEER:
+        cfg_.steerMode = (cfg_.steerMode + 1) % 3;
+        for (Actor& a : actors_) a.sim.steer_mode = (mini::RigSim::SteerMode)cfg_.steerMode;
+        saveSettings();
+        break;
+    case B_SET_SLOWMO: cfg_.autoSlowMo = !cfg_.autoSlowMo; saveSettings(); break;
+    case B_SET_HUD_EDIT:
+        editHudFromMenu_ = (state_ == MENU);
+        editHudMode_ = true;
+        showCtrlPanel_ = false;
+        showCmdPanel_ = false;
+        editHudSel_ = HS_GAS;
+        if (cfg_.hudPreset == 0) cfg_.hudPreset = 1;
+        break;
+    case B_HUD_PRESET:
+        cfg_.hudPreset = (cfg_.hudPreset + 1) % 4;
+        saveSettings();
+        break;
+    case B_HUD_SZ_M:
+    case B_HUD_SZ_P:
+        if (editHudSel_ >= 0 && editHudSel_ < HS_COUNT)
+        {
+            if (cfg_.hudPreset == 0) cfg_.hudPreset = 1;
+            int p = cfg_.hudPreset;
+            auto& hc = cfg_.hudPresets[p][editHudSel_];
+            if (!hc.custom)
+            {
+                for (const Btn& bt : btns_)
+                {
+                    if (btnIdToHudSlot(bt.id) == editHudSel_)
+                    {
+                        hc.cx = (bt.r.x + bt.r.w * 0.5f) / (float)W_;
+                        hc.cy = (bt.r.y + bt.r.h * 0.5f) / (float)H_;
+                        hc.scale = 1.0f; hc.custom = true; break;
+                    }
+                }
+            }
+            if (hc.custom)
+                hc.scale = std::min(2.2f, std::max(0.45f, hc.scale + (id == B_HUD_SZ_P ? 0.1f : -0.1f)));
+        }
+        break;
+    case B_HUD_RESET:
+        resetHudPreset(cfg_.hudPreset);
+        saveSettings();
+        break;
+    case B_HUD_DONE:
+        editHudMode_ = false;
+        saveSettings();
+        if (editHudFromMenu_) state_ = MENU;
+        break;
     case B_SET_ENG_SPAWN: cfg_.spawnEngineOn = !cfg_.spawnEngineOn; saveSettings(); break;
     case B_SET_KBD: cfg_.enableKeyboard = !cfg_.enableKeyboard; std::memset(keys_, 0, sizeof(keys_)); saveSettings(); break;
     case B_SET_BINDS: showBindsMenu_ = true; captureBindIdx_ = -1; scroll_ = 0; break;
@@ -2369,6 +2528,7 @@ void Game::keyEvent(int kc, bool down)
     else if (kc == kb[KA_BLINK_HZ]) actors_[activeActor_].sim.toggleBlink(3);
     else if (kc == kb[KA_BEACON]) buttonPressed(B_BEACON);
     else if (kc == kb[KA_CAM]) buttonPressed(B_CAM);
+    else if (kc == kb[KA_CAM_CTR]) buttonPressed(B_CAM_CTR);
     else if (kc == kb[KA_NEXT_CAR] || (kc == 61 && isFree(61))) buttonPressed(B_NEXT_CAR);
     else if (kc == kb[KA_WIRE]) buttonPressed(B_WIRE);
     else if (kc == kb[KA_RESET]) buttonPressed(B_RESET);
@@ -2386,6 +2546,37 @@ void Game::touch(int id, int action, float x, float y)
     if (action == TOUCH_DOWN)
     {
         Touch t{x, y, x, y, 0, false, 0};
+        if (editHudMode_)
+        {
+            for (const Btn& b : btns_)
+            {
+                if (!b.r.hit(x, y)) continue;
+                if (b.id == B_HUD_PRESET || b.id == B_HUD_SZ_M || b.id == B_HUD_SZ_P ||
+                    b.id == B_HUD_RESET || b.id == B_HUD_DONE)
+                { t.owner = 1; t.btn = b.id; break; }
+                int sl = btnIdToHudSlot(b.id);
+                if (sl >= 0)
+                {
+                    t.owner = 7; t.btn = b.id;
+                    editHudSel_ = sl;
+                    editHudOffX_ = (b.r.x + b.r.w * 0.5f) - x;
+                    editHudOffY_ = (b.r.y + b.r.h * 0.5f) - y;
+                    if (cfg_.hudPreset == 0) cfg_.hudPreset = 1;
+                    auto& hc = cfg_.hudPresets[cfg_.hudPreset][sl];
+                    if (!hc.custom)
+                    {
+                        hc.cx = (b.r.x + b.r.w * 0.5f) / (float)W_;
+                        hc.cy = (b.r.y + b.r.h * 0.5f) / (float)H_;
+                        hc.scale = 1.0f;
+                        hc.custom = true;
+                    }
+                    break;
+                }
+            }
+            touches_[id] = t;
+            if (t.owner == 1) buttonPressed(t.btn);
+            return;
+        }
         for (const Btn& b : btns_)
             if (b.r.hit(x, y)) { t.owner = 1; t.btn = b.id; break; }
         if (t.owner == 0)
@@ -2439,13 +2630,24 @@ void Game::touch(int id, int action, float x, float y)
         float dx = x - t.x, dy = y - t.y;
         if (std::fabs(x - t.sx) + std::fabs(y - t.sy) > 12 * sc_) t.moved = true;
         if (t.owner == 3) scroll_ -= dy;
+        else if (t.owner == 7 && editHudMode_ && editHudSel_ >= 0 && editHudSel_ < HS_COUNT)
+        {
+            auto& hc = cfg_.hudPresets[std::min(3, std::max(1, cfg_.hudPreset))][editHudSel_];
+            float ncx = std::min((float)W_ - 16.0f, std::max(16.0f, x + editHudOffX_));
+            float ncy = std::min((float)H_ - 16.0f, std::max(16.0f, y + editHudOffY_));
+            hc.cx = ncx / (float)W_;
+            hc.cy = ncy / (float)H_;
+            hc.custom = true;
+        }
         else if (t.owner == 2)
         {
-            camYaw_ -= dx * 0.006f;
+            float sx = cfg_.camInvertX ? -1.0f : 1.0f;
+            float sy = cfg_.camInvertY ? -1.0f : 1.0f;
+            camYaw_ -= dx * 0.006f * sx;
             if (camMode_ == CAM_CINE)
-                camPitch_ = std::min(0.9f, std::max(-0.9f, camPitch_ - dy * 0.006f));
+                camPitch_ = std::min(0.9f, std::max(-0.9f, camPitch_ - dy * 0.006f * sy));
             else
-                camPitch_ = std::min(1.3f, std::max(-0.5f, camPitch_ + dy * 0.006f));
+                camPitch_ = std::min(1.3f, std::max(-0.5f, camPitch_ + dy * 0.006f * sy));
         }
         else if (t.owner == 4)
         {
@@ -2558,6 +2760,7 @@ void Game::touch(int id, int action, float x, float y)
 
 bool Game::back()
 {
+    if (editHudMode_) { buttonPressed(B_HUD_DONE); return true; }
     if (state_ == DRIVE)
     {
         if (showMap_) { showMap_ = false; return true; }
@@ -2702,9 +2905,9 @@ void Game::stepPhysics(double dt)
 
         accum_ -= mini::kPhysicsDt;
         steps++;
-        if ((steps & 7) == 0 && nowSec() - t0 > 0.014) break;
+        if ((steps & 7) == 0 && nowSec() - t0 > (cfg_.autoSlowMo ? 0.014 : 0.100)) break;
     }
-    if (accum_ > 0.05) accum_ = 0;
+    if (accum_ > (cfg_.autoSlowMo ? 0.05 : 0.15)) accum_ = 0;
     if (dt > 1e-4) rtFactor_ = rtFactor_ * 0.9 + 0.1 * (steps * mini::kPhysicsDt / dt);
     for (Actor& a : actors_)
     {
@@ -2773,7 +2976,7 @@ void Game::drawSettingsTab(float listTop, float listBottom, float m)
         return;
     }
 
-    float contentH = 12 * rowH + 64 * sc_, viewH = std::max(1.0f, listBottom - listTop);
+    float contentH = 17 * rowH + 64 * sc_, viewH = std::max(1.0f, listBottom - listTop);
     float maxScroll = std::max(0.0f, contentH - viewH);
     scroll_ = std::min(std::max(scroll_, 0.0f), maxScroll);
 
@@ -2797,15 +3000,21 @@ void Game::drawSettingsTab(float listTop, float listBottom, float m)
     row(2, "1st-Person FOV", v3);
     row(3, "FPS Limit", v4);
     row(4, "Time of Day", cfg_.timeOfDay == 0 ? "Daylight" : (cfg_.timeOfDay == 1 ? "Sunset / Dusk" : "Night (Headlights)"));
-    row(5, "Arena Crates & Ramp", cfg_.enableCourse ? "Enabled" : "Disabled");
-    row(6, "Air Drag Model", cfg_.rorDrag ? "RoR Classic" : "Area Realistic");
-    row(7, "Button Colors", cfg_.vividTheme ? "Vivid" : "Calm Classic");
-    row(8, "Engine & Car Audio", cfg_.enableSound ? "Enabled" : "Muted");
-    row(9, "Engine On Spawn", cfg_.spawnEngineOn ? "Running (Quick)" : "Off (Cold Start)");
-    row(10, "Keyboard Controls", cfg_.enableKeyboard ? "Enabled" : "Disabled");
-    row(11, "Key Bindings", "Customize / View");
+    row(5, "Camera Invert X", cfg_.camInvertX ? "Inverted" : "Normal");
+    row(6, "Camera Invert Y", cfg_.camInvertY ? "Inverted" : "Normal");
+    row(7, "Steering Mode", cfg_.steerMode == 0 ? "Direct Smooth" : (cfg_.steerMode == 1 ? "RoR Speed-Coupled" : "Physics FFB"));
+    row(8, "Auto Slow-Motion", cfg_.autoSlowMo ? "On (Protect FPS)" : "Off (Full 1x Real-Time)");
+    row(9, "Arena Crates & Ramp", cfg_.enableCourse ? "Enabled" : "Disabled");
+    row(10, "Air Drag Model", cfg_.rorDrag ? "RoR Classic" : "Area Realistic");
+    row(11, "Button Colors", cfg_.vividTheme ? "Vivid" : "Calm Classic");
+    row(12, "Engine & Car Audio", cfg_.enableSound ? "Enabled" : "Muted");
+    row(13, "Engine On Spawn", cfg_.spawnEngineOn ? "Running (Quick)" : "Off (Cold Start)");
+    row(14, "Keyboard Controls", cfg_.enableKeyboard ? "Enabled" : "Disabled");
+    row(15, "Key Bindings", "Customize / View");
+    static const char* pLbls[4] = {"Preset: Default", "Preset: 1", "Preset: 2", "Preset: 3"};
+    row(16, "Touch Control Layout", pLbls[cfg_.hudPreset % 4]);
 
-    float py = listTop + 12 * rowH + 6 * sc_ - scroll_;
+    float py = listTop + 17 * rowH + 6 * sc_ - scroll_;
     if (py >= listTop && py + 50 * sc_ <= listBottom)
     {
         text(m, py, "Button Preview:", 1.4f * sc_, 0.75f, 0.85f, 0.95f);
@@ -4101,6 +4310,30 @@ void Game::frame(double dt)
     }
     else glClearColor(0.06f, 0.09f, 0.14f, 1);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-    if (state_ == DRIVE) drawDrive(dt); else { sound_.setDriveActive(false); drawMenu(); }
+    if (editHudMode_)
+    {
+        if (state_ == DRIVE && !actors_.empty()) drawScene(dt);
+        rect(0, 0, (float)W_, (float)H_, 0.03f, 0.05f, 0.08f, actors_.empty() ? 0.96f : 0.45f);
+        static const char* slNames[HS_COUNT] = {
+            "LEFT", "RIGHT", "GAS", "BRAKE", "GEAR", "HANDBRAKE", "HORN", "CLUTCH",
+            "MENU", "RESET", "CAMERA", "CENTER CAM", "WIRE", "GRAB", "MAP", "CTRL", "CMD"
+        };
+        float scVal = 1.0f;
+        if (cfg_.hudPreset > 0 && editHudSel_ >= 0 && editHudSel_ < HS_COUNT && cfg_.hudPresets[cfg_.hudPreset][editHudSel_].custom)
+            scVal = cfg_.hudPresets[cfg_.hudPreset][editHudSel_].scale;
+        char tip[128];
+        std::snprintf(tip, sizeof(tip), "Drag buttons to move | Selected: %s (%.1fx)",
+                      (editHudSel_ >= 0 && editHudSel_ < HS_COUNT) ? slNames[editHudSel_] : "?", scVal);
+        float tw = textWidth(tip, 1.35f * sc_);
+        rect((W_ - tw) * 0.5f - 8 * sc_, 46 * sc_, tw + 16 * sc_, 18 * sc_, 0.04f, 0.06f, 0.10f, 0.85f);
+        text((W_ - tw) * 0.5f, 48 * sc_, tip, 1.35f * sc_, 0.95f, 0.92f, 0.45f);
+        for (const Btn& bt : btns_)
+        {
+            drawButton(bt, false, false);
+            if (btnIdToHudSlot(bt.id) == editHudSel_)
+                drawOutlineRect(bt.r.x - 2 * sc_, bt.r.y - 2 * sc_, bt.r.w + 4 * sc_, bt.r.h + 4 * sc_, 2.5f * sc_, 1.0f, 0.92f, 0.2f, 1.0f);
+        }
+    }
+    else if (state_ == DRIVE) drawDrive(dt); else { sound_.setDriveActive(false); drawMenu(); }
     flushUI();
 }
