@@ -110,7 +110,7 @@ private:
         B_LIGHTS, B_BLINK, B_BEACON,
         B_DIFF_TOG, B_TCASE_4WD, B_TCASE_LO, B_LINK_HOOK, B_LINK_TIE, B_LINK_ROPE,
         B_MAP_TOG, B_MAP_ZOOM, B_CAM_CTR,
-        B_SET_INV_X, B_SET_INV_Y, B_SET_STEER, B_SET_SLOWMO, B_SET_CAM_MODE, B_SET_LANG, B_SET_MENUMUSIC, B_SET_DASH, B_SET_HUD_EDIT, B_ELEV_UP, B_ELEV_DN, B_FLAPS, B_AIRBRAKE, B_REVERSER,
+        B_SET_INV_X, B_SET_INV_Y, B_SET_STEER, B_SET_SLOWMO, B_SET_CAM_MODE, B_SET_LANG, B_SET_MENUMUSIC, B_SET_DASH, B_SET_RADIAL, B_RAD_ACT, B_RAD_CAR, B_SET_HUD_EDIT, B_ELEV_UP, B_ELEV_DN, B_FLAPS, B_AIRBRAKE, B_REVERSER,
         B_HUD_PRESET, B_HUD_SZ_M, B_HUD_SZ_P, B_HUD_RESET, B_HUD_DONE,
         B_REPO_DL_BASE = 1500,
         B_CMD_HOLD_BASE = 2000,
@@ -149,6 +149,7 @@ private:
         bool menuMusic = true;
         bool langRu = false;
         bool rorDashboard = true;
+        bool radialHud = false;
         bool spawnEngineOn = true;
         bool enableKeyboard = true;
         std::string mpHost = "127.0.0.1";
@@ -240,6 +241,8 @@ private:
     void updateVideoCamerasFBO(Actor& a);
     void stepAndDrawParticles(double dt);
     void drawTuneOverlay();
+    void drawRadialMenu();
+    void triggerRadialItem(int menuId, int sector);
     unsigned getModThumb(const ModEntry& e);
     unsigned getRepoThumb(int itemId, const std::string& url);
     void buttonPressed(int id);
@@ -352,6 +355,8 @@ private:
     struct FxPart { float x, y, z, vx, vy, vz, life, maxLife, sz, r, g, b, a; };
     std::vector<FxPart> particles_;
     int vcamFrameCtr_ = 0;
+    int radialOpen_ = 0, radialTouchId_ = -1, radialSel_ = -1;
+    float radialCX_ = 0.0f, radialCY_ = 0.0f;
     std::string status_;
     std::string gfxError_;
     float scroll_ = 0;

@@ -403,6 +403,7 @@ void Game::loadSettings()
             else if (k == "menuMusic") cfg_.menuMusic = (std::atoi(v.c_str()) != 0);
             else if (k == "lang") cfg_.langRu = (v == "ru" || v == "1");
             else if (k == "rorDash") cfg_.rorDashboard = (std::atoi(v.c_str()) != 0);
+            else if (k == "radialHud") cfg_.radialHud = (std::atoi(v.c_str()) != 0);
             else if (k == "spawnEngineOn") cfg_.spawnEngineOn = (std::atoi(v.c_str()) != 0);
             else if (k == "enableKeyboard") cfg_.enableKeyboard = (std::atoi(v.c_str()) != 0);
             else if (k == "mpHost") cfg_.mpHost = v;
@@ -446,6 +447,7 @@ void Game::saveSettings() const
           << "menuMusic=" << (cfg_.menuMusic ? 1 : 0) << "\n"
           << "lang=" << (cfg_.langRu ? "ru" : "en") << "\n"
           << "rorDash=" << (cfg_.rorDashboard ? 1 : 0) << "\n"
+          << "radialHud=" << (cfg_.radialHud ? 1 : 0) << "\n"
           << "spawnEngineOn=" << (cfg_.spawnEngineOn ? 1 : 0) << "\n"
           << "enableKeyboard=" << (cfg_.enableKeyboard ? 1 : 0) << "\n"
           << "mpHost=" << cfg_.mpHost << "\n"
@@ -2828,56 +2830,66 @@ void Game::layout()
         if (gbMode == 2 || editHudMode_)
             btns_.push_back({applyHudSlot(HS_CLUTCH, {W_ - m - gw - pad * 3 - bw - hw * 2, H_ - m - hh, hw, hh}), "CLUTCH", B_CLUTCH, ST_ACCENT});
 
-        // Компактные верхние пилюли
         float topH = std::max(26.0f * sc_, 34.0f * sc_ * std::min(1.1f, bs));
         float topW = std::max(58.0f * sc_, 76.0f * sc_ * std::min(1.1f, bs));
-        btns_.push_back({applyHudSlot(HS_MENU,      {m, m, topW, topH}), "MENU", B_MENU, ST_DEFAULT});
-        btns_.push_back({applyHudSlot(HS_RESET,     {m + topW + pad * 0.6f, m, topW, topH}), "RESET", B_RESET, ST_DANGER});
-        btns_.push_back({applyHudSlot(HS_RESET_POS, {m + (topW + pad * 0.6f) * 2.0f, m, topW * 0.85f, topH}), "R.POS", B_RESET_POS, ST_HAND});
-
-        char camLabel[24];
-        if (camMode_ == CAM_CHASE) std::snprintf(camLabel, sizeof(camLabel), "CHASE");
-        else if (camMode_ == CAM_CINE)
-        {
-            size_t cc = act ? act->sim.cinecamCount() : 0;
-            if (cc == 0) std::snprintf(camLabel, sizeof(camLabel), "HOOD");
-            else if (cineIdx_ == 0) std::snprintf(camLabel, sizeof(camLabel), "1ST CAM");
-            else std::snprintf(camLabel, sizeof(camLabel), "CINE %zu", cineIdx_ + 1);
-        }
-        else if (camMode_ == CAM_WHEEL) std::snprintf(camLabel, sizeof(camLabel), "WHEEL");
-        else std::snprintf(camLabel, sizeof(camLabel), "TOP");
-
         float row2y = m + topH + pad * 0.55f;
-        btns_.push_back({applyHudSlot(HS_CAM,     {m, row2y, topW, topH}), camLabel, B_CAM, ST_ACCENT});
-        btns_.push_back({applyHudSlot(HS_CAM_CTR, {m + topW + pad * 0.6f, row2y, topW * 0.68f, topH}), "CTR", B_CAM_CTR, ST_ACCENT});
-        btns_.push_back({applyHudSlot(HS_WIRE,    {m + topW * 1.68f + pad * 1.2f, row2y, topW, topH}), "WIRE", B_WIRE, ST_DEFAULT});
-
         float row3y = row2y + topH + pad * 0.55f;
-        float r3x = m;
-        if (!editHudMode_ && actors_.size() > 1)
+        if (cfg_.radialHud && !editHudMode_)
         {
-            char carLbl[24];
-            std::snprintf(carLbl, sizeof(carLbl), "CAR %d/%zu", activeActor_ + 1, actors_.size());
-            btns_.push_back({{r3x, row3y, topW, topH}, carLbl, B_NEXT_CAR, ST_ACCENT});
-            r3x += topW + pad * 0.6f;
+            btns_.push_back({applyHudSlot(HS_MENU, {m, m, topW, topH}), "MENU", B_MENU, ST_DEFAULT});
+            btns_.push_back({{m + topW + pad * 0.6f, m, topW * 1.15f, topH}, "ACT *", B_RAD_ACT, ST_ACCENT});
+            btns_.push_back({{m + topW * 2.15f + pad * 1.2f, m, topW * 1.15f, topH}, "CAR *", B_RAD_CAR, ST_GEAR});
+            if (net_.state() == rornet::NetClient::ST_CONNECTED)
+                btns_.push_back({{m, row2y, topW * 0.88f, topH}, "CHAT", B_CHAT_TOG, ST_ACCENT});
         }
-        if (!editHudMode_)
+        else
         {
-            btns_.push_back({{r3x, row3y, topW * 0.78f, topH}, "+CAR", B_ADD_CAR, ST_ACCENT});
+            btns_.push_back({applyHudSlot(HS_MENU,      {m, m, topW, topH}), "MENU", B_MENU, ST_DEFAULT});
+            btns_.push_back({applyHudSlot(HS_RESET,     {m + topW + pad * 0.6f, m, topW, topH}), "RESET", B_RESET, ST_DANGER});
+            btns_.push_back({applyHudSlot(HS_RESET_POS, {m + (topW + pad * 0.6f) * 2.0f, m, topW * 0.85f, topH}), "R.POS", B_RESET_POS, ST_HAND});
+
+            char camLabel[24];
+            if (camMode_ == CAM_CHASE) std::snprintf(camLabel, sizeof(camLabel), "CHASE");
+            else if (camMode_ == CAM_CINE)
+            {
+                size_t cc = act ? act->sim.cinecamCount() : 0;
+                if (cc == 0) std::snprintf(camLabel, sizeof(camLabel), "HOOD");
+                else if (cineIdx_ == 0) std::snprintf(camLabel, sizeof(camLabel), "1ST CAM");
+                else std::snprintf(camLabel, sizeof(camLabel), "CINE %zu", cineIdx_ + 1);
+            }
+            else if (camMode_ == CAM_WHEEL) std::snprintf(camLabel, sizeof(camLabel), "WHEEL");
+            else std::snprintf(camLabel, sizeof(camLabel), "TOP");
+
+            btns_.push_back({applyHudSlot(HS_CAM,     {m, row2y, topW, topH}), camLabel, B_CAM, ST_ACCENT});
+            btns_.push_back({applyHudSlot(HS_CAM_CTR, {m + topW + pad * 0.6f, row2y, topW * 0.68f, topH}), "CTR", B_CAM_CTR, ST_ACCENT});
+            btns_.push_back({applyHudSlot(HS_WIRE,    {m + topW * 1.68f + pad * 1.2f, row2y, topW, topH}), "WIRE", B_WIRE, ST_DEFAULT});
+
+            float r3x = m;
+            if (!editHudMode_ && actors_.size() > 1)
+            {
+                char carLbl[24];
+                std::snprintf(carLbl, sizeof(carLbl), "CAR %d/%zu", activeActor_ + 1, actors_.size());
+                btns_.push_back({{r3x, row3y, topW, topH}, carLbl, B_NEXT_CAR, ST_ACCENT});
+                r3x += topW + pad * 0.6f;
+            }
+            if (!editHudMode_)
+            {
+                btns_.push_back({{r3x, row3y, topW * 0.78f, topH}, "+CAR", B_ADD_CAR, ST_ACCENT});
+                r3x += topW * 0.78f + pad * 0.6f;
+            }
+            btns_.push_back({applyHudSlot(HS_CTRL, {r3x, row3y, topW * 0.78f, topH}), "CTRL", B_CTRL_TOG, ST_GEAR});
             r3x += topW * 0.78f + pad * 0.6f;
-        }
-        btns_.push_back({applyHudSlot(HS_CTRL, {r3x, row3y, topW * 0.78f, topH}), "CTRL", B_CTRL_TOG, ST_GEAR});
-        r3x += topW * 0.78f + pad * 0.6f;
-        btns_.push_back({applyHudSlot(HS_MAP,  {r3x, row3y, topW * 0.72f, topH}), "MAP", B_MAP_TOG, ST_ACCENT});
-        r3x += topW * 0.72f + pad * 0.6f;
-        if (editHudMode_ || (act && !act->sim.commandPairs().empty()))
-        {
-            btns_.push_back({applyHudSlot(HS_CMD, {r3x, row3y, topW * 0.78f, topH}), "CMD", B_CMD_TOG, ST_HAND});
-            r3x += topW * 0.78f + pad * 0.6f;
-        }
-        if (!editHudMode_ && net_.state() == rornet::NetClient::ST_CONNECTED)
-        {
-            btns_.push_back({{r3x, row3y, topW * 0.85f, topH}, "CHAT", B_CHAT_TOG, ST_ACCENT});
+            btns_.push_back({applyHudSlot(HS_MAP,  {r3x, row3y, topW * 0.72f, topH}), "MAP", B_MAP_TOG, ST_ACCENT});
+            r3x += topW * 0.72f + pad * 0.6f;
+            if (editHudMode_ || (act && !act->sim.commandPairs().empty()))
+            {
+                btns_.push_back({applyHudSlot(HS_CMD, {r3x, row3y, topW * 0.78f, topH}), "CMD", B_CMD_TOG, ST_HAND});
+                r3x += topW * 0.78f + pad * 0.6f;
+            }
+            if (!editHudMode_ && net_.state() == rornet::NetClient::ST_CONNECTED)
+            {
+                btns_.push_back({{r3x, row3y, topW * 0.85f, topH}, "CHAT", B_CHAT_TOG, ST_ACCENT});
+            }
         }
 
         if (editHudMode_)
@@ -2974,8 +2986,11 @@ void Game::layout()
             btns_.push_back({{W_ - m - sq, m, sq, sq}, "+", B_ZOOMIN, ST_DEFAULT});
             btns_.push_back({{W_ - m - sq * 2 - pad * 0.5f, m, sq, sq}, "-", B_ZOOMOUT, ST_DEFAULT});
         }
-        btns_.push_back({applyHudSlot(HS_SLOWMO, {W_ - m - topW * 1.90f - pad * 0.6f, row2y, topW * 0.90f, topH}), manualSlowMo_ ? "0.25x" : "SLOW", B_SLOWMO_TOG, manualSlowMo_ ? ST_GEAR : ST_DEFAULT});
-        btns_.push_back({applyHudSlot(HS_GRAB, {W_ - m - topW, row2y, topW, topH}), "GRAB", B_GRAB, ST_HAND});
+        if (!cfg_.radialHud || editHudMode_)
+        {
+            btns_.push_back({applyHudSlot(HS_SLOWMO, {W_ - m - topW * 1.90f - pad * 0.6f, row2y, topW * 0.90f, topH}), manualSlowMo_ ? "0.25x" : "SLOW", B_SLOWMO_TOG, manualSlowMo_ ? ST_GEAR : ST_DEFAULT});
+            btns_.push_back({applyHudSlot(HS_GRAB, {W_ - m - topW, row2y, topW, topH}), "GRAB", B_GRAB, ST_HAND});
+        }
 
         if (grabMode_)
         {
@@ -3005,7 +3020,7 @@ void Game::layout()
         btns_.push_back({{W_ - m - rescanW - 6 * sc_ - langW, 8 * sc_, langW, 34 * sc_}, ru ? "RU" : "EN", B_SET_LANG, ST_GEAR});
 
         if (!storageOk)
-            btns_.push_back({{W_ - m - 180 * sc_, listBottom + 15 * sc_, 180 * sc_, 38 * sc_}, TrStr(ru, "ALLOW STORAGE", "ДАТЬ ДОСТУП"), B_PERM, ST_HAND});
+            btns_.push_back({{W_ - m - 180 * sc_, listBottom + 15 * sc_, 180 * sc_, 38 * sc_}, TrStr(ru, "MODS FOLDER", "ПАПКА МОДОВ"), B_PERM, ST_HAND});
 
         float resumeW = !actors_.empty() ? 118 * sc_ : 0.0f;
         float tabsAvail = W_ - 2 * m - (resumeW > 0.0f ? (resumeW + 8 * sc_) : 0.0f);
@@ -3188,7 +3203,7 @@ void Game::layout()
             }
             else
             {
-                float maxScroll = std::max(0.0f, (21 * rowH + 64 * sc_) - (listBottom - listTop));
+                float maxScroll = std::max(0.0f, (22 * rowH + 64 * sc_) - (listBottom - listTop));
                 scroll_ = std::min(std::max(scroll_, 0.0f), maxScroll);
                 float bw = 44 * sc_, bh2 = 25 * sc_, rx = W_ - m - bw * 2 - 12 * sc_;
                 auto addPair = [&](int idx, int idM, int idP) {
@@ -3221,8 +3236,9 @@ void Game::layout()
                 addToggle(16, B_SET_MENUMUSIC, cfg_.menuMusic ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
                 addToggle(17, B_SET_LANG, ru ? "РУССКИЙ" : "ENGLISH");
                 addToggle(18, B_SET_DASH, cfg_.rorDashboard ? (ru ? "ПРИБОРКА" : "ANALOG") : (ru ? "ТЕКСТ" : "COMPACT"));
-                addToggle(19, B_SET_BINDS, ru ? "НАСТРОИТЬ" : "VIEW / EDIT");
-                addToggle(20, B_SET_HUD_EDIT, ru ? "ИЗМЕНИТЬ" : "CUSTOMIZE");
+                addToggle(19, B_SET_RADIAL, cfg_.radialHud ? (ru ? "РАДИАЛ" : "RADIAL") : (ru ? "КЛАССИКА" : "CLASSIC"));
+                addToggle(20, B_SET_BINDS, ru ? "НАСТРОИТЬ" : "VIEW / EDIT");
+                addToggle(21, B_SET_HUD_EDIT, ru ? "ИЗМЕНИТЬ" : "CUSTOMIZE");
             }
         }
     }
@@ -3479,6 +3495,7 @@ void Game::buttonPressed(int id)
     case B_SET_MENUMUSIC: cfg_.menuMusic = !cfg_.menuMusic; sound_.setMenuMusicEnabled(cfg_.menuMusic); saveSettings(); break;
     case B_SET_LANG: cfg_.langRu = !cfg_.langRu; saveSettings(); break;
     case B_SET_DASH: cfg_.rorDashboard = !cfg_.rorDashboard; saveSettings(); break;
+    case B_SET_RADIAL: cfg_.radialHud = !cfg_.radialHud; radialOpen_ = 0; showCtrlPanel_ = false; saveSettings(); break;
     case B_SET_TOD: cfg_.timeOfDay = (cfg_.timeOfDay + 1) % 3; saveSettings(); break;
     case B_CAM_CTR:
         camYaw_ = 0.0f; camSmoothInit_ = false;
@@ -3810,6 +3827,15 @@ void Game::touch(int id, int action, float x, float y)
             }
             else t.owner = 2;
         }
+        if (t.owner == 1 && (t.btn == B_RAD_ACT || t.btn == B_RAD_CAR))
+        {
+            float R = 128.0f * sc_;
+            radialOpen_ = (t.btn == B_RAD_ACT) ? 1 : 2;
+            radialTouchId_ = id;
+            radialSel_ = -1;
+            radialCX_ = std::max(R + 12.0f * sc_, std::min((float)W_ - R - 12.0f * sc_, x));
+            radialCY_ = std::max(R + 12.0f * sc_, std::min((float)H_ - R - 12.0f * sc_, y));
+        }
         touches_[id] = t;
         if (t.owner == 1)
         {
@@ -3825,7 +3851,7 @@ void Game::touch(int id, int action, float x, float y)
                 }
             }
             else if (t.btn != B_GAS && t.btn != B_BRAKE && t.btn != B_HAND && t.btn != B_LEFT && t.btn != B_RIGHT &&
-                     t.btn != B_HORN && t.btn != B_ENG_START && t.btn != B_CLUTCH && t.btn != B_ELEV_UP && t.btn != B_ELEV_DN && !(t.btn >= B_CMD_HOLD_BASE && t.btn <= B_CMD_HOLD_BASE + 96))
+                     t.btn != B_HORN && t.btn != B_ENG_START && t.btn != B_CLUTCH && t.btn != B_ELEV_UP && t.btn != B_ELEV_DN && t.btn != B_RAD_ACT && t.btn != B_RAD_CAR && !(t.btn >= B_CMD_HOLD_BASE && t.btn <= B_CMD_HOLD_BASE + 96))
                 buttonPressed(t.btn);
         }
         return;
@@ -3837,7 +3863,19 @@ void Game::touch(int id, int action, float x, float y)
     {
         float dx = x - t.x, dy = y - t.y;
         if (std::fabs(x - t.sx) + std::fabs(y - t.sy) > 12 * sc_) t.moved = true;
-        if (t.owner == 3) scroll_ -= dy;
+        if (id == radialTouchId_ && radialOpen_ > 0)
+        {
+            float rx = x - radialCX_, ry = y - radialCY_;
+            float dist = std::hypot(rx, ry);
+            if (dist < 26.0f * sc_) radialSel_ = -1;
+            else
+            {
+                float ang = std::atan2(ry, rx);
+                if (ang < 0.0f) ang += 6.2831853f;
+                radialSel_ = ((int)std::floor((ang + 0.3926991f) / 0.7853982f)) & 7;
+            }
+        }
+        else if (t.owner == 3) scroll_ -= dy;
         else if (t.owner == 7 && editHudMode_ && editHudSel_ >= 0 && editHudSel_ < HS_COUNT)
         {
             auto& hc = cfg_.hudPresets[std::min(3, std::max(1, cfg_.hudPreset))][editHudSel_];
@@ -3948,6 +3986,12 @@ void Game::touch(int id, int action, float x, float y)
                 mapToastMsg_ = tb;
                 mapToastTimer_ = 2.5f;
             }
+        }
+        if (id == radialTouchId_ && radialOpen_ > 0)
+        {
+            int mId = radialOpen_, sel = radialSel_;
+            radialOpen_ = 0; radialTouchId_ = -1; radialSel_ = -1;
+            if (sel >= 0) triggerRadialItem(mId, sel);
         }
         if (id == grabTouchId_) grabTouchId_ = -1;
         bool wasHold = (t.owner == 1 && t.btn == B_GRAB_HOLD);
@@ -4216,7 +4260,7 @@ void Game::drawSettingsTab(float listTop, float listBottom, float m)
         return;
     }
 
-    float contentH = 21 * rowH + 64 * sc_, viewH = std::max(1.0f, listBottom - listTop);
+    float contentH = 22 * rowH + 64 * sc_, viewH = std::max(1.0f, listBottom - listTop);
     float maxScroll = std::max(0.0f, contentH - viewH);
     scroll_ = std::min(std::max(scroll_, 0.0f), maxScroll);
 
@@ -4256,11 +4300,12 @@ void Game::drawSettingsTab(float listTop, float listBottom, float m)
     row(16, ru ? "Музыка в меню" : "Main Menu Music", cfg_.menuMusic ? (ru ? "Включена" : "Enabled") : (ru ? "Выключена" : "Off"));
     row(17, ru ? "Язык / Language" : "Language / Язык", ru ? "Русский (RU)" : "English (EN)");
     row(18, ru ? "Приборная панель" : "HUD Dashboard", cfg_.rorDashboard ? (ru ? "Оригинал RoR (стрелки)" : "Original RoR Analog") : (ru ? "Компактный текст" : "Compact Text"));
-    row(19, ru ? "Клавиши управления" : "Key Bindings", ru ? "Просмотр / Изменить" : "Customize / View");
+    row(19, ru ? "Стиль кнопок HUD" : "HUD Buttons Style", cfg_.radialHud ? (ru ? "Радиальное колесо (свайп)" : "Radial Wheel (Swipe)") : (ru ? "Классические кнопки" : "Classic Buttons"));
+    row(20, ru ? "Клавиши управления" : "Key Bindings", ru ? "Просмотр / Изменить" : "Customize / View");
     static const char* pLbls[4] = {"Preset: Default", "Preset: 1", "Preset: 2", "Preset: 3"};
-    row(20, ru ? "Раскладка кнопок HUD" : "Touch Control Layout", pLbls[cfg_.hudPreset % 4]);
+    row(21, ru ? "Раскладка кнопок HUD" : "Touch Control Layout", pLbls[cfg_.hudPreset % 4]);
 
-    float py = listTop + 21 * rowH + 6 * sc_ - scroll_;
+    float py = listTop + 22 * rowH + 6 * sc_ - scroll_;
     if (py >= listTop && py + 50 * sc_ <= listBottom)
     {
         text(m, py, "Button Preview:", 1.4f * sc_, 0.75f, 0.85f, 0.95f);
@@ -4454,7 +4499,7 @@ void Game::drawMenu()
     text(m, listBottom + 10 * sc_, fit(st, footTextW, 1.25f * sc_), 1.25f * sc_, 0.84f, 0.95f, 0.88f);
     if (!storageOk)
         text(m, listBottom + footerH - 22 * sc_,
-             fit(TrStr(ru, "Storage access not granted ->", "Нет доступа к памяти телефона ->"), footTextW, 1.18f * sc_),
+             fit(TrStr(ru, "Pick your mods folder (DocumentsUI) ->", "Выберите папку с модами (проводник) ->"), footTextW, 1.18f * sc_),
              1.18f * sc_, 1.0f, 0.78f, 0.28f);
 
     for (const Btn& b : btns_)
@@ -5346,6 +5391,88 @@ void Game::updateAudio(double dt)
     }
 }
 
+
+void Game::triggerRadialItem(int menuId, int sec)
+{
+    if (menuId == 1)
+    {
+        static const int ids[8] = {B_CAM, B_CAM_CTR, B_WIRE, B_MAP_TOG, B_GRAB, B_SLOWMO_TOG, B_RESET_POS, B_RESET};
+        if (sec >= 0 && sec < 8) buttonPressed(ids[sec]);
+    }
+    else if (menuId == 2)
+    {
+        if (actors_.empty()) return;
+        Actor& act = actors_[activeActor_];
+        switch (sec)
+        {
+        case 0:
+            if (act.sim.hasEngine() && act.sim.engineContact() && !act.sim.engineRunning()) act.sim.quickStartEngine();
+            else buttonPressed(B_ENG_IGN);
+            break;
+        case 1: buttonPressed(B_LIGHTS); break;
+        case 2: buttonPressed(B_BLINK); break;
+        case 3: buttonPressed(B_BEACON); break;
+        case 4: buttonPressed(B_GB_MODE); break;
+        case 5: buttonPressed(B_DIFF_TOG); break;
+        case 6: buttonPressed(B_CMD_TOG); break;
+        case 7: buttonPressed(actors_.size() > 1 ? B_NEXT_CAR : B_ADD_CAR); break;
+        default: break;
+        }
+    }
+}
+
+void Game::drawRadialMenu()
+{
+    if (radialOpen_ <= 0) return;
+    bool ru = cfg_.langRu;
+    float R_out = 126.0f * sc_, R_in = 32.0f * sc_;
+    float cx = radialCX_, cy = radialCY_;
+
+    const char* actEn[8] = {"CAM", "CTR", "WIRE", "MAP", "GRAB", "SLOW", "R.POS", "RESET"};
+    const char* actRu[8] = {"КАМЕРА", "ЦЕНТР", "КАРКАС", "КАРТА", "ЗАХВАТ", "СЛОУМО", "СБР.ТУТ", "СБРОС"};
+    const char* carEn[8] = {"IGN/ST", "LIGHTS", "BLINK", "BEACON", "GBOX", "DIFF", "CMD", actors_.size() > 1 ? "NEXT" : "+CAR"};
+    const char* carRu[8] = {"МОТОР", "СВЕТ", "ПОВОРОТ", "МАЯК", "КПП", "БЛОК.", "КОМАНД.", actors_.size() > 1 ? "СЛЕД." : "+АВТО"};
+    const char** lbls = (radialOpen_ == 1) ? (ru ? actRu : actEn) : (ru ? carRu : carEn);
+
+    rect(0, 0, (float)W_, (float)H_, 0.02f, 0.03f, 0.05f, 0.42f);
+
+    for (int s = 0; s < 8; s++)
+    {
+        bool sel = (radialSel_ == s);
+        float a0 = (float)s * 0.7853982f - 0.3926991f + 0.025f;
+        float a1 = (float)(s + 1) * 0.7853982f - 0.3926991f - 0.025f;
+        float r = sel ? 0.16f : 0.07f, g = sel ? 0.56f : 0.11f, b = sel ? 0.85f : 0.17f, a = sel ? 0.96f : 0.88f;
+        const int STEPS = 4;
+        for (int k = 0; k < STEPS; k++)
+        {
+            float t0 = a0 + (a1 - a0) * ((float)k / STEPS);
+            float t1 = a0 + (a1 - a0) * ((float)(k + 1) / STEPS);
+            float c0 = std::cos(t0), s0 = std::sin(t0), c1 = std::cos(t1), s1 = std::sin(t1);
+            float q[6][6] = {
+                {cx + c0 * R_in,  cy + s0 * R_in,  r, g, b, a},
+                {cx + c0 * R_out, cy + s0 * R_out, r, g, b, a},
+                {cx + c1 * R_out, cy + s1 * R_out, r, g, b, a},
+                {cx + c0 * R_in,  cy + s0 * R_in,  r, g, b, a},
+                {cx + c1 * R_out, cy + s1 * R_out, r, g, b, a},
+                {cx + c1 * R_in,  cy + s1 * R_in,  r, g, b, a}
+            };
+            uiVerts_.insert(uiVerts_.end(), &q[0][0], &q[0][0] + 36);
+        }
+        float mid = (a0 + a1) * 0.5f;
+        float lr = (R_in + R_out) * 0.52f;
+        float lx = cx + std::cos(mid) * lr;
+        float ly = cy + std::sin(mid) * lr;
+        float ts = 1.25f * sc_;
+        float tw = textWidth(lbls[s], ts);
+        text(lx - tw * 0.5f, ly - 5.0f * ts, lbls[s], ts, sel ? 1.0f : 0.90f, sel ? 1.0f : 0.94f, 1.0f);
+    }
+
+    const char* ctrTxt = (radialSel_ >= 0 && radialSel_ < 8) ? lbls[radialSel_] : (ru ? "ОТМЕНА" : "CANCEL");
+    float cts = 1.15f * sc_;
+    float ctw = textWidth(ctrTxt, cts);
+    text(cx - ctw * 0.5f, cy - 5.0f * cts, ctrTxt, cts, radialSel_ >= 0 ? 0.35f : 0.95f, radialSel_ >= 0 ? 0.96f : 0.45f, radialSel_ >= 0 ? 0.55f : 0.45f);
+}
+
 void Game::drawDrive(double dt)
 {
     if (actors_.empty()) { state_ = MENU; sound_.setDriveActive(false); return; }
@@ -5512,6 +5639,7 @@ void Game::drawDrive(double dt)
                       (bt.id == B_SLOWMO_TOG && manualSlowMo_);
         drawButton(bt, pressed, active);
     }
+    if (radialOpen_ > 0) drawRadialMenu();
 }
 
 

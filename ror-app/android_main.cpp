@@ -27,6 +27,7 @@ struct App
     JNIEnv* env = nullptr;
     jclass netCls = nullptr;
     jmethodID mHttpGet = nullptr, mDlFile = nullptr, mCurBytes = nullptr, mTotBytes = nullptr, mShowInput = nullptr, mPollText = nullptr;
+    jmethodID mOpenSaf = nullptr, mHasSaf = nullptr, mGetSafDir = nullptr, mSyncSaf = nullptr, mPollSaf = nullptr;
     EGLDisplay dpy = EGL_NO_DISPLAY;
     EGLSurface surf = EGL_NO_SURFACE;
     EGLContext ctx = EGL_NO_CONTEXT;
@@ -73,6 +74,11 @@ void initNetHelper()
             g.mShowInput = env->GetStaticMethodID(g.netCls, "syncTextBar",
                 "(Landroid/app/Activity;ZIIIIILjava/lang/String;Ljava/lang/String;ZZZZZ)V");
             g.mPollText  = env->GetStaticMethodID(g.netCls, "pollTextEvents", "()[Ljava/lang/String;");
+            g.mOpenSaf   = env->GetStaticMethodID(g.netCls, "openSafFolder", "(Landroid/app/Activity;)V");
+            g.mHasSaf    = env->GetStaticMethodID(g.netCls, "hasSafFolder", "(Landroid/app/Activity;)Z");
+            g.mGetSafDir = env->GetStaticMethodID(g.netCls, "getSafDirPath", "(Landroid/app/Activity;)Ljava/lang/String;");
+            g.mSyncSaf   = env->GetStaticMethodID(g.netCls, "syncSafFolderAsync", "(Landroid/app/Activity;)V");
+            g.mPollSaf   = env->GetStaticMethodID(g.netCls, "consumeSafChanged", "()Z");
             clearEx();
         }
         if (cname) env->DeleteLocalRef(cname);
@@ -99,64 +105,45 @@ int getDeviceSdkInt()
     return g.app->activity->sdkVersion;
 }
 
+std::string getSafDir()
+{
+    if (!g.env || !g.netCls || !g.mGetSafDir || !g.app) return "";
+    jstring js = (jstring)g.env->CallStaticObjectMethod(g.netCls, g.mGetSafDir, g.app->activity->clazz);
+    if (clearEx() || !js) return "";
+    const char* utf = g.env->GetStringUTFChars(js, nullptr);
+    std::string out = utf ? utf : "";
+    if (utf) g.env->ReleaseStringUTFChars(js, utf);
+    g.env->DeleteLocalRef(js);
+    return out;
+}
+
 bool checkStorage()
 {
     JNIEnv* env = g.env; jobject act = g.app->activity->clazz;
-    int sdk = getDeviceSdkInt();
-    if (sdk >= 30)
+    if (g.netCls && g.mHasSaf)
     {
-        jclass c = env->FindClass("android/os/Environment");
-        if (clearEx() || !c) return false;
-        jmethodID m = env->GetStaticMethodID(c, "isExternalStorageManager", "()Z");
-        if (clearEx() || !m) return false;
-        jboolean r = env->CallStaticBooleanMethod(c, m);
-        if (clearEx()) return false;
-        return r == JNI_TRUE;
+        jboolean has = env->CallStaticBooleanMethod(g.netCls, g.mHasSaf, act);
+        if (!clearEx() && has == JNI_TRUE) return true;
     }
-    if (sdk >= 23)
+    int sdk = getDeviceSdkInt();
+    if (sdk >= 23 && sdk < 30)
     {
         jclass ac = env->GetObjectClass(act);
         jmethodID m = env->GetMethodID(ac, "checkSelfPermission", "(Ljava/lang/String;)I");
         if (clearEx() || !m) return false;
-        jstring p = env->NewStringUTF("android.permission.WRITE_EXTERNAL_STORAGE");
+        jstring p = env->NewStringUTF("android.permission.READ_EXTERNAL_STORAGE");
         jint r = env->CallIntMethod(act, m, p);
         if (clearEx()) return false;
         return r == 0;
     }
-    return true;
+    return false;
 }
 
 void requestStorage()
 {
-    JNIEnv* env = g.env; jobject act = g.app->activity->clazz;
-    int sdk = getDeviceSdkInt();
-    jclass ac = env->GetObjectClass(act);
-    if (sdk >= 30)
-    {
-        jclass intentCls = env->FindClass("android/content/Intent");
-        jclass uriCls = env->FindClass("android/net/Uri");
-        if (clearEx() || !intentCls || !uriCls) return;
-        jmethodID parse = env->GetStaticMethodID(uriCls, "parse", "(Ljava/lang/String;)Landroid/net/Uri;");
-        jobject uri = env->CallStaticObjectMethod(uriCls, parse, env->NewStringUTF("package:" PKG));
-        if (clearEx()) return;
-        jmethodID ctor = env->GetMethodID(intentCls, "<init>", "(Ljava/lang/String;Landroid/net/Uri;)V");
-        jobject intent = env->NewObject(intentCls, ctor, env->NewStringUTF("android.settings.MANAGE_APP_ALL_FILES_ACCESS_PERMISSION"), uri);
-        if (clearEx()) return;
-        jmethodID start = env->GetMethodID(ac, "startActivity", "(Landroid/content/Intent;)V");
-        env->CallVoidMethod(act, start, intent);
-        clearEx();
-    }
-    else if (sdk >= 23)
-    {
-        jclass strCls = env->FindClass("java/lang/String");
-        jobjectArray arr = env->NewObjectArray(2, strCls, nullptr);
-        env->SetObjectArrayElement(arr, 0, env->NewStringUTF("android.permission.READ_EXTERNAL_STORAGE"));
-        env->SetObjectArrayElement(arr, 1, env->NewStringUTF("android.permission.WRITE_EXTERNAL_STORAGE"));
-        jmethodID m = env->GetMethodID(ac, "requestPermissions", "([Ljava/lang/String;I)V");
-        if (clearEx() || !m) return;
-        env->CallVoidMethod(act, m, arr, 1);
-        clearEx();
-    }
+    if (!g.env || !g.netCls || !g.mOpenSaf || !g.app) return;
+    g.env->CallStaticVoidMethod(g.netCls, g.mOpenSaf, g.app->activity->clazz);
+    clearEx();
 }
 
 void refreshFolders(bool forceRescan = false)
@@ -221,7 +208,7 @@ void onCmd(android_app* app, int32_t cmd)
         if (app->window) { g.hasWindow = initEgl(); if (!g.hasWindow) PlatformLog("EGL init failed"); g.game.setAudioPaused(!g.resumed); }
         break;
     case APP_CMD_TERM_WINDOW: g.hasWindow = false; g.game.setAudioPaused(true); termEgl(); break;
-    case APP_CMD_RESUME: g.resumed = true; refreshFolders(false); g.game.setAudioPaused(false); break;
+    case APP_CMD_RESUME: g.resumed = true; if (g.env && g.netCls && g.mSyncSaf) { g.env->CallStaticVoidMethod(g.netCls, g.mSyncSaf, g.app->activity->clazz); clearEx(); } refreshFolders(false); g.game.setAudioPaused(false); break;
     case APP_CMD_PAUSE: g.resumed = false; g.game.clearKeys(); g.game.setAudioPaused(true); break;
     case APP_CMD_LOST_FOCUS: g.game.clearKeys(); break;
     default: break;
@@ -402,6 +389,8 @@ void android_main(android_app* app)
 
     // Папки модов: общая (удобно закидывать из файлового менеджера) и папка приложения.
     g.dirs.push_back("/sdcard/RoR-Android/mods"); g.dirs.push_back("/sdcard/RoR-Android/terrains");
+    std::string safDir = getSafDir();
+    if (!safDir.empty()) g.dirs.push_back(safDir);
     if (app->activity->externalDataPath) { g.dirs.push_back(std::string(app->activity->externalDataPath) + "/mods"); g.dirs.push_back(std::string(app->activity->externalDataPath) + "/terrains"); }
     g.game.setAssetManager(app->activity->assetManager);
     g.game.setModDirs(g.dirs);
@@ -466,6 +455,11 @@ void android_main(android_app* app)
                     }
                     g.env->DeleteLocalRef(arr);
                 }
+            }
+            if (g.env && g.netCls && g.mPollSaf)
+            {
+                jboolean chg = g.env->CallStaticBooleanMethod(g.netCls, g.mPollSaf);
+                if (!clearEx() && chg == JNI_TRUE) refreshFolders(true);
             }
             g.game.frame(dt);
             PlatformSyncTextBar(g.game.textBarSpec());

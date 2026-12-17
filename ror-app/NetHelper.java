@@ -2,6 +2,11 @@ package org.rorandroid.drive;
 
 import android.app.Activity;
 import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.database.Cursor;
+import android.net.Uri;
+import android.provider.DocumentsContract;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
@@ -30,6 +35,7 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.ArrayList;
+import java.util.HashSet;
 
 public class NetHelper {
     public static volatile long dlCurBytes = 0;
@@ -343,6 +349,164 @@ public class NetHelper {
         }
     }
 
+
+
+    private static final String PREFS_NAME = "ror_saf_prefs";
+    private static final String KEY_TREE_URI = "saf_tree_uri";
+    private static volatile boolean sSafChanged = false;
+    private static volatile boolean sSafSyncing = false;
+
+    public static void openSafFolder(final Activity act) {
+        if (act == null) return;
+        act.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+                    i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION |
+                               Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION |
+                               Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+                    act.startActivityForResult(i, MainActivity.REQ_SAF_TREE);
+                } catch (Throwable ignored) {}
+            }
+        });
+    }
+
+    public static boolean hasSafFolder(Activity act) {
+        if (act == null) return false;
+        SharedPreferences sp = act.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        String u = sp.getString(KEY_TREE_URI, "");
+        return u != null && !u.isEmpty();
+    }
+
+    public static String getSafDirPath(Activity act) {
+        if (act == null) return "";
+        File base = act.getExternalFilesDir(null);
+        if (base == null) base = act.getFilesDir();
+        File d = new File(base, "saf_mods");
+        if (!d.exists()) d.mkdirs();
+        return d.getAbsolutePath();
+    }
+
+    public static boolean consumeSafChanged() {
+        boolean v = sSafChanged;
+        sSafChanged = false;
+        return v;
+    }
+
+    public static void onSafTreePicked(final Activity act, final Uri treeUri, final int flags) {
+        try {
+            act.getContentResolver().takePersistableUriPermission(treeUri, flags & Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        } catch (Throwable ignored) {}
+        act.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putString(KEY_TREE_URI, treeUri.toString()).apply();
+        syncSafFolderAsync(act);
+    }
+
+    public static void syncSafFolderAsync(final Activity act) {
+        if (act == null || sSafSyncing) return;
+        final String uriStr = act.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getString(KEY_TREE_URI, "");
+        if (uriStr == null || uriStr.isEmpty()) return;
+        sSafSyncing = true;
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    File dstRoot = new File(getSafDirPath(act));
+                    Uri treeUri = Uri.parse(uriStr);
+                    String rootDocId = DocumentsContract.getTreeDocumentId(treeUri);
+                    HashSet<String> seen = new HashSet<String>();
+                    syncTreeRecursive(act, treeUri, rootDocId, dstRoot, 0, seen);
+                    pruneExtraFiles(dstRoot, seen);
+                    sSafChanged = true;
+                } catch (Throwable ignored) {
+                } finally {
+                    sSafSyncing = false;
+                }
+            }
+        }).start();
+    }
+
+    private static boolean isSupportedSafFile(String name) {
+        String l = name.toLowerCase();
+        return l.endsWith(".zip") || l.endsWith(".truck") || l.endsWith(".car") ||
+               l.endsWith(".boat") || l.endsWith(".airplane") || l.endsWith(".trailer") ||
+               l.endsWith(".load") || l.endsWith(".train") || l.endsWith(".terrn2") ||
+               l.endsWith(".skin") || l.endsWith(".addonpart") || l.endsWith(".tuneup") ||
+               l.endsWith(".dds") || l.endsWith(".png") || l.endsWith(".jpg") || l.endsWith(".jpeg") ||
+               l.endsWith(".mesh") || l.endsWith(".material") || l.endsWith(".soundscript") ||
+               l.endsWith(".otc") || l.endsWith(".tobj") || l.endsWith(".odef") || l.endsWith(".cfg") ||
+               l.endsWith(".raw") || l.endsWith(".afl") || l.endsWith(".wav") || l.endsWith(".ogg");
+    }
+
+    private static void syncTreeRecursive(Activity act, Uri treeUri, String docId, File dstDir, int depth, HashSet<String> seen) {
+        if (depth > 2) return;
+        if (!dstDir.exists()) dstDir.mkdirs();
+        Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId);
+        Cursor c = null;
+        try {
+            c = act.getContentResolver().query(childrenUri, new String[]{
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE,
+                DocumentsContract.Document.COLUMN_SIZE,
+                DocumentsContract.Document.COLUMN_LAST_MODIFIED
+            }, null, null, null);
+            if (c == null) return;
+            while (c.moveToNext()) {
+                String cId = c.getString(0);
+                String name = c.getString(1);
+                String mime = c.getString(2);
+                long size = c.getLong(3);
+                long mtime = c.getLong(4);
+                if (name == null || name.isEmpty() || name.contains("..")) continue;
+                if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
+                    syncTreeRecursive(act, treeUri, cId, new File(dstDir, name), depth + 1, seen);
+                } else if (isSupportedSafFile(name)) {
+                    File dst = new File(dstDir, name);
+                    seen.add(dst.getAbsolutePath());
+                    if (dst.exists() && size > 0 && dst.length() == size && dst.lastModified() >= mtime) continue;
+                    Uri docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, cId);
+                    File tmp = new File(dstDir, name + ".part");
+                    InputStream in = null;
+                    FileOutputStream fos = null;
+                    try {
+                        in = act.getContentResolver().openInputStream(docUri);
+                        if (in != null) {
+                            fos = new FileOutputStream(tmp);
+                            byte[] buf = new byte[32768];
+                            int n;
+                            while ((n = in.read(buf)) >= 0) {
+                                if (n > 0) fos.write(buf, 0, n);
+                            }
+                            fos.flush();
+                            fos.close(); fos = null;
+                            in.close(); in = null;
+                            if (dst.exists()) dst.delete();
+                            if (tmp.renameTo(dst) && mtime > 0) dst.setLastModified(mtime);
+                        }
+                    } catch (Throwable ignored) {
+                        if (tmp.exists()) tmp.delete();
+                    } finally {
+                        try { if (fos != null) fos.close(); } catch (Throwable ignored) {}
+                        try { if (in != null) in.close(); } catch (Throwable ignored) {}
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (c != null) try { c.close(); } catch (Throwable ignored) {}
+        }
+    }
+
+    private static void pruneExtraFiles(File dir, HashSet<String> seen) {
+        File[] list = dir.listFiles();
+        if (list == null) return;
+        for (File f : list) {
+            if (f.isDirectory()) pruneExtraFiles(f, seen);
+            else if (!seen.contains(f.getAbsolutePath())) f.delete();
+        }
+    }
 
     public static long getCurBytes() { return dlCurBytes; }
     public static long getTotalBytes() { return dlTotalBytes; }

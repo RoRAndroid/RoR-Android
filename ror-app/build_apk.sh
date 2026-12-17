@@ -119,7 +119,7 @@ JAR="$(ls "$ANDROID_HOME"/platforms/android-*/android.jar | sort -V | tail -n 1)
 command -v javac >/dev/null || die "нет javac (нужен JDK для NetHelper.java)"
 [ -x "$BT/d8" ] || die "нет d8 в $BT"
 mkdir -p "$WORK/java" "$WORK/dex"
-javac -Xlint:-options -source 1.8 -target 1.8 -classpath "$JAR" -d "$WORK/java" "$HERE/NetHelper.java"
+javac -Xlint:-options -source 1.8 -target 1.8 -classpath "$JAR" -d "$WORK/java" "$HERE/NetHelper.java" "$HERE/MainActivity.java"
 "$BT/d8" --min-api "$API" --lib "$JAR" --output "$WORK/dex" $(find "$WORK/java" -name '*.class')
 [ -f "$WORK/dex/classes.dex" ] || die "classes.dex не собрался"
 cp "$WORK/dex/classes.dex" "$WORK/stage/classes.dex"
@@ -131,10 +131,9 @@ cat > "$WORK/AndroidManifest.xml" <<'XML'
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
-    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <application android:label="RoR Android" android:hasCode="true"
         android:extractNativeLibs="true" android:requestLegacyExternalStorage="true" android:usesCleartextTraffic="true">
-        <activity android:name="android.app.NativeActivity" android:label="RoR Android"
+        <activity android:name="org.rorandroid.drive.MainActivity" android:label="RoR Android"
             android:exported="true" android:screenOrientation="sensorLandscape"
             android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize"
             android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen">
