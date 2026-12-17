@@ -26,7 +26,7 @@ struct App
     JavaVM* vm = nullptr;
     JNIEnv* env = nullptr;
     jclass netCls = nullptr;
-    jmethodID mHttpGet = nullptr, mDlFile = nullptr, mCurBytes = nullptr, mTotBytes = nullptr, mShowInput = nullptr;
+    jmethodID mHttpGet = nullptr, mDlFile = nullptr, mCurBytes = nullptr, mTotBytes = nullptr, mShowInput = nullptr, mPollText = nullptr;
     EGLDisplay dpy = EGL_NO_DISPLAY;
     EGLSurface surf = EGL_NO_SURFACE;
     EGLContext ctx = EGL_NO_CONTEXT;
@@ -72,19 +72,7 @@ void initNetHelper()
             g.mTotBytes = env->GetStaticMethodID(g.netCls, "getTotalBytes", "()J");
             g.mShowInput = env->GetStaticMethodID(g.netCls, "syncTextBar",
                 "(Landroid/app/Activity;ZIIIIILjava/lang/String;Ljava/lang/String;ZZZZZ)V");
-            clearEx();
-            static auto cb = +[](JNIEnv* e, jclass, jint reqId, jboolean submit, jstring jtxt) {
-                std::string s;
-                if (jtxt)
-                {
-                    const char* utf = e->GetStringUTFChars(jtxt, nullptr);
-                    if (utf) { s = utf; e->ReleaseStringUTFChars(jtxt, utf); }
-                }
-                g.game.enqueueTextInput((int)reqId, submit == JNI_TRUE, s);
-            };
-            JNINativeMethod nm[] = {{"nativeOnTextInput", "(IZLjava/lang/String;)V",
-                (void*)(void(*)(JNIEnv*, jclass, jint, jboolean, jstring))cb}};
-            if (env->RegisterNatives(g.netCls, nm, 1) != 0) PlatformLog("RegisterNatives failed");
+            g.mPollText  = env->GetStaticMethodID(g.netCls, "pollTextEvents", "()[Ljava/lang/String;");
             clearEx();
         }
         if (cname) env->DeleteLocalRef(cname);
@@ -447,6 +435,37 @@ void android_main(android_app* app)
             EGLint w = 0, h = 0;
             eglQuerySurface(g.dpy, g.surf, EGL_WIDTH, &w); eglQuerySurface(g.dpy, g.surf, EGL_HEIGHT, &h);
             if (w != g.w || h != g.h) { g.w = w; g.h = h; g.game.resize(w, h); }
+            if (g.env && g.netCls && g.mPollText)
+            {
+                jobjectArray arr = (jobjectArray)g.env->CallStaticObjectMethod(g.netCls, g.mPollText);
+                if (!clearEx() && arr)
+                {
+                    jsize len = g.env->GetArrayLength(arr);
+                    for (jsize i = 0; i < len; i++)
+                    {
+                        jstring js = (jstring)g.env->GetObjectArrayElement(arr, i);
+                        if (js)
+                        {
+                            const char* utf = g.env->GetStringUTFChars(js, nullptr);
+                            if (utf)
+                            {
+                                std::string item(utf);
+                                g.env->ReleaseStringUTFChars(js, utf);
+                                size_t c1 = item.find(':');
+                                size_t c2 = (c1 != std::string::npos) ? item.find(':', c1 + 1) : std::string::npos;
+                                if (c2 != std::string::npos)
+                                {
+                                    int rid = std::atoi(item.substr(0, c1).c_str());
+                                    bool sub = (item.substr(c1 + 1, c2 - c1 - 1) == "1");
+                                    g.game.enqueueTextInput(rid, sub, item.substr(c2 + 1));
+                                }
+                            }
+                            g.env->DeleteLocalRef(js);
+                        }
+                    }
+                    g.env->DeleteLocalRef(arr);
+                }
+            }
             g.game.frame(dt);
             PlatformSyncTextBar(g.game.textBarSpec());
             if (!eglSwapBuffers(g.dpy, g.surf))

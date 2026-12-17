@@ -2043,6 +2043,8 @@ void Game::layout()
                 x0 += srtW + 6 * sc_;
                 float srchW = std::max(100 * sc_, W_ - m - refW - 6 * sc_ - x0 - (repo_.search_.empty() ? 0.0f : 38 * sc_));
                 repoSearchRect_ = {x0, rowY, srchW, 34 * sc_};
+                std::string srLbl = repo_.search_.empty() ? "SEARCH..." : ("Q: " + repo_.search_);
+                btns_.push_back({repoSearchRect_, fit(srLbl, srchW - 10 * sc_, 1.3f * sc_), B_REPO_SRCH, repo_.search_.empty() ? ST_DEFAULT : ST_ACCENT});
                 x0 += srchW + 6 * sc_;
                 if (!repo_.search_.empty())
                 {
@@ -2321,6 +2323,7 @@ void Game::buttonPressed(int id)
     case B_REPO_REF: repo_.closeDetail(); repo_.refreshList(); scroll_ = 0; break;
     case B_REPO_CAT: repo_.cycleCategory(); scroll_ = 0; break;
     case B_REPO_SORT: repo_.cycleSort(); scroll_ = 0; break;
+    case B_REPO_SRCH: activeInputReq_ = 6; inputFocusNonce_++; break;
     case B_REPO_CLR: repo_.search_.clear(); repo_.applyFilterAndSort(); scroll_ = 0; repoSearchRev_++; break;
     case B_REPO_BACK: repo_.closeDetail(); scroll_ = 0; break;
     case B_AI_TOG:
@@ -2507,13 +2510,13 @@ TextBarSpec Game::textBarSpec() const
     TextBarSpec sp;
     if (editHudMode_ || mapLoading_.load() || mapUploading_) return sp;
 
-    if (activeInputReq_ >= 1 && activeInputReq_ <= 7 && activeInputReq_ != 6)
+    if (activeInputReq_ >= 1 && activeInputReq_ <= 7)
     {
-        float m = 12 * sc_;
+        float m = 10 * sc_;
         sp.visible = true;
         sp.x = (int)m;
-        sp.y = (int)m;
-        sp.w = std::max(220, (int)(W_ - 2 * m));
+        sp.y = (int)(6 * sc_);
+        sp.w = std::max(260, (int)(W_ - 2 * m));
         sp.h = std::max(44, (int)(40 * sc_));
         sp.reqId = activeInputReq_;
         sp.textRev = inputFocusNonce_;
@@ -2524,23 +2527,8 @@ TextBarSpec Game::textBarSpec() const
         else if (activeInputReq_ == 3) { sp.hint = "Server Password"; sp.text = cfg_.mpPass; sp.isPassword = true; }
         else if (activeInputReq_ == 4) { sp.hint = "Player Nickname"; sp.text = cfg_.mpUser; }
         else if (activeInputReq_ == 5) { sp.hint = "RoR User Token"; sp.text = cfg_.mpToken; sp.isPassword = true; }
+        else if (activeInputReq_ == 6) { sp.hint = "Search mods (e.g. bmw)..."; sp.text = repo_.search_; }
         else if (activeInputReq_ == 7) { sp.hint = "Type chat message..."; sp.text = ""; }
-        return sp;
-    }
-
-    if (state_ == MENU && menuTab_ == TAB_REPO && !repo_.inDetail() && repoSearchRect_.w > 40.0f)
-    {
-        sp.visible = true;
-        sp.x = (int)repoSearchRect_.x;
-        sp.y = (int)repoSearchRect_.y;
-        sp.w = (int)repoSearchRect_.w;
-        sp.h = std::max(38, (int)repoSearchRect_.h);
-        sp.reqId = 6;
-        sp.hint = "Search mods (type here)...";
-        sp.text = repo_.search_;
-        sp.textRev = repoSearchRev_;
-        sp.focusNow = false;
-        sp.showButtons = false;
         return sp;
     }
     return sp;
@@ -4321,7 +4309,7 @@ void Game::frame(double dt)
             else if (rid == 3) { cfg_.mpPass = val.substr(0, 40); saveSettings(); if (ev.submit) activeInputReq_ = 0; }
             else if (rid == 4) { cfg_.mpUser = val.substr(0, 32); saveSettings(); if (ev.submit) activeInputReq_ = 0; }
             else if (rid == 5) { cfg_.mpToken = val.substr(0, 64); saveSettings(); if (ev.submit) activeInputReq_ = 0; }
-            else if (rid == 6) { repo_.search_ = val.substr(0, 48); repo_.applyFilterAndSort(); scroll_ = 0; }
+            else if (rid == 6) { repo_.search_ = val.substr(0, 48); repo_.applyFilterAndSort(); scroll_ = 0; if (ev.submit) activeInputReq_ = 0; }
             else if (rid == 7) { if (!val.empty()) { net_.sendChat(val.substr(0, 200)); chatTimer_ = 8.0f; } if (ev.submit) activeInputReq_ = 0; }
         }
     }

@@ -3,6 +3,7 @@ package org.rorandroid.drive;
 import android.app.Activity;
 import android.content.Context;
 import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.text.Editable;
 import android.text.InputType;
@@ -12,12 +13,13 @@ import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.EditText;
-import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.PopupWindow;
 import android.widget.TextView;
 
 import java.io.BufferedInputStream;
@@ -27,49 +29,71 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.util.ArrayList;
 
 public class NetHelper {
     public static volatile long dlCurBytes = 0;
     public static volatile long dlTotalBytes = 0;
 
+    private static final ArrayList<String> sQueue = new ArrayList<String>();
+    private static PopupWindow sPopup = null;
     private static LinearLayout sBar = null;
     private static EditText sEdit = null;
     private static Button sBtnOk = null;
     private static Button sBtnCancel = null;
     private static int sCurReqId = 0;
     private static boolean sSuppressWatch = false;
+    private static boolean sDismissInternal = false;
 
-    public static native void nativeOnTextInput(int reqId, boolean submit, String text);
+    private static void pushEvent(int reqId, boolean submit, String text) {
+        synchronized (sQueue) {
+            sQueue.add(reqId + ":" + (submit ? "1" : "0") + ":" + (text != null ? text : ""));
+        }
+    }
 
-    private static void ensureInlineBar(final Activity act) {
-        if (sBar != null) return;
+    public static String[] pollTextEvents() {
+        synchronized (sQueue) {
+            if (sQueue.isEmpty()) return null;
+            String[] out = sQueue.toArray(new String[0]);
+            sQueue.clear();
+            return out;
+        }
+    }
+
+    private static void ensurePopup(final Activity act) {
+        if (sPopup != null) return;
         final float d = act.getResources().getDisplayMetrics().density;
 
         sBar = new LinearLayout(act);
         sBar.setOrientation(LinearLayout.HORIZONTAL);
         sBar.setGravity(Gravity.CENTER_VERTICAL);
-        sBar.setVisibility(View.GONE);
+        int bp = (int) (6 * d);
+        sBar.setPadding(bp, bp, bp, bp);
 
         GradientDrawable barBg = new GradientDrawable();
-        barBg.setColor(0xF0111A26);
-        barBg.setStroke((int) Math.max(2, 1.5f * d), 0xFF38B6FF);
-        barBg.setCornerRadius(4 * d);
+        barBg.setColor(0xF5101824);
+        barBg.setStroke((int) Math.max(2, 2.0f * d), 0xFF38B6FF);
+        barBg.setCornerRadius(6 * d);
         sBar.setBackground(barBg);
 
         sEdit = new EditText(act);
         sEdit.setSingleLine(true);
-        sEdit.setBackgroundColor(Color.TRANSPARENT);
         sEdit.setTextColor(Color.WHITE);
         sEdit.setHintTextColor(0xFF88A0B8);
         sEdit.setGravity(Gravity.CENTER_VERTICAL);
-        sEdit.setPadding((int) (10 * d), 0, (int) (8 * d), 0);
+        sEdit.setPadding((int) (10 * d), (int) (4 * d), (int) (10 * d), (int) (4 * d));
+        GradientDrawable edBg = new GradientDrawable();
+        edBg.setColor(0xFF192434);
+        edBg.setStroke((int) Math.max(1, 1.0f * d), 0xFF4C6B8A);
+        edBg.setCornerRadius(4 * d);
+        sEdit.setBackground(edBg);
 
         sEdit.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
             @Override public void afterTextChanged(Editable s) {
                 if (!sSuppressWatch && sCurReqId == 6) {
-                    nativeOnTextInput(6, false, s.toString());
+                    pushEvent(6, false, s.toString());
                 }
             }
         });
@@ -81,12 +105,9 @@ public class NetHelper {
                     actionId == EditorInfo.IME_ACTION_SEARCH ||
                     actionId == EditorInfo.IME_ACTION_SEND ||
                     (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER && event.getAction() == KeyEvent.ACTION_DOWN)) {
-                    if (sCurReqId == 6) {
-                        nativeOnTextInput(6, false, sEdit.getText().toString());
-                        hideKeyboard(act);
-                    } else if (sCurReqId > 0) {
-                        nativeOnTextInput(sCurReqId, true, sEdit.getText().toString());
-                        hideKeyboard(act);
+                    if (sCurReqId > 0) {
+                        pushEvent(sCurReqId, true, sEdit.getText().toString());
+                        dismissPopupInternal(act);
                     }
                     return true;
                 }
@@ -98,7 +119,7 @@ public class NetHelper {
         sBtnOk.setText("OK");
         sBtnOk.setTextColor(Color.WHITE);
         sBtnOk.setAllCaps(false);
-        sBtnOk.setPadding((int) (10 * d), 0, (int) (10 * d), 0);
+        sBtnOk.setPadding((int) (14 * d), 0, (int) (14 * d), 0);
         GradientDrawable okBg = new GradientDrawable();
         okBg.setColor(0xFF1F7A4C);
         okBg.setCornerRadius(4 * d);
@@ -107,8 +128,8 @@ public class NetHelper {
             @Override
             public void onClick(View v) {
                 if (sCurReqId > 0) {
-                    nativeOnTextInput(sCurReqId, true, sEdit.getText().toString());
-                    hideKeyboard(act);
+                    pushEvent(sCurReqId, true, sEdit.getText().toString());
+                    dismissPopupInternal(act);
                 }
             }
         });
@@ -116,7 +137,7 @@ public class NetHelper {
         sBtnCancel = new Button(act);
         sBtnCancel.setText("X");
         sBtnCancel.setTextColor(Color.WHITE);
-        sBtnCancel.setPadding((int) (10 * d), 0, (int) (10 * d), 0);
+        sBtnCancel.setPadding((int) (12 * d), 0, (int) (12 * d), 0);
         GradientDrawable cBg = new GradientDrawable();
         cBg.setColor(0xFF7A2828);
         cBg.setCornerRadius(4 * d);
@@ -124,33 +145,48 @@ public class NetHelper {
         sBtnCancel.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                hideKeyboard(act);
-                nativeOnTextInput(0, true, "");
+                pushEvent(0, true, "");
+                dismissPopupInternal(act);
             }
         });
 
         LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.0f);
         sBar.addView(sEdit, elp);
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT);
-        blp.leftMargin = (int) (4 * d);
+        blp.leftMargin = (int) (6 * d);
         sBar.addView(sBtnOk, blp);
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT);
-        clp.leftMargin = (int) (4 * d);
+        clp.leftMargin = (int) (6 * d);
         sBar.addView(sBtnCancel, clp);
 
-        FrameLayout.LayoutParams flp = new FrameLayout.LayoutParams(100, 40);
-        flp.gravity = Gravity.TOP | Gravity.LEFT;
-        act.addContentView(sBar, flp);
+        sPopup = new PopupWindow(sBar, 400, 80, true);
+        sPopup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        sPopup.setOutsideTouchable(true);
+        sPopup.setInputMethodMode(PopupWindow.INPUT_METHOD_NEEDED);
+        sPopup.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE |
+                                WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING);
+        sPopup.setOnDismissListener(new PopupWindow.OnDismissListener() {
+            @Override
+            public void onDismiss() {
+                if (!sDismissInternal && sCurReqId != 0) {
+                    sCurReqId = 0;
+                    pushEvent(0, true, "");
+                }
+                sDismissInternal = false;
+            }
+        });
     }
 
-    private static void hideKeyboard(Activity act) {
+    private static void dismissPopupInternal(Activity act) {
         if (sEdit != null) {
             InputMethodManager imm = (InputMethodManager) act.getSystemService(Context.INPUT_METHOD_SERVICE);
             if (imm != null) imm.hideSoftInputFromWindow(sEdit.getWindowToken(), 0);
-            sEdit.clearFocus();
         }
-        if (act.getWindow() != null && act.getWindow().getDecorView() != null) {
-            act.getWindow().getDecorView().requestFocus();
+        sCurReqId = 0;
+        if (sPopup != null && sPopup.isShowing()) {
+            sDismissInternal = true;
+            try { sPopup.dismiss(); } catch (Throwable ignored) {}
+            sDismissInternal = false;
         }
     }
 
@@ -164,35 +200,26 @@ public class NetHelper {
             @Override
             public void run() {
                 try {
-                    ensureInlineBar(act);
+                    ensurePopup(act);
                     if (!visible) {
-                        if (sBar.getVisibility() == View.VISIBLE) {
-                            hideKeyboard(act);
-                            sBar.setVisibility(View.GONE);
-                        }
-                        sCurReqId = 0;
+                        dismissPopupInternal(act);
                         return;
                     }
 
+                    final float d = act.getResources().getDisplayMetrics().density;
+                    int pw = Math.max((int) (260 * d), w);
+                    int ph = Math.max((int) (50 * d), h + (int) (10 * d));
                     boolean reqChanged = (sCurReqId != reqId);
                     sCurReqId = reqId;
 
-                    FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) sBar.getLayoutParams();
-                    lp.leftMargin = x;
-                    lp.topMargin = y;
-                    lp.width = Math.max(80, w);
-                    lp.height = Math.max(36, h);
-                    lp.gravity = Gravity.TOP | Gravity.LEFT;
-                    sBar.setLayoutParams(lp);
-
-                    sEdit.setTextSize(TypedValue.COMPLEX_UNIT_PX, Math.max(18.0f, h * 0.44f));
-                    sBtnOk.setTextSize(TypedValue.COMPLEX_UNIT_PX, Math.max(16.0f, h * 0.36f));
-                    sBtnCancel.setTextSize(TypedValue.COMPLEX_UNIT_PX, Math.max(16.0f, h * 0.36f));
-                    sBtnOk.setText(reqId == 7 ? "SEND" : "OK");
+                    sEdit.setTextSize(TypedValue.COMPLEX_UNIT_PX, Math.max(18.0f, ph * 0.42f));
+                    sBtnOk.setTextSize(TypedValue.COMPLEX_UNIT_PX, Math.max(16.0f, ph * 0.34f));
+                    sBtnCancel.setTextSize(TypedValue.COMPLEX_UNIT_PX, Math.max(16.0f, ph * 0.34f));
+                    sBtnOk.setText(reqId == 7 ? "SEND" : (reqId == 6 ? "SEARCH" : "OK"));
                     sBtnOk.setVisibility(showButtons ? View.VISIBLE : View.GONE);
                     sBtnCancel.setVisibility(showButtons ? View.VISIBLE : View.GONE);
 
-                    if (reqChanged || forceSetText) {
+                    if (reqChanged || forceSetText || !sPopup.isShowing()) {
                         int itype = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
                         if (numeric) itype = InputType.TYPE_CLASS_NUMBER;
                         else if (isPassword) itype = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD;
@@ -208,10 +235,16 @@ public class NetHelper {
                         sSuppressWatch = false;
                     }
 
-                    if (sBar.getVisibility() != View.VISIBLE) {
-                        sBar.setVisibility(View.VISIBLE);
+                    View decor = act.getWindow() != null ? act.getWindow().getDecorView() : null;
+                    if (decor == null || decor.getWindowToken() == null) return;
+
+                    if (!sPopup.isShowing()) {
+                        sPopup.setWidth(pw);
+                        sPopup.setHeight(ph);
+                        sPopup.showAtLocation(decor, Gravity.TOP | Gravity.LEFT, x, y);
+                    } else {
+                        sPopup.update(x, y, pw, ph);
                     }
-                    sBar.bringToFront();
 
                     if (focusNow) {
                         sEdit.post(new Runnable() {
