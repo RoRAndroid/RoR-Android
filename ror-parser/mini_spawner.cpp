@@ -1044,6 +1044,7 @@ mini::RigModel SpawnMini(Document& doc, int* out_warnings, std::string const& se
     }
 
     std::unordered_map<int, std::pair<float, float>> sharedCabUV;
+    bool anyTexcoords = false;
     for (Document::Module* mp : mods)
     {
         for (Submesh const& sm : mp->submeshes)
@@ -1051,7 +1052,7 @@ mini::RigModel SpawnMini(Document& doc, int* out_warnings, std::string const& se
             for (Texcoord const& tc : sm.texcoords)
             {
                 int idx = resolveNode(c, tc.node);
-                if (idx >= 0) sharedCabUV[idx] = {tc.u, tc.v};
+                if (idx >= 0) { sharedCabUV[idx] = {tc.u, tc.v}; anyTexcoords = true; }
             }
             for (Cab const& cab : sm.cab_triangles)
             {
@@ -1544,6 +1545,7 @@ mini::RigModel SpawnMini(Document& doc, int* out_warnings, std::string const& se
             R.submesh_material = mp->globals.back().material_name;
         }
     }
+    R.has_cab_visual = anyTexcoords;
     if (R.handbrake_force <= 0.0f) R.handbrake_force = 2.0f * R.brake_force;
     R.has_axles = !R.wheel_diffs.empty();
     {

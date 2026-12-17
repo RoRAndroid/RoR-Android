@@ -711,6 +711,7 @@ struct RigModel
     std::vector<SimTri> submesh_tris;
     std::string submesh_material;
     std::string submesh_groundmodel;
+    bool has_cab_visual = false;
     std::vector<ManagedMat> managed_materials;
     std::vector<SimFlexbody> flexbodies;
     std::vector<SimProp> props;

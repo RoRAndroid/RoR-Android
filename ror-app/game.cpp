@@ -938,7 +938,7 @@ void Game::loadActorAssets(Actor& a)
                        lsub.find("tracks/trans") != std::string::npos || lsub.find("invisible") != std::string::npos ||
                        lsub.find("gavrilinvis") != std::string::npos;
     if (subM.ca <= 0.01f) isHiddenMat = true;
-    a.drawSubmesh = !a.sim.submeshTris().empty() && !isHiddenMat && (a.flexes.empty() || a.submeshTex != 0);
+    a.drawSubmesh = a.model.has_cab_visual && !a.sim.submeshTris().empty() && !isHiddenMat && (a.flexes.empty() || a.submeshTex != 0);
 
     if (!a.sim.submeshTris().empty())
     {
@@ -978,30 +978,35 @@ void Game::loadActorAssets(Actor& a)
 
     {
         const auto& ws = a.sim.wingStates();
-        if (!ws.empty())
+        if (a.sim.isAircraft() && !ws.empty() && !isHiddenMat && subM.ca > 0.01f && subM.texId != 0)
         {
-            ogremesh::SubMatInfo wMat = !isHiddenMat ? subM : resolveMaterial(a, "tracks/transred");
-            if (wMat.ca <= 0.01f) { wMat = ogremesh::SubMatInfo{}; wMat.texId = whiteTex_; wMat.cr = 0.72f; wMat.cg = 0.75f; wMat.cb = 0.80f; wMat.ca = 1.0f; }
             a.wingMeshes.resize(ws.size());
             for (size_t wi = 0; wi < ws.size(); wi++)
             {
-                a.wingMeshes[wi].build((int)wi, ws[wi], wMat);
+                a.wingMeshes[wi].build((int)wi, ws[wi], subM);
                 a.wingMeshes[wi].update(ws[wi], nodes);
                 syncDynMeshGPU(a.wingMeshes[wi].dynVerts, a.wingMeshes[wi].indices, a.wingMeshes[wi].vbo, a.wingMeshes[wi].ibo, a.wingMeshes[wi].gpuInited);
             }
         }
-        const auto& abs = a.sim.airbrakeStates();
-        if (!abs.empty())
+        else
         {
-            ogremesh::SubMatInfo abMat = !isHiddenMat ? subM : resolveMaterial(a, "tracks/transred");
-            if (abMat.ca <= 0.01f) { abMat = ogremesh::SubMatInfo{}; abMat.texId = whiteTex_; abMat.cr = 0.65f; abMat.cg = 0.25f; abMat.cb = 0.20f; abMat.ca = 1.0f; }
+            a.wingMeshes.clear();
+        }
+
+        const auto& abs = a.sim.airbrakeStates();
+        if (a.sim.isAircraft() && !abs.empty() && !isHiddenMat && subM.ca > 0.01f && subM.texId != 0)
+        {
             a.airbrakeMeshes.resize(abs.size());
             for (size_t ai = 0; ai < abs.size(); ai++)
             {
-                a.airbrakeMeshes[ai].build((int)ai, abs[ai].def, abMat);
+                a.airbrakeMeshes[ai].build((int)ai, abs[ai].def, subM);
                 a.airbrakeMeshes[ai].update(abs[ai], nodes);
                 syncDynMeshGPU(a.airbrakeMeshes[ai].dynVerts, a.airbrakeMeshes[ai].indices, a.airbrakeMeshes[ai].vbo, a.airbrakeMeshes[ai].ibo, a.airbrakeMeshes[ai].gpuInited);
             }
+        }
+        else
+        {
+            a.airbrakeMeshes.clear();
         }
     }
     if (a.usesRenderdash)
