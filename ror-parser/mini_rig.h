@@ -588,6 +588,7 @@ struct SimAirfoil
         int lastIa = -1;
         for (const std::string& l : lines)
         {
+            if (l.find("alpha") != std::string::npos && l.find("cl") != std::string::npos) { inData = true; continue; }
             if (l.rfind("alpha", 0) == 0) { inData = true; continue; }
             if (!inData || l.empty()) continue;
             float alpha = 0, lval = 0, dval = 0, mval = 0;
@@ -1040,7 +1041,7 @@ public:
         {
             AeroPropRuntime ar; ar.def = ap;
             ar.ignition = start_engine; ar.warmup = false; ar.failed = false;
-            ar.rpm = start_engine ? 900.0f : 0.0f;
+            ar.rpm = start_engine ? 350.0f : 0.0f;
             ar.pitch = (ap.is_piston && ap.pitch > 0.0f) ? ap.pitch : (start_engine ? 5.0f : 0.0f);
             ar.max_torque = 9549.3f * ap.power_kw / 1000.0f;
             if (ap.ref >= 0 && ap.axis >= 0 && ap.ref < (int)nodes_.size() && ap.axis < (int)nodes_.size())
@@ -2670,7 +2671,8 @@ public:
                 avg = avg * (1.0f / (float)nb);
                 ap.rpm = (velacc / (float)nb) * 9.5492965f / ap.radius;
                 V3 dAvg = avg - nodes_[ap.def.ref].pos;
-                if (dot(dAvg, dAvg) > 0.45f * 0.45f && ap.timer > 0.15f) ap.failed = true;
+                float failLim = std::fmax(0.45f, ap.radius * 0.35f);
+                if (dot(dAvg, dAvg) > failLim * failLim && ap.timer > 0.25f) ap.failed = true;
 
                 float revpenalty = ap.reverse ? 0.5f : 1.0f;
                 float enginepower = (!ap.failed && ap.ignition) ? (0.0575f + controls.aero_throttle * revpenalty * 0.9425f) * ap.def.power_kw * warmupfactor : 0.0f;
@@ -2835,7 +2837,7 @@ public:
 
                 V3 liftv = cross(spanv, wind * -1.0f);
                 V3 normv = norm(cross(chordv, spanv));
-                V3 pwind = wind * -1.0f;
+                V3 pwind = wind;
                 pwind -= normv * dot(pwind, normv);
                 float pLen = std::sqrt(dot(pwind, pwind));
                 float aoa = 0.0f;
@@ -2902,7 +2904,7 @@ private:
         V3 wind = nodes_[fusedrag_front_].vel * -1.0f;
         float wspeed = std::sqrt(dot(wind, wind));
         if (wspeed < 0.05f || nodes_.empty()) return {0, 0, 0};
-        int bi = (fusedrag_back_ >= 0 && fusedrag_back_ < (int)nodes_.size()) ? fusedrag_back_ : fusedrag_front_;
+        int bi = fusedrag_front_;
         V3 axis = nodes_[fusedrag_front_].pos - nodes_[bi].pos;
         float alen = std::sqrt(dot(axis, axis));
         float s = alen * fusedrag_width_;
