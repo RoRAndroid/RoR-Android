@@ -1,0 +1,7 @@
+ror-parser/build/
+ror-parser/rigs-of-rods/
+.aider*
+ror-android.apk
+ror-android.apk.idsig
+all_code.txt
+HANDOFF(*).md

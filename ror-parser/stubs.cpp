@@ -17,9 +17,11 @@ AppContext* GetAppContext() { return nullptr; }
 // Заглушка игровой консоли: парсер шлёт сюда предупреждения.
 namespace RoR {
 int g_warn = 0, g_err = 0;
+std::string g_parser_log;   // первые сообщения парсера (для показа в приложении)
 void Console::putMessage(MessageArea, MessageType type, std::string const& msg, std::string)
 {
     if (type == CONSOLE_SYSTEM_ERROR) { g_err++; } else { g_warn++; }
+    if (g_warn + g_err <= 8) g_parser_log += std::string(type == CONSOLE_SYSTEM_ERROR ? "ERR: " : "warn: ") + msg + "\n";
     if (g_warn + g_err <= 8) std::fprintf(stderr, "  [parser %s] %s\n", type == CONSOLE_SYSTEM_ERROR ? "ERR " : "warn", msg.c_str());
 }
 namespace App {

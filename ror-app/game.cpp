@@ -1,0 +1,6098 @@
+#define ROR_TEX_IMPLEMENTATION
+#define STB_TRUETYPE_IMPLEMENTATION
+#include "game.h"
+#include "rig_loader.h"
+#include <GLES2/gl2.h>
+#include <algorithm>
+#include <chrono>
+#include <ctime>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <sstream>
+
+#include "third_party/stb_easy_font.h"
+
+namespace {
+
+const float kIdentMat4[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+
+const char* kVS3D =
+    "attribute vec3 aPos; attribute vec3 aCol; uniform mat4 uMVP; varying vec3 vCol; varying vec3 vWorldPos;\n"
+    "void main(){ vWorldPos = aPos; gl_Position = uMVP * vec4(aPos,1.0); vCol = aCol; }\n";
+const char* kFS3D =
+    "#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\nuniform float uAmbient;\n"
+    "uniform vec3 uHeadPos; uniform vec3 uHeadDir; uniform float uHeadRange; uniform float uHeadPow;\n"
+    "varying vec3 vCol; varying vec3 vWorldPos;\n"
+    "void main(){\n"
+    "  vec3 lit = vec3(uAmbient);\n"
+    "  if (uHeadPow > 0.01) {\n"
+    "    vec3 toF = vWorldPos - uHeadPos; float dist = length(toF);\n"
+    "    if (dist > 0.1 && dist < uHeadRange) {\n"
+    "      float spot = dot(toF / dist, uHeadDir);\n"
+    "      float cone = clamp((spot - 0.78) / 0.18, 0.0, 1.0);\n"
+    "      float att = 1.0 - dist / uHeadRange;\n"
+    "      lit += vec3(1.0, 0.96, 0.85) * (uHeadPow * cone * att * att);\n"
+    "    }\n"
+    "  }\n"
+    "  gl_FragColor = vec4(vCol * min(lit, vec3(1.5)), 1.0);\n"
+    "}\n";
+
+const char* kVSTex =
+    "attribute vec3 aPos; attribute vec3 aNorm; attribute vec2 aUV;\n"
+    "uniform mat4 uMVP; uniform mat4 uModel;\n"
+    "varying vec2 vUV; varying float vShade; varying vec3 vWorldPos;\n"
+    "void main(){\n"
+    "  vWorldPos = (uModel * vec4(aPos, 1.0)).xyz;\n"
+    "  gl_Position = uMVP * vec4(aPos, 1.0);\n"
+    "  vUV = aUV;\n"
+    "  vec3 wn = (uModel * vec4(aNorm, 0.0)).xyz;\n"
+    "  float nl = length(wn);\n"
+    "  vec3 n = (nl > 1e-4) ? (wn / nl) : vec3(0.0, 1.0, 0.0);\n"
+    "  float d = dot(n, vec3(0.42, 0.84, 0.34));\n"
+    "  vShade = 0.45 + 0.55 * (0.65 * max(d, 0.0) + 0.35 * abs(d));\n"
+    "}\n";
+
+const char* kFSTex =
+    "#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\n"
+    "uniform sampler2D uTex; uniform vec4 uColor; uniform float uAlphaTest;\n"
+    "uniform float uAmbient; uniform float uEmissive;\n"
+    "uniform vec3 uHeadPos; uniform vec3 uHeadDir; uniform float uHeadRange; uniform float uHeadPow;\n"
+    "varying vec2 vUV; varying float vShade; varying vec3 vWorldPos;\n"
+    "void main(){\n"
+    "  vec4 t = texture2D(uTex, vUV);\n"
+    "  if (uEmissive > 0.5) { gl_FragColor = vec4(t.rgb * uColor.rgb, t.a * uColor.a); return; }\n"
+    "  if (uAlphaTest > 0.5 && t.a < 0.35) discard;\n"
+    "  float a = (uColor.a < 0.99) ? (t.a * uColor.a) : 1.0;\n"
+    "  vec3 lit = vec3(uAmbient * vShade);\n"
+    "  if (uHeadPow > 0.01) {\n"
+    "    vec3 toF = vWorldPos - uHeadPos; float dist = length(toF);\n"
+    "    if (dist > 0.1 && dist < uHeadRange) {\n"
+    "      float spot = dot(toF / dist, uHeadDir);\n"
+    "      float cone = clamp((spot - 0.78) / 0.18, 0.0, 1.0);\n"
+    "      float att = 1.0 - dist / uHeadRange;\n"
+    "      lit += vec3(1.0, 0.96, 0.85) * (uHeadPow * cone * att * att);\n"
+    "    }\n"
+    "  }\n"
+    "  gl_FragColor = vec4(t.rgb * uColor.rgb * min(lit, vec3(1.6)), a);\n"
+    "}\n";
+
+const char* kVSTerr =
+    "attribute vec3 aPos; attribute vec3 aNorm; attribute vec2 aUV;\n"
+    "uniform mat4 uMVP; uniform vec2 uWorldSize;\n"
+    "varying vec2 vUV; varying vec2 vSplatUV; varying vec2 vWorldXZ; varying float vShade; varying vec3 vWorldPos;\n"
+    "void main(){\n"
+    "  vWorldPos = aPos;\n"
+    "  vWorldXZ = aPos.xz;\n"
+    "  vSplatUV = aPos.xz / max(uWorldSize, vec2(1.0));\n"
+    "  gl_Position = uMVP * vec4(aPos, 1.0);\n"
+    "  vUV = aUV;\n"
+    "  float nl = length(aNorm);\n"
+    "  vec3 n = (nl > 1e-4) ? (aNorm / nl) : vec3(0.0, 1.0, 0.0);\n"
+    "  float d = dot(n, vec3(0.42, 0.84, 0.34));\n"
+    "  vShade = 0.45 + 0.55 * (0.65 * max(d, 0.0) + 0.35 * abs(d));\n"
+    "}\n";
+
+const char* kFSTerr =
+    "#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\n"
+    "uniform sampler2D uSplat;\n"
+    "uniform sampler2D uLayer0; uniform sampler2D uLayer1; uniform sampler2D uLayer2; uniform sampler2D uLayer3; uniform sampler2D uLayer4;\n"
+    "uniform vec3 uScales012; uniform vec2 uScales34;\n"
+    "uniform float uHasSplat; uniform float uNumDetails;\n"
+    "uniform float uAmbient;\n"
+    "uniform vec3 uHeadPos; uniform vec3 uHeadDir; uniform float uHeadRange; uniform float uHeadPow;\n"
+    "varying vec2 vUV; varying vec2 vSplatUV; varying vec2 vWorldXZ; varying float vShade; varying vec3 vWorldPos;\n"
+    "void main(){\n"
+    "  vec3 base = (uHasSplat > 0.5) ? texture2D(uLayer0, vWorldXZ / max(uScales012.x, 0.5)).rgb : texture2D(uLayer0, vUV).rgb;\n"
+    "  if (uHasSplat > 0.5) {\n"
+    "    vec4 sp = texture2D(uSplat, clamp(vSplatUV, 0.0, 1.0));\n"
+    "    if (uNumDetails > 0.5) base = mix(base, texture2D(uLayer1, vWorldXZ / max(uScales012.y, 0.5)).rgb, sp.r);\n"
+    "    if (uNumDetails > 1.5) base = mix(base, texture2D(uLayer2, vWorldXZ / max(uScales012.z, 0.5)).rgb, sp.g);\n"
+    "    if (uNumDetails > 2.5) base = mix(base, texture2D(uLayer3, vWorldXZ / max(uScales34.x, 0.5)).rgb, sp.b);\n"
+    "    if (uNumDetails > 3.5) base = mix(base, texture2D(uLayer4, vWorldXZ / max(uScales34.y, 0.5)).rgb, sp.a);\n"
+    "  }\n"
+    "  vec3 lit = vec3(uAmbient * vShade);\n"
+    "  if (uHeadPow > 0.01) {\n"
+    "    vec3 toF = vWorldPos - uHeadPos; float dist = length(toF);\n"
+    "    if (dist > 0.1 && dist < uHeadRange) {\n"
+    "      float spot = dot(toF / dist, uHeadDir);\n"
+    "      float cone = clamp((spot - 0.78) / 0.18, 0.0, 1.0);\n"
+    "      float att = 1.0 - dist / uHeadRange;\n"
+    "      lit += vec3(1.0, 0.96, 0.85) * (uHeadPow * cone * att * att);\n"
+    "    }\n"
+    "  }\n"
+    "  gl_FragColor = vec4(base * min(lit, vec3(1.6)), 1.0);\n"
+    "}\n";
+
+const char* kVSTexUI =
+    "attribute vec2 aPos; attribute vec2 aUV; attribute vec4 aCol; uniform vec2 uScr; uniform float uFlipY;\n"
+    "varying vec2 vUV; varying vec4 vCol;\n"
+    "void main(){ gl_Position = vec4(aPos.x/uScr.x*2.0-1.0, (1.0-aPos.y/uScr.y*2.0)*uFlipY, 0.0, 1.0); vUV = aUV; vCol = aCol; }\n";
+const char* kFSTexUI =
+    "precision mediump float; uniform sampler2D uTex; varying vec2 vUV; varying vec4 vCol;\n"
+    "void main(){ vec4 t = texture2D(uTex, vUV); gl_FragColor = vec4(t.rgb * vCol.rgb, t.a * vCol.a); }\n";
+const char* kVSUI =
+    "attribute vec2 aPos; attribute vec4 aCol; uniform vec2 uScr; varying vec4 vCol;\n"
+    "void main(){ gl_Position = vec4(aPos.x/uScr.x*2.0-1.0, 1.0-aPos.y/uScr.y*2.0, 0.0, 1.0); vCol = aCol; }\n";
+const char* kFSUI =
+    "precision mediump float; varying vec4 vCol;\n"
+    "void main(){ gl_FragColor = vCol; }\n";
+
+unsigned compileShader(unsigned type, const char* src, std::string& err)
+{
+    unsigned s = glCreateShader(type);
+    glShaderSource(s, 1, &src, nullptr);
+    glCompileShader(s);
+    int ok = 0; glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
+    if (!ok)
+    {
+        char log[512]; int n = 0; glGetShaderInfoLog(s, sizeof(log) - 1, &n, log); log[n] = 0;
+        err += std::string("shader: ") + log + "\n";
+        glDeleteShader(s); return 0;
+    }
+    return s;
+}
+
+unsigned linkProgram(const char* vs, const char* fs, std::string& err)
+{
+    unsigned v = compileShader(GL_VERTEX_SHADER, vs, err), f = compileShader(GL_FRAGMENT_SHADER, fs, err);
+    if (!v || !f) return 0;
+    unsigned p = glCreateProgram();
+    glAttachShader(p, v); glAttachShader(p, f);
+    glLinkProgram(p);
+    int ok = 0; glGetProgramiv(p, GL_LINK_STATUS, &ok);
+    if (!ok) { err += "program link failed\n"; return 0; }
+    return p;
+}
+
+void mul4(const float* a, const float* b, float* o)
+{
+    for (int c = 0; c < 4; c++)
+        for (int r = 0; r < 4; r++)
+        {
+            float s = 0;
+            for (int k = 0; k < 4; k++) s += a[k * 4 + r] * b[c * 4 + k];
+            o[c * 4 + r] = s;
+        }
+}
+void perspective(float fovy, float aspect, float n, float f, float* m)
+{
+    float t = 1.0f / std::tan(fovy * 0.5f);
+    std::memset(m, 0, 16 * sizeof(float));
+    m[0] = t / aspect; m[5] = t; m[10] = (f + n) / (n - f); m[11] = -1; m[14] = 2 * f * n / (n - f);
+}
+void lookAt(const float* e, const float* c, const float* up_in, float* m)
+{
+    float z[3] = {e[0] - c[0], e[1] - c[1], e[2] - c[2]};
+    float zl = std::sqrt(z[0] * z[0] + z[1] * z[1] + z[2] * z[2]);
+    if (zl > 1e-6f) for (float& v : z) v /= zl; else { z[0] = 0; z[1] = 0; z[2] = 1; }
+    float up[3] = {up_in[0], up_in[1], up_in[2]};
+    float x[3] = {up[1] * z[2] - up[2] * z[1], up[2] * z[0] - up[0] * z[2], up[0] * z[1] - up[1] * z[0]};
+    float xl = std::sqrt(x[0] * x[0] + x[1] * x[1] + x[2] * x[2]);
+    if (xl < 1e-6f)
+    {
+        float alt[3] = {0, 0, 1};
+        x[0] = alt[1] * z[2] - alt[2] * z[1]; x[1] = alt[2] * z[0] - alt[0] * z[2]; x[2] = alt[0] * z[1] - alt[1] * z[0];
+        xl = std::sqrt(x[0] * x[0] + x[1] * x[1] + x[2] * x[2]);
+    }
+    if (xl > 1e-6f) for (float& v : x) v /= xl;
+    float y[3] = {z[1] * x[2] - z[2] * x[1], z[2] * x[0] - z[0] * x[2], z[0] * x[1] - z[1] * x[0]};
+    m[0] = x[0]; m[1] = y[0]; m[2] = z[0]; m[3] = 0;
+    m[4] = x[1]; m[5] = y[1]; m[6] = z[1]; m[7] = 0;
+    m[8] = x[2]; m[9] = y[2]; m[10] = z[2]; m[11] = 0;
+    m[12] = -(x[0] * e[0] + x[1] * e[1] + x[2] * e[2]);
+    m[13] = -(y[0] * e[0] + y[1] * e[1] + y[2] * e[2]);
+    m[14] = -(z[0] * e[0] + z[1] * e[1] + z[2] * e[2]);
+    m[15] = 1;
+}
+
+float sunShade(const float* a, const float* b, const float* c)
+{
+    float ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+    float vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+    float nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    float l = std::sqrt(nx * nx + ny * ny + nz * nz);
+    if (l < 1e-7f) return 0.7f;
+    float d = (nx * 0.45f + ny * 0.82f + nz * 0.35f) / l;
+    return 0.48f + 0.52f * std::fabs(d);
+}
+
+double nowSec()
+{
+    using namespace std::chrono;
+    return duration<double>(steady_clock::now().time_since_epoch()).count();
+}
+
+float wrapPi(float a)
+{
+    if (!std::isfinite(a)) return 0.0f;
+    a = std::fmod(a + 3.14159265f, 6.2831853f);
+    if (a < 0.0f) a += 6.2831853f;
+    return a - 3.14159265f;
+}
+
+std::string SanitizeAscii(const std::string& s)
+{
+    std::string out;
+    out.reserve(s.size());
+    for (unsigned char c : s)
+    {
+        if (c == '\n' || c == '\t' || c >= 32) out.push_back((char)c);
+    }
+    return out;
+}
+
+const char* KeyActionName(int a)
+{
+    static const char* kNames[Game::KA_COUNT] = {
+        "Gas / Throttle", "Brake / Reverse", "Steer Left", "Steer Right",
+        "Handbrake (Hold)", "Park Brake Toggle", "Horn / Siren", "Starter (Hold)",
+        "Ignition On/Off", "Gearbox Mode", "Shift Up / +", "Shift Down / -", "Clutch (Hold)",
+        "Headlights", "Blink Left", "Blink Right", "Hazard Lights", "Beacons",
+        "Diff Lock", "Transfer Case", "Hook/Tie Lock", "Switch Camera", "Center Camera",
+        "Next Vehicle", "Wireframe", "Reset Vehicle", "Node Grabber", "Survey Map"
+    };
+    return (a >= 0 && a < Game::KA_COUNT) ? kNames[a] : "?";
+}
+
+std::string KeyCodeName(int kc)
+{
+    if (kc >= 29 && kc <= 54) return std::string(1, (char)('A' + (kc - 29)));
+    if (kc >= 7 && kc <= 16) return std::string(1, (char)('0' + (kc - 7)));
+    if (kc >= 131 && kc <= 142) return "F" + std::to_string(kc - 130);
+    switch (kc)
+    {
+    case 19: return "UP"; case 20: return "DOWN"; case 21: return "LEFT"; case 22: return "RIGHT";
+    case 55: return ","; case 56: return "."; case 59: return "LSHIFT"; case 60: return "RSHIFT";
+    case 61: return "TAB"; case 62: return "SPACE"; case 66: return "ENTER"; case 67: return "DEL";
+    case 69: return "-"; case 70: return "="; case 71: return "["; case 72: return "]";
+    case 73: return "\\"; case 74: return ";"; case 75: return "'"; case 76: return "/";
+    case 113: return "LCTRL"; case 114: return "RCTRL";
+    default: return "KEY#" + std::to_string(kc);
+    }
+}
+
+void MpColorRGB(int colIdx, float& r, float& g, float& b)
+{
+    static const float kPal[][3] = {
+        {0.10f,0.88f,0.20f}, {0.15f,0.55f,0.95f}, {1.00f,0.55f,0.10f}, {1.00f,0.85f,0.15f},
+        {0.80f,1.00f,0.15f}, {1.00f,0.25f,0.25f}, {0.72f,0.72f,0.75f}, {0.20f,0.75f,0.25f},
+        {0.88f,0.45f,0.15f}, {0.88f,0.68f,0.15f}, {0.65f,0.85f,0.15f}, {0.88f,0.22f,0.22f},
+        {0.85f,0.85f,0.88f}, {0.55f,1.00f,0.55f}, {0.55f,0.82f,1.00f}, {1.00f,0.78f,0.55f},
+        {1.00f,0.92f,0.55f}, {0.70f,0.55f,1.00f}, {0.95f,0.25f,0.85f}, {1.00f,0.55f,0.55f}
+    };
+    const int n = (int)(sizeof(kPal) / sizeof(kPal[0]));
+    int i = (colIdx >= 0 && colIdx < n) ? colIdx : (std::abs(colIdx) % n);
+    r = kPal[i][0]; g = kPal[i][1]; b = kPal[i][2];
+}
+
+void uploadStaticMeshGPU(const std::vector<ogremesh::MeshVert>& lv, const std::vector<uint16_t>& idx,
+                         unsigned& outVbo, unsigned& outIbo, int& outIdxCount)
+{
+    outVbo = 0; outIbo = 0; outIdxCount = 0;
+    if (lv.empty() || idx.empty()) return;
+    std::vector<float> buf(lv.size() * 8);
+    for (size_t i = 0; i < lv.size(); i++)
+    {
+        float* d = &buf[i * 8];
+        d[0] = lv[i].x; d[1] = lv[i].y; d[2] = lv[i].z;
+        d[3] = lv[i].nx; d[4] = lv[i].ny; d[5] = lv[i].nz;
+        d[6] = lv[i].u; d[7] = lv[i].v;
+    }
+    glGenBuffers(1, &outVbo);
+    glBindBuffer(GL_ARRAY_BUFFER, outVbo);
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(buf.size() * sizeof(float)), buf.data(), GL_STATIC_DRAW);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+
+    glGenBuffers(1, &outIbo);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, outIbo);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)(idx.size() * sizeof(uint16_t)), idx.data(), GL_STATIC_DRAW);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+    outIdxCount = (int)idx.size();
+}
+
+void syncDynMeshGPU(const std::vector<float>& verts, const std::vector<uint16_t>& idx,
+                    unsigned& vbo, unsigned& ibo, bool& inited)
+{
+    if (verts.empty() || idx.empty()) return;
+    if (!inited || !vbo || !ibo)
+    {
+        if (!vbo) glGenBuffers(1, &vbo);
+        if (!ibo) glGenBuffers(1, &ibo);
+        glBindBuffer(GL_ARRAY_BUFFER, vbo);
+        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(verts.size() * sizeof(float)), verts.data(), GL_DYNAMIC_DRAW);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo);
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)(idx.size() * sizeof(uint16_t)), idx.data(), GL_STATIC_DRAW);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+        inited = true;
+    }
+    else
+    {
+        glBindBuffer(GL_ARRAY_BUFFER, vbo);
+        glBufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)(verts.size() * sizeof(float)), verts.data());
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+    }
+}
+
+} // namespace
+
+// ------------------------------------------------------------------ настройки
+void Game::setModDirs(const std::vector<std::string>& dirs)
+{
+    dirs_ = dirs;
+    loadSettings();
+    sound_.setEnabled(cfg_.enableSound);
+    sound_.setMenuMusicEnabled(cfg_.menuMusic);
+    if (!dirs_.empty()) repo_.setThumbCacheDir(dirs_.back() + "/repo_thumbs");
+}
+
+void Game::setAssetManager(AAssetManager* mgr)
+{
+    SetModAssetManager(mgr);
+    sound_.init(mgr);
+}
+
+void Game::setAudioPaused(bool p)
+{
+    sound_.setPaused(p);
+}
+
+void Game::loadSettings()
+{
+    for (const std::string& d : dirs_)
+    {
+        std::ifstream f(d + "/ror_settings.cfg");
+        if (!f) continue;
+        std::string line;
+        while (std::getline(f, line))
+        {
+            size_t eq = line.find('=');
+            if (eq == std::string::npos) continue;
+            std::string k = line.substr(0, eq), v = line.substr(eq + 1);
+            if (k == "btnScale") cfg_.btnScale = std::min(1.4f, std::max(0.6f, (float)std::atof(v.c_str())));
+            else if (k == "btnOpacity") cfg_.btnOpacity = std::min(1.0f, std::max(0.2f, (float)std::atof(v.c_str())));
+            else if (k == "fov1st") cfg_.fov1stDeg = std::min(95.0f, std::max(35.0f, (float)std::atof(v.c_str())));
+            else if (k == "fov3rd") cfg_.fov3rdDeg = std::min(85.0f, std::max(40.0f, (float)std::atof(v.c_str())));
+            else if (k == "fpsLimit") { int lim = std::atoi(v.c_str()); cfg_.fpsLimit = (lim <= 0) ? 0 : std::min(240, std::max(15, lim)); }
+            else if (k == "timeOfDay") cfg_.timeOfDay = std::min(2, std::max(0, std::atoi(v.c_str())));
+            else if (k == "camInvertX") cfg_.camInvertX = (std::atoi(v.c_str()) != 0);
+            else if (k == "camInvertY") cfg_.camInvertY = (std::atoi(v.c_str()) != 0);
+            else if (k == "steerMode") cfg_.steerMode = std::min(2, std::max(0, std::atoi(v.c_str())));
+            else if (k == "autoSlowMo") cfg_.autoSlowMo = (std::atoi(v.c_str()) != 0);
+            else if (k == "originalCam") cfg_.originalCam = (std::atoi(v.c_str()) != 0);
+            else if (k == "hudPreset") cfg_.hudPreset = std::min(3, std::max(0, std::atoi(v.c_str())));
+            else if (k.rfind("hud_", 0) == 0)
+            {
+                int pi = -1, si = -1; float cx = 0.5f, cy = 0.5f, sc = 1.0f;
+                if (std::sscanf(k.c_str() + 4, "%d_%d", &pi, &si) == 2 &&
+                    pi >= 0 && pi < 4 && si >= 0 && si < HS_COUNT &&
+                    std::sscanf(v.c_str(), "%f,%f,%f", &cx, &cy, &sc) == 3)
+                {
+                    cfg_.hudPresets[pi][si].custom = true;
+                    cfg_.hudPresets[pi][si].cx = std::min(0.98f, std::max(0.02f, cx));
+                    cfg_.hudPresets[pi][si].cy = std::min(0.98f, std::max(0.02f, cy));
+                    cfg_.hudPresets[pi][si].scale = std::min(2.2f, std::max(0.45f, sc));
+                }
+            }
+            else if (k == "course") cfg_.enableCourse = (std::atoi(v.c_str()) != 0);
+            else if (k == "rorDrag") cfg_.rorDrag = (std::atoi(v.c_str()) != 0);
+            else if (k == "vividTheme") cfg_.vividTheme = (std::atoi(v.c_str()) != 0);
+            else if (k == "enableSound") cfg_.enableSound = (std::atoi(v.c_str()) != 0);
+            else if (k == "menuMusic") cfg_.menuMusic = (std::atoi(v.c_str()) != 0);
+            else if (k == "lang") cfg_.langRu = (v == "ru" || v == "1");
+            else if (k == "rorDash") cfg_.rorDashboard = (std::atoi(v.c_str()) != 0);
+            else if (k == "radialHud") cfg_.radialHud = (std::atoi(v.c_str()) != 0);
+            else if (k == "renderScale") { int rs = std::atoi(v.c_str()); cfg_.renderScalePct = (rs <= 55) ? 50 : ((rs <= 80) ? 75 : 100); }
+            else if (k == "gfxDist") cfg_.gfxDistMode = std::max(0, std::min(3, std::atoi(v.c_str())));
+            else if (k == "gfxSplat") cfg_.gfxSplat = (std::atoi(v.c_str()) != 0);
+            else if (k == "gfxLights") cfg_.gfxLights = (std::atoi(v.c_str()) != 0);
+            else if (k == "gfxParticles") cfg_.gfxParticles = (std::atoi(v.c_str()) != 0);
+            else if (k == "gfxMirrors") cfg_.gfxMirrors = (std::atoi(v.c_str()) != 0);
+            else if (k == "autoUpd") cfg_.autoUpdate = (std::atoi(v.c_str()) != 0);
+            else if (k == "spawnEngineOn") cfg_.spawnEngineOn = (std::atoi(v.c_str()) != 0);
+            else if (k == "enableKeyboard") cfg_.enableKeyboard = (std::atoi(v.c_str()) != 0);
+            else if (k == "mpHost") cfg_.mpHost = v;
+            else if (k == "mpPort") { cfg_.mpPort = std::max(1, std::min(65535, std::atoi(v.c_str()))); mpPortStr_ = std::to_string(cfg_.mpPort); }
+            else if (k == "mpUser") cfg_.mpUser = v;
+            else if (k == "mpPass") cfg_.mpPass = v;
+            else if (k == "mpToken") cfg_.mpToken = v;
+            else if (k == "mpCollisions") cfg_.mpCollisions = (std::atoi(v.c_str()) != 0);
+            else if (k.rfind("bind_", 0) == 0)
+            {
+                int idx = std::atoi(k.c_str() + 5), kc = std::atoi(v.c_str());
+                if (idx >= 0 && idx < KA_COUNT && kc > 0 && kc < 256) cfg_.keyBinds[idx] = kc;
+            }
+        }
+        return;
+    }
+}
+
+void Game::saveSettings() const
+{
+    for (auto it = dirs_.rbegin(); it != dirs_.rend(); ++it)
+    {
+        std::ofstream f(*it + "/ror_settings.cfg");
+        if (!f) continue;
+        f << "btnScale=" << cfg_.btnScale << "\n"
+          << "btnOpacity=" << cfg_.btnOpacity << "\n"
+          << "fov1st=" << cfg_.fov1stDeg << "\n"
+          << "fov3rd=" << cfg_.fov3rdDeg << "\n"
+          << "fpsLimit=" << cfg_.fpsLimit << "\n"
+          << "timeOfDay=" << cfg_.timeOfDay << "\n"
+          << "camInvertX=" << (cfg_.camInvertX ? 1 : 0) << "\n"
+          << "camInvertY=" << (cfg_.camInvertY ? 1 : 0) << "\n"
+          << "steerMode=" << cfg_.steerMode << "\n"
+          << "autoSlowMo=" << (cfg_.autoSlowMo ? 1 : 0) << "\n"
+          << "originalCam=" << (cfg_.originalCam ? 1 : 0) << "\n"
+          << "hudPreset=" << cfg_.hudPreset << "\n"
+          << "course=" << (cfg_.enableCourse ? 1 : 0) << "\n"
+          << "rorDrag=" << (cfg_.rorDrag ? 1 : 0) << "\n"
+          << "vividTheme=" << (cfg_.vividTheme ? 1 : 0) << "\n"
+          << "enableSound=" << (cfg_.enableSound ? 1 : 0) << "\n"
+          << "menuMusic=" << (cfg_.menuMusic ? 1 : 0) << "\n"
+          << "lang=" << (cfg_.langRu ? "ru" : "en") << "\n"
+          << "rorDash=" << (cfg_.rorDashboard ? 1 : 0) << "\n"
+          << "radialHud=" << (cfg_.radialHud ? 1 : 0) << "\n"
+          << "renderScale=" << cfg_.renderScalePct << "\n"
+          << "gfxDist=" << cfg_.gfxDistMode << "\n"
+          << "gfxSplat=" << (cfg_.gfxSplat ? 1 : 0) << "\n"
+          << "gfxLights=" << (cfg_.gfxLights ? 1 : 0) << "\n"
+          << "gfxParticles=" << (cfg_.gfxParticles ? 1 : 0) << "\n"
+          << "gfxMirrors=" << (cfg_.gfxMirrors ? 1 : 0) << "\n"
+          << "autoUpd=" << (cfg_.autoUpdate ? 1 : 0) << "\n"
+          << "spawnEngineOn=" << (cfg_.spawnEngineOn ? 1 : 0) << "\n"
+          << "enableKeyboard=" << (cfg_.enableKeyboard ? 1 : 0) << "\n"
+          << "mpHost=" << cfg_.mpHost << "\n"
+          << "mpPort=" << cfg_.mpPort << "\n"
+          << "mpUser=" << cfg_.mpUser << "\n"
+          << "mpPass=" << cfg_.mpPass << "\n"
+          << "mpToken=" << cfg_.mpToken << "\n"
+          << "mpCollisions=" << (cfg_.mpCollisions ? 1 : 0) << "\n";
+        for (int i = 0; i < KA_COUNT; i++) f << "bind_" << i << "=" << cfg_.keyBinds[i] << "\n";
+        for (int pi = 0; pi < 4; pi++)
+            for (int si = 0; si < HS_COUNT; si++)
+                if (cfg_.hudPresets[pi][si].custom)
+                    f << "hud_" << pi << "_" << si << "=" << cfg_.hudPresets[pi][si].cx << "," << cfg_.hudPresets[pi][si].cy << "," << cfg_.hudPresets[pi][si].scale << "\n";
+        if (f.good()) return;
+    }
+}
+
+// ------------------------------------------------------------------ графика и текстуры
+void Game::gfxInit()
+{
+    gfxError_.clear();
+    prog3d_ = linkProgram(kVS3D, kFS3D, gfxError_);
+    progUI_ = linkProgram(kVSUI, kFSUI, gfxError_);
+    progTexUI_ = linkProgram(kVSTexUI, kFSTexUI, gfxError_);
+    progTex_ = linkProgram(kVSTex, kFSTex, gfxError_);
+    progTerr_ = linkProgram(kVSTerr, kFSTerr, gfxError_);
+    if (!prog3d_ || !progUI_ || !progTexUI_ || !progTex_ || !progTerr_) { gfxReady_ = false; PlatformLog(gfxError_.c_str()); return; }
+
+    loc3Pos_       = glGetAttribLocation(prog3d_, "aPos");
+    loc3Col_       = glGetAttribLocation(prog3d_, "aCol");
+    loc3Mvp_       = glGetUniformLocation(prog3d_, "uMVP");
+    loc3Amb_       = glGetUniformLocation(prog3d_, "uAmbient");
+    loc3HeadPos_   = glGetUniformLocation(prog3d_, "uHeadPos");
+    loc3HeadDir_   = glGetUniformLocation(prog3d_, "uHeadDir");
+    loc3HeadRange_ = glGetUniformLocation(prog3d_, "uHeadRange");
+    loc3HeadPow_   = glGetUniformLocation(prog3d_, "uHeadPow");
+
+    locUIPos_ = glGetAttribLocation(progUI_, "aPos");
+    locUICol_ = glGetAttribLocation(progUI_, "aCol");
+    locUIScr_ = glGetUniformLocation(progUI_, "uScr");
+    locTUIPos_ = glGetAttribLocation(progTexUI_, "aPos");
+    locTUIUV_  = glGetAttribLocation(progTexUI_, "aUV");
+    locTUICol_ = glGetAttribLocation(progTexUI_, "aCol");
+    locTUIScr_ = glGetUniformLocation(progTexUI_, "uScr");
+    locTUITex_ = glGetUniformLocation(progTexUI_, "uTex");
+    locTUIFlipY_ = glGetUniformLocation(progTexUI_, "uFlipY");
+
+    locTexPos_       = glGetAttribLocation(progTex_, "aPos");
+    locTexNorm_      = glGetAttribLocation(progTex_, "aNorm");
+    locTexUV_        = glGetAttribLocation(progTex_, "aUV");
+    locTexMvp_       = glGetUniformLocation(progTex_, "uMVP");
+    locTexModel_     = glGetUniformLocation(progTex_, "uModel");
+    locTexSamp_      = glGetUniformLocation(progTex_, "uTex");
+    locTexCol_       = glGetUniformLocation(progTex_, "uColor");
+    locTexAlpha_     = glGetUniformLocation(progTex_, "uAlphaTest");
+    locTexAmb_       = glGetUniformLocation(progTex_, "uAmbient");
+    locTexEmissive_  = glGetUniformLocation(progTex_, "uEmissive");
+    locTexHeadPos_   = glGetUniformLocation(progTex_, "uHeadPos");
+    locTexHeadDir_   = glGetUniformLocation(progTex_, "uHeadDir");
+    locTexHeadRange_ = glGetUniformLocation(progTex_, "uHeadRange");
+    locTexHeadPow_   = glGetUniformLocation(progTex_, "uHeadPow");
+
+    locTerrPos_       = glGetAttribLocation(progTerr_, "aPos");
+    locTerrNorm_      = glGetAttribLocation(progTerr_, "aNorm");
+    locTerrUV_        = glGetAttribLocation(progTerr_, "aUV");
+    locTerrMvp_       = glGetUniformLocation(progTerr_, "uMVP");
+    locTerrWorld_     = glGetUniformLocation(progTerr_, "uWorldSize");
+    locTerrSplat_     = glGetUniformLocation(progTerr_, "uSplat");
+    locTerrLayers_[0] = glGetUniformLocation(progTerr_, "uLayer0");
+    locTerrLayers_[1] = glGetUniformLocation(progTerr_, "uLayer1");
+    locTerrLayers_[2] = glGetUniformLocation(progTerr_, "uLayer2");
+    locTerrLayers_[3] = glGetUniformLocation(progTerr_, "uLayer3");
+    locTerrLayers_[4] = glGetUniformLocation(progTerr_, "uLayer4");
+    locTerrScales012_ = glGetUniformLocation(progTerr_, "uScales012");
+    locTerrScales34_  = glGetUniformLocation(progTerr_, "uScales34");
+    locTerrHasSplat_  = glGetUniformLocation(progTerr_, "uHasSplat");
+    locTerrNumDet_    = glGetUniformLocation(progTerr_, "uNumDetails");
+    locTerrAmb_       = glGetUniformLocation(progTerr_, "uAmbient");
+    locTerrHeadPos_   = glGetUniformLocation(progTerr_, "uHeadPos");
+    locTerrHeadDir_   = glGetUniformLocation(progTerr_, "uHeadDir");
+    locTerrHeadRange_ = glGetUniformLocation(progTerr_, "uHeadRange");
+    locTerrHeadPow_   = glGetUniformLocation(progTerr_, "uHeadPow");
+
+    std::vector<uint8_t> white = {255, 255, 255, 255};
+    whiteTex_ = tex::UploadTextureGL(1, 1, white);
+    std::vector<uint8_t> dash(128 * 128 * 4);
+    for (int y = 0; y < 128; y++) for (int x = 0; x < 128; x++) {
+        size_t i = (size_t)(y * 128 + x) * 4;
+        uint8_t r = 18, g = 22, b = 28;
+        float d1 = std::hypot((float)x - 40.0f, (float)y - 44.0f);
+        float d2 = std::hypot((float)x - 88.0f, (float)y - 44.0f);
+        if ((d1 > 14.0f && d1 < 17.0f) || (d2 > 14.0f && d2 < 17.0f)) { r = 135; g = 180; b = 215; }
+        if (d1 < 3.0f || d2 < 3.0f) { r = 210; g = 75; b = 55; }
+        dash[i]=r; dash[i+1]=g; dash[i+2]=b; dash[i+3]=255;
+    }
+    renderdashTex_ = tex::UploadTextureGL(128, 128, dash);
+    {
+        const int GS = 64; std::vector<uint8_t> glow(GS * GS * 4);
+        for (int y = 0; y < GS; y++) for (int x = 0; x < GS; x++) {
+            float r = std::hypot(((float)x + 0.5f) / GS * 2.0f - 1.0f, ((float)y + 0.5f) / GS * 2.0f - 1.0f);
+            float core = std::max(0.0f, 1.0f - r * 2.2f), halo = std::max(0.0f, 1.0f - r);
+            float a = std::min(1.0f, core * core * 0.9f + halo * halo * halo * 0.65f);
+            size_t i = (size_t)(y * GS + x) * 4;
+            glow[i+0] = glow[i+1] = glow[i+2] = 255; glow[i+3] = (uint8_t)(a * 255.0f);
+        }
+        glowTex_ = tex::UploadTextureGL(GS, GS, glow);
+    }
+    glGenBuffers(1, &dynVbo_);
+    glGenBuffers(1, &dynIbo_);
+    dynVboCap_ = dynIboCap_ = 0;
+    font_.initFromBuiltin();
+    menuBgTex_ = 0; menuBgTried_ = false;
+    gfxReady_ = true;
+    for (Actor& a : actors_) a.assetsDirty = true;
+    if (selectedMapIdx_ >= 0) terrainDirty_ = true;
+}
+
+Game::~Game()
+{
+    if (mapThread_.joinable()) mapThread_.join();
+}
+
+void Game::gfxLost()
+{
+    gfxReady_ = false;
+    whiteTex_ = 0; renderdashTex_ = 0; glowTex_ = 0; menuBgTex_ = 0; menuBgTried_ = false; font_.lostGL();
+    dash_ = DashTexSet(); localThumbs_.clear(); repoThumbs_.clear();
+    sceneFbo_ = 0; sceneTex_ = 0; sceneRbo_ = 0; sceneFboW_ = 0; sceneFboH_ = 0;
+    dynVbo_ = 0; dynIbo_ = 0; dynVboCap_ = 0; dynIboCap_ = 0;
+    for (Actor& a : actors_)
+    {
+        a.submeshTex = 0; a.submeshVbo = 0; a.submeshIbo = 0; a.submeshGpuInited = false;
+        for (auto& fl : a.flexes) for (auto& fs : fl.subs) { fs.vbo = 0; fs.ibo = 0; fs.gpuInited = false; }
+        for (auto& pr : a.props) {
+            for (auto& ps : pr.subs) { ps.vbo = 0; ps.ibo = 0; }
+            for (auto& ws : pr.wheelSubs) { ws.vbo = 0; ws.ibo = 0; }
+        }
+        for (auto& wm : a.wheelMeshes) {
+            for (auto& rs : wm.rimSubs) { rs.vbo = 0; rs.ibo = 0; }
+            wm.tireVbo = 0; wm.tireIbo = 0; wm.tireGpuInited = false;
+        }
+        a.renderdashFboTex = 0; a.rdTachoBgTex = 0; a.rdSpeedoBgTex = 0;
+        a.vcamTex.clear();
+        for (auto& kv : a.texCache) kv.second.glTex = 0;
+        a.texCache.clear();
+        a.assetsDirty = true;
+    }
+    terrain_.vbo = 0; terrain_.ibo = 0; terrain_.groundTex = 0; terrain_.splatTex = 0;
+    for (int i = 0; i < 4; i++) terrain_.detailTex[i] = 0; terrain_.useSplat = false; terrain_.surveyTex = 0;
+    terrain_.texIds.clear(); terrain_.protos.clear(); terrain_.loaded = false;
+    uploadState_.reset(); mapUploading_ = false;
+    if (selectedMapIdx_ >= 0) terrainDirty_ = true;
+}
+
+void Game::resize(int w, int h)
+{
+    W_ = std::max(w, 1); H_ = std::max(h, 1);
+    sc_ = std::max(1.0f, std::min(W_, H_) / 400.0f);
+    cursorX_ = std::min(std::max(cursorX_, 0.0f), (float)W_);
+    cursorY_ = std::min(std::max(cursorY_, 0.0f), (float)H_);
+}
+
+void Game::clearActorAssets(Actor& a)
+{
+    if (a.audioId >= 0) { sound_.unregisterActor(a.audioId); a.audioId = -1; }
+    if (gfxReady_)
+    {
+        auto delBuf = [](unsigned& b) { if (b) { glDeleteBuffers(1, &b); b = 0; } };
+        delBuf(a.submeshVbo); delBuf(a.submeshIbo); a.submeshGpuInited = false;
+        for (auto& fl : a.flexes) for (auto& fs : fl.subs) { delBuf(fs.vbo); delBuf(fs.ibo); fs.gpuInited = false; }
+        for (auto& pr : a.props) {
+            for (auto& ps : pr.subs) { delBuf(ps.vbo); delBuf(ps.ibo); }
+            for (auto& ws : pr.wheelSubs) { delBuf(ws.vbo); delBuf(ws.ibo); }
+        }
+        for (auto& wm : a.wheelMeshes) {
+            for (auto& rs : wm.rimSubs) { delBuf(rs.vbo); delBuf(rs.ibo); }
+            delBuf(wm.tireVbo); delBuf(wm.tireIbo); wm.tireGpuInited = false;
+        }
+        if (a.renderdashFboTex) { glDeleteTextures(1, &a.renderdashFboTex); a.renderdashFboTex = 0; }
+        for (unsigned vt : a.vcamTex) if (vt) glDeleteTextures(1, &vt);
+        a.vcamTex.clear();
+        for (auto& kv : a.texCache)
+            if (kv.second.glTex) glDeleteTextures(1, &kv.second.glTex);
+    }
+    a.materials.clear();
+    a.texCache.clear();
+    a.flexes.clear();
+    a.props.clear();
+    a.wheelMeshes.clear();
+    a.wheelHasMesh.clear();
+    a.submeshDynVerts.clear();
+    a.submeshIndices.clear();
+    a.submeshTex = 0;
+    a.drawSubmesh = false;
+}
+
+unsigned Game::loadTexByName(Actor& a, const std::string& texName, bool& outAlpha)
+{
+    outAlpha = false;
+    if (texName.empty() || !gfxReady_) return 0;
+    std::string key = tex::LowerStr(texName);
+    auto it = a.texCache.find(key);
+    if (it != a.texCache.end()) { outAlpha = it->second.hasAlpha; return it->second.glTex; }
+
+    tex::LoadedTex lt;
+    std::string raw;
+    bool ok = ReadModAsset(a.entry, texName, raw);
+    if (!ok)
+    {
+        size_t dotPos = texName.find_last_of('.');
+        std::string stem = (dotPos == std::string::npos) ? texName : texName.substr(0, dotPos);
+        static const char* exts[] = {".dds", ".png", ".jpg", ".jpeg", ".tga"};
+        for (const char* ex : exts)
+            if (ReadModAsset(a.entry, stem + ex, raw)) { ok = true; break; }
+    }
+    if (ok)
+    {
+        std::vector<uint8_t> rgba;
+        if (tex::DecodeImage(raw.data(), raw.size(), lt.w, lt.h, lt.hasAlpha, rgba))
+        {
+            while (lt.w > 512 || lt.h > 512) tex::Downsample2x(lt.w, lt.h, rgba);
+            lt.glTex = tex::UploadTextureGL(lt.w, lt.h, rgba);
+        }
+    }
+    a.texCache[key] = lt;
+    outAlpha = lt.hasAlpha;
+    return lt.glTex;
+}
+
+bool Game::isFlareActive(const mini::RigSim& sim, int flareIdx) const
+{
+    const auto& fls = sim.flares();
+    if (flareIdx < 0 || flareIdx >= (int)fls.size()) return false;
+    const auto& fl = fls[flareIdx];
+    int hl = sim.headlightMode(), bl = sim.blinkMode();
+    bool brk = (sim.brakeInput() > 0.05f || sim.controls.brake > 0.05f);
+    bool rev = (sim.hasEngine() && sim.gear() < 0 && sim.engineRunning());
+    bool on = false;
+    switch (fl.type)
+    {
+    case mini::SimFlare::HEADLIGHT:     on = (hl >= 1); break;
+    case mini::SimFlare::HIGH_BEAM:     on = (hl >= 2); break;
+    case mini::SimFlare::FOG_LIGHT:     on = sim.foglights(); break;
+    case mini::SimFlare::SIDELIGHT:     on = (hl >= 1); break;
+    case mini::SimFlare::TAIL_LIGHT:    on = (hl >= 1); break;
+    case mini::SimFlare::BRAKE_LIGHT:   on = brk; break;
+    case mini::SimFlare::REVERSE_LIGHT: on = rev; break;
+    case mini::SimFlare::BLINKER_LEFT:  on = (bl == 1 || bl == 3); break;
+    case mini::SimFlare::BLINKER_RIGHT: on = (bl == 2 || bl == 3); break;
+    case mini::SimFlare::USER:          on = (hl >= 1); break;
+    case mini::SimFlare::DASHBOARD:     on = (hl >= 1); break;
+    }
+    if (!on) return false;
+    if (fl.blink_delay > 0.01f && std::fmod(lightAnimSec_, (double)fl.blink_delay * 2.0) >= (double)fl.blink_delay) return false;
+    return true;
+}
+
+ogremesh::SubMatInfo Game::resolveMaterial(Actor& a, const std::string& matName,
+                                           const std::vector<std::pair<std::string, std::string>>& texAliases)
+{
+    ogremesh::SubMatInfo sm;
+    if (matName.empty()) return sm;
+    std::string effMat = matName;
+    for (const auto& rm : a.skin.replaceMaterials)
+        if (tex::LowerStr(rm.first) == tex::LowerStr(effMat)) { effMat = rm.second; break; }
+    std::string key = tex::LowerStr(effMat);
+    for (size_t vi = 0; vi < a.model.videocameras.size(); vi++)
+    {
+        if (tex::LowerStr(a.model.videocameras[vi].material_name) == key)
+        {
+            if (vi >= a.vcamTex.size()) a.vcamTex.resize(vi + 1, 0);
+            sm.vcamIdx = (int)vi;
+            sm.hasEmissive = true;
+            sm.texId = a.vcamTex[vi] ? a.vcamTex[vi] : whiteTex_;
+            return sm;
+        }
+    }
+    if (key.find("renderdash") != std::string::npos)
+    {
+        a.usesRenderdash = true;
+        sm.isRenderdash = true;
+        sm.hasEmissive = true;
+        sm.texId = a.renderdashFboTex ? a.renderdashFboTex : renderdashTex_;
+        return sm;
+    }
+    if (key == "invisible" || key.find("gavrilinvis") != std::string::npos || key.find("tracks/trans") != std::string::npos)
+    { sm.transparent = true; sm.ca = 0.0f; return sm; }
+
+    for (const auto& mf : a.model.material_flares)
+        if (tex::LowerStr(mf.material_name) == key) { sm.flareIdx = mf.flare_idx; break; }
+
+    std::string texFile, texFileOn;
+    auto it = a.materials.find(key);
+    if (it != a.materials.end())
+    {
+        texFile = it->second.diffuseTex;
+        texFileOn = it->second.diffuseTexOn;
+        sm.transparent = it->second.transparent;
+        sm.alphaTest = it->second.alphaTest;
+        sm.doubleSided = it->second.doubleSided;
+        if (it->second.hasDiffuse) { sm.cr = it->second.dr; sm.cg = it->second.dg; sm.cb = it->second.db; sm.ca = it->second.da; }
+        sm.hasEmissive = it->second.hasEmissive;
+    }
+    else
+    {
+        texFile = effMat;
+        size_t tfp = key.find("/texface/");
+        if (tfp != std::string::npos) texFile = effMat.substr(tfp + 9);
+    }
+
+    if (!texAliases.empty())
+    {
+        std::string lt = tex::LowerStr(texFile);
+        for (const auto& al : texAliases)
+        {
+            if (texFile.empty() || tex::LowerStr(al.first) == lt ||
+                tex::LowerStr(al.first).find("diff") != std::string::npos ||
+                tex::LowerStr(al.first).find("base") != std::string::npos)
+            { texFile = al.second; break; }
+        }
+    }
+
+    auto applySkinTex = [&](std::string& tf) {
+        if (tf.empty() || a.skin.replaceTextures.empty()) return;
+        std::string lt = tex::LowerStr(tf);
+        std::string ltNoHash = (!lt.empty() && lt[0] == '#') ? lt.substr(1) : lt;
+        for (const auto& rt : a.skin.replaceTextures)
+        {
+            std::string rk = tex::LowerStr(rt.first);
+            std::string rkNoHash = (!rk.empty() && rk[0] == '#') ? rk.substr(1) : rk;
+            if (lt == rk || ltNoHash == rkNoHash) { tf = rt.second; break; }
+        }
+    };
+    applySkinTex(texFile);
+    applySkinTex(texFileOn);
+    bool texAlpha = false;
+    sm.texId = loadTexByName(a, texFile, texAlpha);
+    if (!texFileOn.empty())
+    {
+        bool ta2 = false;
+        sm.texIdOn = loadTexByName(a, texFileOn, ta2);
+    }
+    if (sm.texId == 0 && !texFile.empty() && texFileOn.empty())
+    {
+        // Если anim_texture _0 не нашёлся, пробуем базовое имя без _0
+        size_t p0 = texFile.rfind("_0.");
+        if (p0 != std::string::npos)
+            sm.texId = loadTexByName(a, texFile.substr(0, p0) + texFile.substr(p0 + 2), texAlpha);
+    }
+    if (!sm.transparent && !sm.alphaTest && texAlpha &&
+        (key.find("glass") != std::string::npos || key.find("window") != std::string::npos || key.find("wind") != std::string::npos))
+        sm.transparent = true;
+    return sm;
+}
+
+void Game::loadActorAssets(Actor& a)
+{
+    clearActorAssets(a);
+    if (!gfxReady_) { a.assetsDirty = true; return; }
+
+    std::vector<std::string> scripts;
+    ReadModMaterials(a.entry, scripts);
+    for (const std::string& sc : scripts) tex::ParseOgreMaterialScript(sc, a.materials);
+
+    for (const mini::ManagedMat& mm : a.model.managed_materials)
+    {
+        tex::MaterialInfo mi;
+        mi.name = mm.name;
+        mi.diffuseTex = mm.diffuse;
+        mi.transparent = mm.transparent;
+        mi.doubleSided = mm.double_sided;
+        if (mi.diffuseTex.empty() && mi.transparent) { mi.da = 0.0f; mi.hasDiffuse = true; }
+        a.materials[tex::LowerStr(mm.name)] = mi;
+    }
+
+    std::map<std::string, ogremesh::RawMesh> meshCache;
+    auto getMesh = [&](const std::string& mname) -> const ogremesh::RawMesh* {
+        if (mname.empty()) return nullptr;
+        std::string key = tex::LowerStr(mname);
+        auto it = meshCache.find(key);
+        if (it != meshCache.end()) return it->second.subs.empty() ? nullptr : &it->second;
+        ogremesh::RawMesh rm;
+        std::string raw;
+        if (ReadModAsset(a.entry, mname, raw) && !raw.empty())
+            ogremesh::ParseOgreMesh((const uint8_t*)raw.data(), raw.size(), rm);
+        meshCache[key] = std::move(rm);
+        return meshCache[key].subs.empty() ? nullptr : &meshCache[key];
+    };
+
+    const auto& nodes = a.sim.nodes();
+    for (const mini::SimFlexbody& fb : a.model.flexbodies)
+    {
+        const ogremesh::RawMesh* rm = getMesh(fb.mesh_name);
+        if (!rm) continue;
+        std::vector<ogremesh::SubMatInfo> smats(rm->subs.size());
+        for (size_t si = 0; si < rm->subs.size(); si++)
+            smats[si] = resolveMaterial(a, rm->subs[si].material, rm->subs[si].texAliases);
+        ogremesh::FlexRuntime fr;
+        fr.build(*rm, fb, nodes, smats);
+        a.flexes.push_back(std::move(fr));
+    }
+
+    for (const mini::SimProp& pr : a.model.props)
+    {
+        const ogremesh::RawMesh* rm = getMesh(pr.mesh_name);
+        const ogremesh::RawMesh* wrm = pr.has_dashboard ? getMesh(pr.wheel_mesh) : nullptr;
+        if (!rm && !wrm) continue;
+        std::vector<ogremesh::SubMatInfo> smats, wmats;
+        if (rm)
+        {
+            smats.resize(rm->subs.size());
+            for (size_t si = 0; si < rm->subs.size(); si++)
+                smats[si] = resolveMaterial(a, rm->subs[si].material, rm->subs[si].texAliases);
+        }
+        if (wrm)
+        {
+            wmats.resize(wrm->subs.size());
+            for (size_t si = 0; si < wrm->subs.size(); si++)
+                wmats[si] = resolveMaterial(a, wrm->subs[si].material, wrm->subs[si].texAliases);
+        }
+        ogremesh::PropRuntime prt;
+        prt.build(pr, rm, smats, wrm, wmats);
+        a.props.push_back(std::move(prt));
+    }
+
+    a.wheelMeshes.resize(a.sim.wheelCount());
+    a.wheelHasMesh.assign(a.sim.wheelCount(), false);
+    for (size_t wi = 0; wi < a.sim.wheelCount() && wi < a.model.wheel_list.size(); wi++)
+    {
+        const auto& sw = a.model.wheel_list[wi];
+        const ogremesh::RawMesh* rm = getMesh(sw.mesh_name);
+        if (!sw.is_flexwheel && !rm && sw.material_name.empty()) continue;
+        std::vector<ogremesh::SubMatInfo> rimMats;
+        if (rm)
+        {
+            rimMats.resize(rm->subs.size());
+            for (size_t si = 0; si < rm->subs.size(); si++)
+                rimMats[si] = resolveMaterial(a, rm->subs[si].material, rm->subs[si].texAliases);
+        }
+        ogremesh::SubMatInfo tireM = sw.is_flexwheel ? ogremesh::SubMatInfo{} : resolveMaterial(a, sw.material_name);
+        a.wheelMeshes[wi].build((int)wi, a.sim.wheels()[wi], sw.side_left, sw.rim_radius, rm, rimMats, tireM, !sw.is_flexwheel);
+        a.wheelHasMesh[wi] = true;
+
+        if (sw.is_flexwheel && !sw.tyre_mesh_name.empty())
+        {
+            std::string lt = tex::LowerStr(sw.tyre_mesh_name);
+            if (lt != "blank.mesh" && lt != "none" && lt != "-")
+            {
+                const ogremesh::RawMesh* trm = getMesh(sw.tyre_mesh_name);
+                if (trm)
+                {
+                    std::vector<ogremesh::SubMatInfo> tmats(trm->subs.size());
+                    for (size_t si = 0; si < trm->subs.size(); si++)
+                        tmats[si] = resolveMaterial(a, trm->subs[si].material, trm->subs[si].texAliases);
+                    ogremesh::FlexRuntime tfr;
+                    tfr.buildWheelTyre(*trm, sw, nodes, tmats);
+                    a.flexes.push_back(std::move(tfr));
+                }
+            }
+        }
+    }
+
+    std::string lsub = tex::LowerStr(a.model.submesh_material);
+    ogremesh::SubMatInfo subM = resolveMaterial(a, a.model.submesh_material);
+    a.submeshTex = subM.texId;
+    a.submeshAlphaTest = subM.alphaTest;
+    bool isHiddenMat = lsub.empty() || lsub.find("tracks/semi") != std::string::npos ||
+                       lsub.find("tracks/trans") != std::string::npos || lsub.find("invisible") != std::string::npos ||
+                       lsub.find("gavrilinvis") != std::string::npos;
+    if (subM.ca <= 0.01f) isHiddenMat = true;
+    a.drawSubmesh = !a.sim.submeshTris().empty() && !isHiddenMat && (a.flexes.empty() || a.submeshTex != 0);
+
+    if (!a.sim.submeshTris().empty())
+    {
+        size_t maxTris = std::min(a.sim.submeshTris().size(), (size_t)21000);
+        a.submeshDynVerts.resize(maxTris * 3 * 8, 0.0f);
+        a.submeshIndices.resize(maxTris * 3);
+        for (size_t ti = 0; ti < maxTris; ti++)
+        {
+            const auto& t = a.sim.submeshTris()[ti];
+            size_t b = ti * 3;
+            a.submeshDynVerts[(b + 0) * 8 + 6] = t.u0; a.submeshDynVerts[(b + 0) * 8 + 7] = t.v0;
+            a.submeshDynVerts[(b + 1) * 8 + 6] = t.u1; a.submeshDynVerts[(b + 1) * 8 + 7] = t.v1;
+            a.submeshDynVerts[(b + 2) * 8 + 6] = t.u2; a.submeshDynVerts[(b + 2) * 8 + 7] = t.v2;
+            a.submeshIndices[b + 0] = (uint16_t)(b + 0);
+            a.submeshIndices[b + 1] = (uint16_t)(b + 1);
+            a.submeshIndices[b + 2] = (uint16_t)(b + 2);
+        }
+    }
+    for (auto& pr : a.props)
+    {
+        for (auto& ps : pr.subs) uploadStaticMeshGPU(ps.localVerts, ps.indices, ps.vbo, ps.ibo, ps.idxCount);
+        for (auto& ws : pr.wheelSubs) uploadStaticMeshGPU(ws.localVerts, ws.indices, ws.vbo, ws.ibo, ws.idxCount);
+    }
+    for (size_t wi = 0; wi < a.wheelMeshes.size(); wi++)
+    {
+        if (!a.wheelHasMesh[wi]) continue;
+        auto& wm = a.wheelMeshes[wi];
+        for (auto& rs : wm.rimSubs) uploadStaticMeshGPU(rs.localVerts, rs.indices, rs.vbo, rs.ibo, rs.idxCount);
+        if (wm.hasProcTire && !wm.tireVerts.empty() && !wm.tireIndices.empty())
+            syncDynMeshGPU(wm.tireVerts, wm.tireIndices, wm.tireVbo, wm.tireIbo, wm.tireGpuInited);
+    }
+    for (auto& fl : a.flexes)
+        for (auto& fs : fl.subs)
+            syncDynMeshGPU(fs.dynVerts, fs.indices, fs.vbo, fs.ibo, fs.gpuInited);
+    if (a.drawSubmesh)
+        syncDynMeshGPU(a.submeshDynVerts, a.submeshIndices, a.submeshVbo, a.submeshIbo, a.submeshGpuInited);
+    if (a.usesRenderdash)
+    {
+        if (!a.sim.tachoMaterial().empty())
+            a.rdTachoBgTex = resolveMaterial(a, a.sim.tachoMaterial()).texId;
+        if (!a.sim.speedoMaterial().empty())
+            a.rdSpeedoBgTex = resolveMaterial(a, a.sim.speedoMaterial()).texId;
+        updateRenderdashFBO(a);
+    }
+    a.assetsDirty = false;
+}
+
+void Game::uploadDynVBO(const void* data, size_t bytes)
+{
+    glBindBuffer(GL_ARRAY_BUFFER, dynVbo_);
+    if (bytes > dynVboCap_)
+    {
+        dynVboCap_ = std::max(bytes, dynVboCap_ * 2);
+        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)dynVboCap_, nullptr, GL_DYNAMIC_DRAW);
+    }
+    glBufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)bytes, data);
+}
+
+void Game::uploadDynIBO(const void* data, size_t bytes)
+{
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, dynIbo_);
+    if (bytes > dynIboCap_)
+    {
+        dynIboCap_ = std::max(bytes, dynIboCap_ * 2);
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)dynIboCap_, nullptr, GL_DYNAMIC_DRAW);
+    }
+    glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 0, (GLsizeiptr)bytes, data);
+}
+
+void Game::drawStaticSub(unsigned vbo, unsigned ibo, int idxCount, unsigned texId, const float* matMvp,
+                         float r, float g, float b, float a, bool alphaTest, const float* modelMat)
+{
+    if (!vbo || !ibo || idxCount <= 0) return;
+    glUseProgram(progTex_);
+    glUniformMatrix4fv(locTexMvp_, 1, GL_FALSE, matMvp);
+    glUniformMatrix4fv(locTexModel_, 1, GL_FALSE, modelMat ? modelMat : kIdentMat4);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, texId ? texId : whiteTex_);
+    glUniform1i(locTexSamp_, 0);
+    glUniform4f(locTexCol_, r, g, b, a);
+    glUniform1f(locTexAlpha_, alphaTest ? 1.0f : 0.0f);
+
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo);
+    const int stride = 8 * sizeof(float);
+    glEnableVertexAttribArray(locTexPos_);
+    glEnableVertexAttribArray(locTexNorm_);
+    glEnableVertexAttribArray(locTexUV_);
+    glVertexAttribPointer(locTexPos_,  3, GL_FLOAT, GL_FALSE, stride, (const void*)0);
+    glVertexAttribPointer(locTexNorm_, 3, GL_FLOAT, GL_FALSE, stride, (const void*)(3 * sizeof(float)));
+    glVertexAttribPointer(locTexUV_,   2, GL_FLOAT, GL_FALSE, stride, (const void*)(6 * sizeof(float)));
+    glDrawElements(GL_TRIANGLES, idxCount, GL_UNSIGNED_SHORT, (const void*)0);
+    glDisableVertexAttribArray(locTexPos_);
+    glDisableVertexAttribArray(locTexNorm_);
+    glDisableVertexAttribArray(locTexUV_);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+}
+
+void Game::drawTexturedBatch(const float* verts, const uint16_t* idx, int idxCount, unsigned texId,
+                             float r, float g, float b, float a, bool alphaTest, int vertCount, const float* modelMat)
+{
+    if (!verts || !idx || idxCount <= 0 || !dynVbo_ || !dynIbo_) return;
+    int vCount = vertCount;
+    if (vCount <= 0) { uint16_t mx = 0; for (int i = 0; i < idxCount; i++) if (idx[i] > mx) mx = idx[i]; vCount = (int)mx + 1; }
+    if (vCount <= 0) return;
+    glUseProgram(progTex_);
+    glUniformMatrix4fv(locTexMvp_, 1, GL_FALSE, mvp_);
+    glUniformMatrix4fv(locTexModel_, 1, GL_FALSE, modelMat ? modelMat : kIdentMat4);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, texId ? texId : whiteTex_);
+    glUniform1i(locTexSamp_, 0);
+    glUniform4f(locTexCol_, r, g, b, a);
+    glUniform1f(locTexAlpha_, alphaTest ? 1.0f : 0.0f);
+
+    uploadDynVBO(verts, (size_t)vCount * 8 * sizeof(float));
+    uploadDynIBO(idx, (size_t)idxCount * sizeof(uint16_t));
+
+    const int stride = 8 * sizeof(float);
+    glEnableVertexAttribArray(locTexPos_);
+    glEnableVertexAttribArray(locTexNorm_);
+    glEnableVertexAttribArray(locTexUV_);
+    glVertexAttribPointer(locTexPos_,  3, GL_FLOAT, GL_FALSE, stride, (const void*)0);
+    glVertexAttribPointer(locTexNorm_, 3, GL_FLOAT, GL_FALSE, stride, (const void*)(3 * sizeof(float)));
+    glVertexAttribPointer(locTexUV_,   2, GL_FLOAT, GL_FALSE, stride, (const void*)(6 * sizeof(float)));
+    glDrawElements(GL_TRIANGLES, idxCount, GL_UNSIGNED_SHORT, (const void*)0);
+    glDisableVertexAttribArray(locTexPos_);
+    glDisableVertexAttribArray(locTexNorm_);
+    glDisableVertexAttribArray(locTexUV_);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+}
+
+void Game::drawTerrainSurface(const float* matMvp, float amb, float headPow)
+{
+    if (!terrain_.loaded || !terrain_.vbo || !terrain_.ibo || terrain_.idxCount <= 0) return;
+    const int stride = 8 * sizeof(float);
+    if (terrain_.useSplat && progTerr_)
+    {
+        glUseProgram(progTerr_);
+        glUniformMatrix4fv(locTerrMvp_, 1, GL_FALSE, matMvp);
+        glUniform2f(locTerrWorld_, std::max(1.0f, terrain_.field.worldX), std::max(1.0f, terrain_.field.worldZ));
+        glUniform3f(locTerrScales012_, terrain_.layerScales[0], terrain_.layerScales[1], terrain_.layerScales[2]);
+        glUniform2f(locTerrScales34_, terrain_.layerScales[3], terrain_.layerScales[4]);
+        glUniform1f(locTerrHasSplat_, 1.0f);
+        glUniform1f(locTerrNumDet_, (float)terrain_.numDetails);
+        glUniform1f(locTerrAmb_, amb);
+        glUniform1f(locTerrHeadPow_, headPow);
+
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, terrain_.splatTex ? terrain_.splatTex : whiteTex_);
+        glUniform1i(locTerrSplat_, 0);
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, terrain_.groundTex ? terrain_.groundTex : whiteTex_);
+        glUniform1i(locTerrLayers_[0], 1);
+        for (int i = 0; i < 4; i++)
+        {
+            glActiveTexture(GL_TEXTURE2 + i);
+            glBindTexture(GL_TEXTURE_2D, terrain_.detailTex[i] ? terrain_.detailTex[i] : whiteTex_);
+            glUniform1i(locTerrLayers_[1 + i], 2 + i);
+        }
+        glActiveTexture(GL_TEXTURE0);
+
+        glBindBuffer(GL_ARRAY_BUFFER, terrain_.vbo);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, terrain_.ibo);
+        glEnableVertexAttribArray(locTerrPos_);
+        glEnableVertexAttribArray(locTerrNorm_);
+        glEnableVertexAttribArray(locTerrUV_);
+        glVertexAttribPointer(locTerrPos_,  3, GL_FLOAT, GL_FALSE, stride, (const void*)0);
+        glVertexAttribPointer(locTerrNorm_, 3, GL_FLOAT, GL_FALSE, stride, (const void*)(3 * sizeof(float)));
+        glVertexAttribPointer(locTerrUV_,   2, GL_FLOAT, GL_FALSE, stride, (const void*)(6 * sizeof(float)));
+        glEnable(GL_POLYGON_OFFSET_FILL);
+        glPolygonOffset(2.0f, 4.0f);
+        glDrawElements(GL_TRIANGLES, terrain_.idxCount, GL_UNSIGNED_SHORT, (const void*)0);
+        glDisable(GL_POLYGON_OFFSET_FILL);
+        glDisableVertexAttribArray(locTerrPos_);
+        glDisableVertexAttribArray(locTerrNorm_);
+        glDisableVertexAttribArray(locTerrUV_);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+    }
+    else
+    {
+        glUseProgram(progTex_);
+        glUniformMatrix4fv(locTexMvp_, 1, GL_FALSE, matMvp);
+        glUniformMatrix4fv(locTexModel_, 1, GL_FALSE, kIdentMat4);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, terrain_.groundTex ? terrain_.groundTex : whiteTex_);
+        glUniform1i(locTexSamp_, 0);
+        glUniform4f(locTexCol_, 1.0f, 1.0f, 1.0f, 1.0f);
+        glUniform1f(locTexAlpha_, 0.0f);
+
+        glBindBuffer(GL_ARRAY_BUFFER, terrain_.vbo);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, terrain_.ibo);
+        glEnableVertexAttribArray(locTexPos_);
+        glEnableVertexAttribArray(locTexNorm_);
+        glEnableVertexAttribArray(locTexUV_);
+        glVertexAttribPointer(locTexPos_,  3, GL_FLOAT, GL_FALSE, stride, (const void*)0);
+        glVertexAttribPointer(locTexNorm_, 3, GL_FLOAT, GL_FALSE, stride, (const void*)(3 * sizeof(float)));
+        glVertexAttribPointer(locTexUV_,   2, GL_FLOAT, GL_FALSE, stride, (const void*)(6 * sizeof(float)));
+        glEnable(GL_POLYGON_OFFSET_FILL);
+        glPolygonOffset(2.0f, 4.0f);
+        glDrawElements(GL_TRIANGLES, terrain_.idxCount, GL_UNSIGNED_SHORT, (const void*)0);
+        glDisable(GL_POLYGON_OFFSET_FILL);
+        glDisableVertexAttribArray(locTexPos_);
+        glDisableVertexAttribArray(locTexNorm_);
+        glDisableVertexAttribArray(locTexUV_);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+    }
+}
+
+void Game::renderSurveyMapFBO()
+{
+    if (!gfxReady_ || !terrain_.loaded || !terrain_.vbo || !terrain_.ibo || terrain_.idxCount <= 0) return;
+
+    const int S = 512;
+    GLint prevVp[4] = {0, 0, W_, H_};
+    glGetIntegerv(GL_VIEWPORT, prevVp);
+    GLint prevFbo = 0;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
+
+    GLuint tex = 0, rbo = 0, fbo = 0;
+    glGenTextures(1, &tex);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, S, S, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glBindTexture(GL_TEXTURE_2D, 0);
+
+    glGenRenderbuffers(1, &rbo);
+    glBindRenderbuffer(GL_RENDERBUFFER, rbo);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, S, S);
+    glBindRenderbuffer(GL_RENDERBUFFER, 0);
+
+    glGenFramebuffers(1, &fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, rbo);
+
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+    {
+        glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prevFbo);
+        glDeleteFramebuffers(1, &fbo);
+        glDeleteRenderbuffers(1, &rbo);
+        glDeleteTextures(1, &tex);
+        return;
+    }
+
+    float maxH = 200.0f;
+    for (float h : terrain_.field.heights) if (h > maxH) maxH = h;
+    float minY = -200.0f, maxY = maxH + 400.0f;
+    float wx = std::max(10.0f, terrain_.field.worldX);
+    float wz = std::max(10.0f, terrain_.field.worldZ);
+    float ortho[16] = {
+        2.0f / wx, 0, 0, 0,
+        0, 0, -2.0f / (maxY - minY), 0,
+        0, 2.0f / wz, 0, 0,
+        -1.0f, -1.0f, (maxY + minY) / (maxY - minY), 1.0f
+    };
+
+    glViewport(0, 0, S, S);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LEQUAL);
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
+    glClearColor(0.14f, 0.22f, 0.14f, 1.0f);
+    thumbLoadsThisFrame_ = 0;
+    {
+        int tid = 0; std::string tbytes;
+        int dec = 0;
+        while (dec < 2 && repo_.popReadyThumb(tid, tbytes))
+        {
+            int w = 0, h = 0; bool a = false; std::vector<uint8_t> rgba;
+            unsigned gtex = 0;
+            if (tex::DecodeImage(tbytes.data(), tbytes.size(), w, h, a, rgba))
+            {
+                while (w > 128 || h > 128) tex::Downsample2x(w, h, rgba);
+                gtex = tex::UploadTextureGL(w, h, rgba);
+            }
+            if (repoThumbs_.size() > 64) repoThumbs_.clear();
+            repoThumbs_[tid] = gtex;
+            dec++;
+        }
+    }
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
+    drawTerrainSurface(ortho, 1.0f, 0.0f);
+    glUseProgram(progTex_);
+    glUniform1f(locTexAmb_, 1.0f);
+    glUniform1f(locTexEmissive_, 0.0f);
+    glUniform1f(locTexHeadPow_, 0.0f);
+
+    for (const auto& inst : terrain_.objects)
+    {
+        if (inst.protoIdx < 0 || inst.protoIdx >= (int)terrain_.protos.size()) continue;
+        float objMvp[16];
+        mul4(ortho, inst.modelMat, objMvp);
+        for (const auto& sub : terrain_.protos[inst.protoIdx].subs)
+        {
+            if (!sub.vbo || !sub.ibo || sub.idxCount <= 0 || sub.transparent) continue;
+            drawStaticSub(sub.vbo, sub.ibo, sub.idxCount, sub.texId ? sub.texId : whiteTex_,
+                          objMvp, sub.cr, sub.cg, sub.cb, sub.ca, sub.alphaTest, inst.modelMat);
+        }
+    }
+
+    if (terrain_.field.hasWater)
+    {
+        float wy = terrain_.field.waterY;
+        float wv[4 * 8] = {
+            -400.0f, wy, -400.0f,    0, 1, 0, 0, 0,
+            wx + 400, wy, -400.0f,   0, 1, 0, 1, 0,
+            wx + 400, wy, wz + 400,  0, 1, 0, 1, 1,
+            -400.0f, wy, wz + 400,   0, 1, 0, 0, 1
+        };
+        uint16_t wi[6] = {0, 3, 1, 1, 3, 2};
+        float savedMvp[16];
+        std::memcpy(savedMvp, mvp_, sizeof(mvp_));
+        std::memcpy(mvp_, ortho, sizeof(mvp_));
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glDepthMask(GL_FALSE);
+        drawTexturedBatch(wv, wi, 6, whiteTex_, 0.12f, 0.38f, 0.68f, 0.62f, false, 4);
+        glDepthMask(GL_TRUE);
+        glDisable(GL_BLEND);
+        std::memcpy(mvp_, savedMvp, sizeof(mvp_));
+    }
+
+    glDisable(GL_DEPTH_TEST);
+    glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prevFbo);
+    glDeleteFramebuffers(1, &fbo);
+    glDeleteRenderbuffers(1, &rbo);
+    glViewport(prevVp[0], prevVp[1], prevVp[2], prevVp[3]);
+
+    if (terrain_.surveyTex) glDeleteTextures(1, &terrain_.surveyTex);
+    terrain_.surveyTex = tex;
+    terrain_.surveyIsFbo = true;
+}
+
+void Game::drawTerrain()
+{
+    if (!terrain_.loaded || !terrain_.vbo || !terrain_.ibo || terrain_.idxCount <= 0) return;
+    float amb = (cfg_.timeOfDay == 0) ? 1.0f : (cfg_.timeOfDay == 1 ? 0.52f : 0.20f);
+    float hPos[3] = {0, 0, 0}, hDir[3] = {0, 0, -1}, hRange = 80.0f, hPow = 0.0f;
+    if (!actors_.empty())
+    {
+        actors_[activeActor_].sim.computeHeadlightBeam(hPos, hDir, hRange, hPow);
+        if (hPow > 0.01f && cfg_.timeOfDay == 0) hPow *= 0.35f;
+    }
+    if (terrain_.useSplat && progTerr_)
+    {
+        glUseProgram(progTerr_);
+        glUniform3fv(locTerrHeadPos_, 1, hPos);
+        glUniform3fv(locTerrHeadDir_, 1, hDir);
+        glUniform1f(locTerrHeadRange_, hRange);
+    }
+    drawTerrainSurface(mvp_, amb, hPow);
+
+    // 3D-объекты карты (.tobj / .odef) с отсечением по конусу камеры (FOV) и дальностью по размеру
+    if (!terrain_.objects.empty())
+    {
+        const float aspect = (float)W_ / (float)std::max(H_, 1);
+        const float fovRad = (camMode_ == CAM_CINE ? cfg_.fov1stDeg : cfg_.fov3rdDeg) * 3.14159265f / 180.0f;
+        const float tanV = std::tan(fovRad * 0.5f), tanH = tanV * aspect;
+        const float secV = std::sqrt(1.0f + tanV * tanV), secH = std::sqrt(1.0f + tanH * tanH);
+        const int stride = 8 * sizeof(float);
+
+        glUseProgram(progTex_);
+        glActiveTexture(GL_TEXTURE0);
+        glUniform1i(locTexSamp_, 0);
+        glEnableVertexAttribArray(locTexPos_);
+        glEnableVertexAttribArray(locTexNorm_);
+        glEnableVertexAttribArray(locTexUV_);
+
+        transpIdx_.clear();
+        unsigned lastTex = 0xFFFFFFFFu;
+        for (int oi = 0; oi < (int)terrain_.objects.size(); oi++)
+        {
+            const auto& inst = terrain_.objects[oi];
+            if (inst.protoIdx < 0 || inst.protoIdx >= (int)terrain_.protos.size()) continue;
+            float dx = inst.cx - camEye_[0], dy = inst.cy - camEye_[1], dz = inst.cz - camEye_[2];
+            float d2 = dx * dx + dy * dy + dz * dz;
+            float lim = std::min(550.0f, 120.0f + inst.boundR * 12.0f) + inst.boundR;
+            if (d2 > lim * lim) continue;
+
+            float dotF = dx * camFwd_[0] + dy * camFwd_[1] + dz * camFwd_[2];
+            if (dotF < -(inst.boundR + 20.0f) || dotF > lim) continue;
+            float dotR = dx * camRight_[0] + dy * camRight_[1] + dz * camRight_[2];
+            if (std::fabs(dotR) > std::max(0.0f, dotF) * tanH + inst.boundR * secH + 10.0f) continue;
+            float dotU = dx * camUp_[0] + dy * camUp_[1] + dz * camUp_[2];
+            if (std::fabs(dotU) > std::max(0.0f, dotF) * tanV + inst.boundR * secV + 10.0f) continue;
+
+            float objMvp[16]; mul4(mvp_, inst.modelMat, objMvp);
+            glUniformMatrix4fv(locTexMvp_, 1, GL_FALSE, objMvp);
+            glUniformMatrix4fv(locTexModel_, 1, GL_FALSE, inst.modelMat);
+            bool hasTransp = false;
+            for (const auto& sub : terrain_.protos[inst.protoIdx].subs)
+            {
+                if (!sub.vbo || !sub.ibo || sub.idxCount <= 0) continue;
+                if (sub.transparent) { hasTransp = true; continue; }
+                unsigned tid = sub.texId ? sub.texId : whiteTex_;
+                if (tid != lastTex) { glBindTexture(GL_TEXTURE_2D, tid); lastTex = tid; }
+                glUniform4f(locTexCol_, sub.cr, sub.cg, sub.cb, sub.ca);
+                glUniform1f(locTexAlpha_, sub.alphaTest ? 1.0f : 0.0f);
+                glBindBuffer(GL_ARRAY_BUFFER, sub.vbo);
+                glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, sub.ibo);
+                glVertexAttribPointer(locTexPos_,  3, GL_FLOAT, GL_FALSE, stride, (const void*)0);
+                glVertexAttribPointer(locTexNorm_, 3, GL_FLOAT, GL_FALSE, stride, (const void*)(3 * sizeof(float)));
+                glVertexAttribPointer(locTexUV_,   2, GL_FLOAT, GL_FALSE, stride, (const void*)(6 * sizeof(float)));
+                glDrawElements(GL_TRIANGLES, sub.idxCount, GL_UNSIGNED_SHORT, (const void*)0);
+            }
+            if (hasTransp) transpIdx_.push_back(oi);
+        }
+
+        if (!transpIdx_.empty())
+        {
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+            glDepthMask(GL_FALSE);
+            for (int oi : transpIdx_)
+            {
+                const auto& inst = terrain_.objects[oi];
+                float objMvp[16]; mul4(mvp_, inst.modelMat, objMvp);
+                glUniformMatrix4fv(locTexMvp_, 1, GL_FALSE, objMvp);
+                glUniformMatrix4fv(locTexModel_, 1, GL_FALSE, inst.modelMat);
+                for (const auto& sub : terrain_.protos[inst.protoIdx].subs)
+                {
+                    if (!sub.vbo || !sub.ibo || sub.idxCount <= 0 || !sub.transparent) continue;
+                    unsigned tid = sub.texId ? sub.texId : whiteTex_;
+                    if (tid != lastTex) { glBindTexture(GL_TEXTURE_2D, tid); lastTex = tid; }
+                    glUniform4f(locTexCol_, sub.cr, sub.cg, sub.cb, std::min(sub.ca, 0.985f));
+                    glUniform1f(locTexAlpha_, 0.0f);
+                    glBindBuffer(GL_ARRAY_BUFFER, sub.vbo);
+                    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, sub.ibo);
+                    glVertexAttribPointer(locTexPos_,  3, GL_FLOAT, GL_FALSE, stride, (const void*)0);
+                    glVertexAttribPointer(locTexNorm_, 3, GL_FLOAT, GL_FALSE, stride, (const void*)(3 * sizeof(float)));
+                    glVertexAttribPointer(locTexUV_,   2, GL_FLOAT, GL_FALSE, stride, (const void*)(6 * sizeof(float)));
+                    glDrawElements(GL_TRIANGLES, sub.idxCount, GL_UNSIGNED_SHORT, (const void*)0);
+                }
+            }
+            glDepthMask(GL_TRUE);
+            glDisable(GL_BLEND);
+        }
+
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+        glDisableVertexAttribArray(locTexPos_);
+        glDisableVertexAttribArray(locTexNorm_);
+        glDisableVertexAttribArray(locTexUV_);
+    }
+
+    if (terrain_.field.hasWater)
+    {
+        float wx = terrain_.field.worldX, wz = terrain_.field.worldZ, wy = terrain_.field.waterY;
+        float wv[4 * 8] = {
+            -400.0f, wy, -400.0f,    0, 1, 0,  0, 0,
+            wx + 400, wy, -400.0f,   0, 1, 0,  1, 0,
+            wx + 400, wy, wz + 400,  0, 1, 0,  1, 1,
+            -400.0f, wy, wz + 400,   0, 1, 0,  0, 1
+        };
+        uint16_t wi[6] = {0, 3, 1, 1, 3, 2};
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glDepthMask(GL_FALSE);
+        drawTexturedBatch(wv, wi, 6, whiteTex_, 0.12f, 0.38f, 0.68f, 0.58f, false, 4);
+        glDepthMask(GL_TRUE);
+        glDisable(GL_BLEND);
+    }
+}
+
+void Game::rect(float x, float y, float w, float h, float r, float g, float b, float a)
+{
+    float v[6][6] = {
+        {x, y, r, g, b, a}, {x + w, y, r, g, b, a}, {x + w, y + h, r, g, b, a},
+        {x, y, r, g, b, a}, {x + w, y + h, r, g, b, a}, {x, y + h, r, g, b, a}};
+    uiVerts_.insert(uiVerts_.end(), &v[0][0], &v[0][0] + 36);
+}
+
+void Game::drawOutlineRect(float x, float y, float w, float h, float th, float r, float g, float b, float a)
+{
+    rect(x, y, w, th, r, g, b, a);
+    rect(x, y + h - th, w, th, r, g, b, a);
+    rect(x, y + th, th, std::max(0.0f, h - 2 * th), r, g, b, a);
+    rect(x + w - th, y + th, th, std::max(0.0f, h - 2 * th), r, g, b, a);
+}
+
+float Game::textWidth(const std::string& raw, float scale)
+{
+    if (font_.ready()) return font_.measureWidth(raw, scale);
+    std::string s = SanitizeAscii(raw);
+    return (float)stb_easy_font_width(const_cast<char*>(s.c_str())) * scale;
+}
+
+void Game::text(float x, float y, const std::string& raw, float scale, float r, float g, float b, float a)
+{
+    if (font_.ready())
+    {
+        font_.appendQuads(x, y, raw, scale, r, g, b, a, fontVerts_);
+        return;
+    }
+    std::string s = SanitizeAscii(raw);
+    static char buf[200000];
+    unsigned char col[4] = {255, 255, 255, 255};
+    size_t start = 0; float yy = y;
+    while (start <= s.size())
+    {
+        size_t nl = s.find('\n', start);
+        std::string line = s.substr(start, nl == std::string::npos ? std::string::npos : nl - start);
+        if (!line.empty())
+        {
+            int quads = stb_easy_font_print(0, 0, const_cast<char*>(line.c_str()), col, buf, sizeof(buf));
+            struct SV { float x, y, z; unsigned char c[4]; };
+            const SV* v = (const SV*)buf;
+            for (int q = 0; q < quads; q++)
+            {
+                const SV* p = v + q * 4;
+                const int idx[6] = {0, 1, 2, 0, 2, 3};
+                for (int k = 0; k < 6; k++)
+                {
+                    float vv[6] = {x + p[idx[k]].x * scale, yy + p[idx[k]].y * scale, r, g, b, a};
+                    uiVerts_.insert(uiVerts_.end(), vv, vv + 6);
+                }
+            }
+        }
+        yy += 12.0f * scale;
+        if (nl == std::string::npos) break;
+        start = nl + 1;
+    }
+}
+
+std::string Game::fit(const std::string& s, float maxw, float scale)
+{
+    if (textWidth(s, scale) <= maxw) return s;
+    std::string t = s;
+    while (TtfFont::utf8Len(t) > 2 && textWidth(t + "...", scale) > maxw) TtfFont::popUtf8Char(t);
+    return t + "...";
+}
+
+void Game::drawUiTex(unsigned texId, float x, float y, float w, float h,
+                     float r, float g, float b, float a, float u0, float v0, float u1, float v1)
+{
+    if (!texId || !progTexUI_ || !dynVbo_) return;
+    float q[6][8] = {
+        {x,     y,     u0, v0, r, g, b, a},
+        {x + w, y,     u1, v0, r, g, b, a},
+        {x + w, y + h, u1, v1, r, g, b, a},
+        {x,     y,     u0, v0, r, g, b, a},
+        {x + w, y + h, u1, v1, r, g, b, a},
+        {x,     y + h, u0, v1, r, g, b, a}
+    };
+    glDisable(GL_DEPTH_TEST);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glUseProgram(progTexUI_);
+    glUniform2f(locTUIScr_, (float)W_, (float)H_);
+    if (locTUIFlipY_ >= 0) glUniform1f(locTUIFlipY_, uiFlipY_);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, texId);
+    glUniform1i(locTUITex_, 0);
+    uploadDynVBO(&q[0][0], sizeof(q));
+    glEnableVertexAttribArray(locTUIPos_);
+    glEnableVertexAttribArray(locTUIUV_);
+    glEnableVertexAttribArray(locTUICol_);
+    glVertexAttribPointer(locTUIPos_, 2, GL_FLOAT, GL_FALSE, 8 * sizeof(float), (const void*)0);
+    glVertexAttribPointer(locTUIUV_,  2, GL_FLOAT, GL_FALSE, 8 * sizeof(float), (const void*)(2 * sizeof(float)));
+    glVertexAttribPointer(locTUICol_, 4, GL_FLOAT, GL_FALSE, 8 * sizeof(float), (const void*)(4 * sizeof(float)));
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+    glDisableVertexAttribArray(locTUIPos_);
+    glDisableVertexAttribArray(locTUIUV_);
+    glDisableVertexAttribArray(locTUICol_);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glDisable(GL_BLEND);
+}
+
+
+void Game::drawUiTexRot(unsigned texId, float cx, float cy, float w, float h, float angleDeg, float r, float g, float b, float a)
+{
+    if (!texId || !progTexUI_ || !dynVbo_) return;
+    float rad = angleDeg * 3.14159265359f / 180.0f;
+    float cs = std::cos(rad), sn = std::sin(rad);
+    float hw = w * 0.5f, hh = h * 0.5f;
+    auto rotPt = [&](float lx, float ly, float u, float v, float out[8]) {
+        out[0] = cx + lx * cs - ly * sn;
+        out[1] = cy + lx * sn + ly * cs;
+        out[2] = u; out[3] = v;
+        out[4] = r; out[5] = g; out[6] = b; out[7] = a;
+    };
+    float p0[8], p1[8], p2[8], p3[8];
+    rotPt(-hw, -hh, 0, 0, p0);
+    rotPt( hw, -hh, 1, 0, p1);
+    rotPt( hw,  hh, 1, 1, p2);
+    rotPt(-hw,  hh, 0, 1, p3);
+    float q[6][8];
+    std::memcpy(q[0], p0, 32); std::memcpy(q[1], p1, 32); std::memcpy(q[2], p2, 32);
+    std::memcpy(q[3], p0, 32); std::memcpy(q[4], p2, 32); std::memcpy(q[5], p3, 32);
+
+    glDisable(GL_DEPTH_TEST);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glUseProgram(progTexUI_);
+    glUniform2f(locTUIScr_, (float)W_, (float)H_);
+    if (locTUIFlipY_ >= 0) glUniform1f(locTUIFlipY_, uiFlipY_);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, texId);
+    glUniform1i(locTUITex_, 0);
+    uploadDynVBO(&q[0][0], sizeof(q));
+    glEnableVertexAttribArray(locTUIPos_);
+    glEnableVertexAttribArray(locTUIUV_);
+    glEnableVertexAttribArray(locTUICol_);
+    glVertexAttribPointer(locTUIPos_, 2, GL_FLOAT, GL_FALSE, 8 * sizeof(float), (const void*)0);
+    glVertexAttribPointer(locTUIUV_,  2, GL_FLOAT, GL_FALSE, 8 * sizeof(float), (const void*)(2 * sizeof(float)));
+    glVertexAttribPointer(locTUICol_, 4, GL_FLOAT, GL_FALSE, 8 * sizeof(float), (const void*)(4 * sizeof(float)));
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+    glDisableVertexAttribArray(locTUIPos_);
+    glDisableVertexAttribArray(locTUIUV_);
+    glDisableVertexAttribArray(locTUICol_);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glDisable(GL_BLEND);
+}
+
+void Game::ensureDashAssets()
+{
+    if (!gfxReady_ || dash_.tried) return;
+    dash_.tried = true;
+    auto ld = [](const char* name) -> unsigned {
+        std::string raw;
+        if (!ReadBuiltinAsset(std::string("ror_res/dashboards/") + name, raw)) return 0;
+        int w = 0, h = 0; bool a = false; std::vector<uint8_t> rgba;
+        if (!tex::DecodeImage(raw.data(), raw.size(), w, h, a, rgba)) return 0;
+        return tex::UploadTextureGL(w, h, rgba);
+    };
+    dash_.speedo    = ld("speedo200_analog.png");
+    dash_.tacho4k   = ld("rpm_gauge_4000.png");
+    dash_.tacho8k   = ld("rpm_gauge_8000.png");
+    dash_.needle    = ld("redneedle_v2.png");
+    dash_.needleCap = ld("needle_prt2.png");
+    dash_.rddBg       = ld("rdd_dash_bg.png");
+    dash_.rddOriginal = ld("rdd_original.png");
+    dash_.rddTacho4k  = ld("rdd_tacho_3k.png");
+    dash_.rddTacho7k  = ld("rdd_tacho_7k.png");
+    dash_.rddSpeedo   = ld("rdd_speedo_140kph.png");
+    dash_.rddNeedle   = ld("rdd_needle.png");
+    dash_.pbrakeOff = ld("pbrake_v2-off.png");        dash_.pbrakeOn = ld("pbrake_v2-on.png");
+    dash_.battOff   = ld("batt_v2-off.png");          dash_.battOn   = ld("batt_v2-on.png");
+    dash_.ignOff    = ld("ign_v2-off.png");           dash_.ignOn    = ld("ign_v2-on.png");
+    dash_.hlOff     = ld("headlights-off.png");       dash_.hlOn     = ld("headlights-on.png");
+    dash_.hbOff     = ld("highbeams-off.png");        dash_.hbOn     = ld("highbeams-on.png");
+    dash_.fogOff    = ld("foglights_front-off.png");  dash_.fogOn    = ld("foglights_front-on.png");
+    dash_.blLOff    = ld("turn_signal_left-off.png"); dash_.blLOn    = ld("turn_signal_left-on.png");
+    dash_.blROff    = ld("turn_signal_right-off.png");dash_.blROn    = ld("turn_signal_right-on.png");
+    dash_.absOff    = ld("antilockbrake_v2-0.png");   dash_.absOn    = ld("antilockbrake_v2-2.png");
+    dash_.tcOff     = ld("tractioncontrol-0.png");    dash_.tcOn     = ld("tractioncontrol-2.png");
+    dash_.lockOff   = ld("locked_v2-0.png");          dash_.lockOn   = ld("locked_v2-1.png");
+}
+
+unsigned Game::getModThumb(const ModEntry& e)
+{
+    if (!gfxReady_ || e.miniImage.empty()) return 0;
+    std::string key = e.source + "|" + e.miniImage;
+    auto it = localThumbs_.find(key);
+    if (it != localThumbs_.end()) return it->second;
+    if (thumbLoadsThisFrame_ >= 2) return 0;
+    thumbLoadsThisFrame_++;
+    if (localThumbs_.size() > 64) localThumbs_.clear();
+    std::string raw;
+    unsigned tid = 0;
+    if (ReadModAsset(e, e.miniImage, raw))
+    {
+        int w = 0, h = 0; bool a = false; std::vector<uint8_t> rgba;
+        if (tex::DecodeImage(raw.data(), raw.size(), w, h, a, rgba))
+        {
+            while (w > 128 || h > 128) tex::Downsample2x(w, h, rgba);
+            tid = tex::UploadTextureGL(w, h, rgba);
+        }
+    }
+    localThumbs_[key] = tid;
+    return tid;
+}
+
+unsigned Game::getRepoThumb(int itemId, const std::string& url)
+{
+    if (!gfxReady_ || itemId <= 0 || url.empty()) return 0;
+    auto it = repoThumbs_.find(itemId);
+    if (it != repoThumbs_.end()) return it->second;
+    repo_.requestThumb(itemId, url);
+    return 0;
+}
+
+
+void Game::updateRenderdashFBO(Actor& a)
+{
+    if (!gfxReady_ || !a.usesRenderdash || !progTexUI_ || !dynVbo_) return;
+    ensureDashAssets();
+
+    const int W = 1024, H = 512;
+    if (!a.renderdashFboTex)
+    {
+        glGenTextures(1, &a.renderdashFboTex);
+        glBindTexture(GL_TEXTURE_2D, a.renderdashFboTex);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, W, H, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glBindTexture(GL_TEXTURE_2D, 0);
+    }
+
+    GLint prevVp[4] = {0, 0, W_, H_};
+    glGetIntegerv(GL_VIEWPORT, prevVp);
+    GLint prevFbo = 0;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
+
+    GLuint fbo = 0;
+    glGenFramebuffers(1, &fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, a.renderdashFboTex, 0);
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+    {
+        glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prevFbo);
+        glDeleteFramebuffers(1, &fbo);
+        return;
+    }
+
+    int savedW = W_, savedH = H_; float savedFlip = uiFlipY_;
+    W_ = W; H_ = H; uiFlipY_ = -1.0f;
+    glViewport(0, 0, W, H);
+    glDisable(GL_DEPTH_TEST);
+    glClearColor(0.06f, 0.06f, 0.08f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+
+    if (dash_.rddOriginal)
+        drawUiTex(dash_.rddOriginal, 0, 0, (float)W, (float)H, 1, 1, 1, 1);
+    if (dash_.rddBg)
+        drawUiTex(dash_.rddBg, 0, 256, 512, 256, 1, 1, 1, 1);
+
+    unsigned tBg = a.rdTachoBgTex ? a.rdTachoBgTex : ((a.sim.hasEngine() && a.sim.engineMaxRpm() <= 4500.0f && dash_.rddTacho4k) ? dash_.rddTacho4k : dash_.rddTacho7k);
+    unsigned sBg = a.rdSpeedoBgTex ? a.rdSpeedoBgTex : dash_.rddSpeedo;
+    if (tBg) drawUiTex(tBg, 51.0f, 261.0f, 184.0f, 184.0f, 1, 1, 1, 1);
+    if (sBg) drawUiTex(sBg, 256.5f, 261.0f, 184.0f, 184.0f, 1, 1, 1, 1);
+
+    unsigned ndl = dash_.rddNeedle ? dash_.rddNeedle : dash_.needle;
+    if (ndl)
+    {
+        float maxRpm = a.sim.hasEngine() ? std::max(1000.0f, a.sim.engineMaxRpm()) : 7950.0f;
+        float rpmFrac = a.sim.hasEngine() ? std::max(0.0f, std::min(1.0f, a.sim.engineRpm() / maxRpm)) : 0.0f;
+        float rAng = -121.5f + (118.0f + 121.5f) * rpmFrac;
+        drawUiTexRot(ndl, 51.0f + 92.0f, 261.0f + 92.0f, 153.0f, 153.0f, rAng);
+
+        float spdMax = std::max(20.0f, a.sim.speedoMaxKph());
+        const auto& st = a.sim.stats();
+        float spKmh = std::hypot(st.vel_x, st.vel_z) * 3.6f;
+        float spFrac = std::max(0.0f, std::min(1.0f, spKmh / spdMax));
+        float sAng = -140.0f + (137.0f + 140.0f) * spFrac;
+        drawUiTexRot(ndl, 256.5f + 92.0f, 261.0f + 92.0f, 153.0f, 153.0f, sAng);
+    }
+
+    W_ = savedW; H_ = savedH; uiFlipY_ = savedFlip;
+    glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prevFbo);
+    glDeleteFramebuffers(1, &fbo);
+    glViewport(prevVp[0], prevVp[1], prevVp[2], prevVp[3]);
+}
+
+
+void Game::updateVideoCamerasFBO(Actor& a)
+{
+    if (!gfxReady_ || a.model.videocameras.empty() || !progTex_) return;
+    const auto& nodes = a.sim.nodes();
+    if (nodes.empty()) return;
+    if (a.vcamTex.size() < a.model.videocameras.size()) a.vcamTex.resize(a.model.videocameras.size(), 0);
+
+    vcamFrameCtr_++;
+    GLint prevVp[4] = {0, 0, W_, H_};
+    glGetIntegerv(GL_VIEWPORT, prevVp);
+    GLint prevFbo = 0;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
+    float savedMvp[16]; std::memcpy(savedMvp, mvp_, sizeof(mvp_));
+
+    for (size_t vi = 0; vi < a.model.videocameras.size(); vi++)
+    {
+        const auto& vc = a.model.videocameras[vi];
+        if (vc.cam_mode == -3) continue;
+        if (vc.cam_mode == -1 && camMode_ == CAM_CINE) continue;
+        if (vc.cam_mode >= 0 && (camMode_ != CAM_CINE || (int)cineIdx_ != vc.cam_mode)) continue;
+        if (((vcamFrameCtr_ + (int)vi) & 1) != 0 && a.vcamTex[vi] != 0) continue;
+        if (vc.ref < 0 || vc.left < 0 || vc.bottom < 0 || vc.alt_ref < 0) continue;
+
+        const int VW = 256, VH = 128;
+        if (!a.vcamTex[vi])
+        {
+            glGenTextures(1, &a.vcamTex[vi]);
+            glBindTexture(GL_TEXTURE_2D, a.vcamTex[vi]);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, VW, VH, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glBindTexture(GL_TEXTURE_2D, 0);
+        }
+
+        GLuint rbo = 0, fbo = 0;
+        glGenRenderbuffers(1, &rbo);
+        glBindRenderbuffer(GL_RENDERBUFFER, rbo);
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, VW, VH);
+        glGenFramebuffers(1, &fbo);
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, a.vcamTex[vi], 0);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, rbo);
+        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+        {
+            glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prevFbo);
+            glDeleteFramebuffers(1, &fbo); glDeleteRenderbuffers(1, &rbo);
+            continue;
+        }
+
+        mini::V3 pC = nodes[vc.ref].pos, pZ = nodes[vc.left].pos, pY = nodes[vc.bottom].pos;
+        mini::V3 dz = pC - pZ, dy = pC - pY;
+        mini::V3 nrm = mini::norm(mini::cross(dz * -1.0f, dy * -1.0f));
+        mini::V3 up  = mini::norm(dy);
+        mini::V3 pos = nodes[vc.alt_ref].pos + nrm * vc.ox + dy * vc.oy + dz * vc.oz;
+        if (vc.rx != 0.0f || vc.ry != 0.0f || vc.rz != 0.0f)
+        {
+            ogremesh::M3 rm = ogremesh::EulerDegZYX(vc.rx, vc.ry, vc.rz);
+            mini::V3 right = mini::norm(mini::cross(nrm, up));
+            ogremesh::M3 base{right, up, nrm};
+            mini::V3 d2 = base.mul(rm.mul({0, 0, 1}));
+            nrm = mini::norm(d2);
+            up  = mini::norm(base.mul(rm.mul({0, 1, 0})));
+        }
+
+        mini::V3 lookDir = nrm;
+        if (vc.role == 1 || vc.role == 2)
+        {
+            mini::V3 camP{camEye_[0], camEye_[1], camEye_[2]};
+            mini::V3 inc = mini::norm(pos - camP);
+            lookDir = mini::norm(inc - nrm * (2.0f * mini::dot(inc, nrm)));
+        }
+
+        float P[16], V[16];
+        perspective(vc.fov * 3.14159265f / 180.0f, (float)VW / (float)VH, vc.near_clip, vc.far_clip, P);
+        P[5] = -P[5];
+        if (vc.role == 1) P[0] = -P[0];
+        float eyeV[3] = {pos.x, pos.y, pos.z};
+        float ctrV[3] = {pos.x + lookDir.x * 10.0f, pos.y + lookDir.y * 10.0f, pos.z + lookDir.z * 10.0f};
+        float upV[3]  = {up.x, up.y, up.z};
+        lookAt(eyeV, ctrV, upV, V);
+        mul4(P, V, mvp_);
+
+        glViewport(0, 0, VW, VH);
+        glEnable(GL_DEPTH_TEST);
+        glDepthFunc(GL_LEQUAL);
+        if (cfg_.timeOfDay == 0) glClearColor(0.55f, 0.74f, 0.92f, 1);
+        else if (cfg_.timeOfDay == 1) glClearColor(0.42f, 0.28f, 0.36f, 1);
+        else glClearColor(0.03f, 0.04f, 0.08f, 1);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
+        if (terrain_.loaded)
+        {
+            drawTerrainSurface(mvp_, cfg_.timeOfDay == 0 ? 1.0f : (cfg_.timeOfDay == 1 ? 0.52f : 0.20f), 0.0f);
+        }
+        else
+        {
+            float R = 600.0f;
+            float g[6][6] = {
+                {-R,0,-R,0.30f,0.46f,0.28f}, {R,0,-R,0.30f,0.46f,0.28f}, {R,0,R,0.30f,0.46f,0.28f},
+                {-R,0,-R,0.30f,0.46f,0.28f}, {R,0,R,0.30f,0.46f,0.28f}, {-R,0,R,0.30f,0.46f,0.28f}
+            };
+            glUseProgram(prog3d_);
+            glUniformMatrix4fv(loc3Mvp_, 1, GL_FALSE, mvp_);
+            uploadDynVBO(&g[0][0], sizeof(g));
+            glEnableVertexAttribArray(loc3Pos_); glEnableVertexAttribArray(loc3Col_);
+            glVertexAttribPointer(loc3Pos_, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (const void*)0);
+            glVertexAttribPointer(loc3Col_, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (const void*)(3 * sizeof(float)));
+            glDrawArrays(GL_TRIANGLES, 0, 6);
+            glDisableVertexAttribArray(loc3Pos_); glDisableVertexAttribArray(loc3Col_);
+            glBindBuffer(GL_ARRAY_BUFFER, 0);
+        }
+
+        glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prevFbo);
+        glDeleteFramebuffers(1, &fbo);
+        glDeleteRenderbuffers(1, &rbo);
+    }
+
+    std::memcpy(mvp_, savedMvp, sizeof(mvp_));
+    glViewport(prevVp[0], prevVp[1], prevVp[2], prevVp[3]);
+}
+
+void Game::stepAndDrawParticles(double dt)
+{
+    if (!glowTex_) return;
+    float fdt = (float)std::min(dt, 0.05);
+    static uint32_t rng = 424242u;
+    auto rnd = [&]() { rng = rng * 1664525u + 1013904223u; return (float)(rng >> 8) / 16777216.0f; };
+
+    for (Actor& a : actors_)
+    {
+        if (a.unstable) continue;
+        const auto& nodes = a.sim.nodes();
+        if (!a.model.exhausts.empty() && a.sim.hasEngine() && a.sim.engineRunning())
+        {
+            a.exhaustAccum += fdt * (12.0f + 22.0f * a.sim.injectorRatio());
+            while (a.exhaustAccum >= 1.0f)
+            {
+                a.exhaustAccum -= 1.0f;
+                if (particles_.size() >= 180) break;
+                for (const auto& ex : a.model.exhausts)
+                {
+                    if (ex.ref < 0 || ex.dir < 0 || ex.ref >= (int)nodes.size() || ex.dir >= (int)nodes.size()) continue;
+                    mini::V3 p = nodes[ex.ref].pos;
+                    mini::V3 d = mini::norm(p - nodes[ex.dir].pos);
+                    float sp = 1.4f + 2.4f * a.sim.injectorRatio();
+                    particles_.push_back({
+                        p.x, p.y, p.z,
+                        d.x * sp + (rnd() - 0.5f) * 0.45f, d.y * sp + 0.45f + rnd() * 0.35f, d.z * sp + (rnd() - 0.5f) * 0.45f,
+                        0.0f, 0.85f + rnd() * 0.55f, 0.24f + 0.16f * a.sim.injectorRatio(),
+                        0.28f, 0.30f, 0.33f, 0.24f + 0.22f * a.sim.injectorRatio()
+                    });
+                }
+            }
+        }
+        if (!a.model.particles.empty())
+        {
+            a.particleAccum += fdt * 10.0f;
+            while (a.particleAccum >= 1.0f)
+            {
+                a.particleAccum -= 1.0f;
+                if (particles_.size() >= 180) break;
+                for (const auto& pt : a.model.particles)
+                {
+                    if (pt.emitter < 0 || pt.ref < 0 || pt.emitter >= (int)nodes.size() || pt.ref >= (int)nodes.size()) continue;
+                    mini::V3 p = nodes[pt.emitter].pos;
+                    mini::V3 d = mini::norm(p - nodes[pt.ref].pos);
+                    particles_.push_back({
+                        p.x, p.y, p.z,
+                        d.x * 2.0f + (rnd() - 0.5f) * 0.5f, d.y * 2.0f + 0.6f, d.z * 2.0f + (rnd() - 0.5f) * 0.5f,
+                        0.0f, 1.0f, 0.35f, 0.65f, 0.65f, 0.68f, 0.28f
+                    });
+                }
+            }
+        }
+    }
+
+    for (size_t i = 0; i < particles_.size(); )
+    {
+        auto& p = particles_[i];
+        p.life += fdt;
+        if (p.life >= p.maxLife) { particles_[i] = particles_.back(); particles_.pop_back(); continue; }
+        p.x += p.vx * fdt; p.y += p.vy * fdt; p.z += p.vz * fdt;
+        p.vx *= 0.985f; p.vz *= 0.985f; p.vy += 0.35f * fdt;
+        i++;
+    }
+    if (particles_.empty()) return;
+
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glDepthMask(GL_FALSE);
+    glUseProgram(progTex_);
+    glUniform1f(locTexEmissive_, 1.0f);
+    for (const auto& p : particles_)
+    {
+        float t = p.life / p.maxLife;
+        float hs = p.sz * (1.0f + t * 2.2f) * 0.5f;
+        float alpha = p.a * (1.0f - t);
+        float rx = camRight_[0] * hs, ry = camRight_[1] * hs, rz = camRight_[2] * hs;
+        float ux = camUp_[0] * hs, uy = camUp_[1] * hs, uz = camUp_[2] * hs;
+        float v[32] = {
+            p.x-rx-ux, p.y-ry-uy, p.z-rz-uz, 0,1,0, 0,0,  p.x+rx-ux, p.y+ry-uy, p.z+rz-uz, 0,1,0, 1,0,
+            p.x+rx+ux, p.y+ry+uy, p.z+rz+uz, 0,1,0, 1,1,  p.x-rx+ux, p.y-ry+uy, p.z-rz+uz, 0,1,0, 0,1
+        };
+        uint16_t idx[6] = {0, 1, 2, 0, 2, 3};
+        drawTexturedBatch(v, idx, 6, glowTex_, p.r, p.g, p.b, alpha, false, 4);
+    }
+    glUniform1f(locTexEmissive_, 0.0f);
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
+}
+
+void Game::drawTuneOverlay()
+{
+    if (tuneVehIdx_ < 0 || tuneVehIdx_ >= (int)scan_.entries.size()) { tuneVehIdx_ = -1; return; }
+    bool ru = cfg_.langRu;
+    float m = 24.0f * sc_;
+    float pw = std::min(560.0f * sc_, W_ - 2 * m);
+    float ph = std::min(380.0f * sc_, H_ - 2 * m);
+    float px = (W_ - pw) * 0.5f, py = (H_ - ph) * 0.5f;
+
+    rect(0, 0, (float)W_, (float)H_, 0.02f, 0.03f, 0.05f, 0.65f);
+    rect(px, py, pw, ph, 0.06f, 0.09f, 0.14f, 0.97f);
+    drawOutlineRect(px, py, pw, ph, 1.8f * sc_, 0.25f, 0.72f, 0.95f, 0.92f);
+
+    const ModEntry& me = scan_.entries[tuneVehIdx_];
+    text(px + 14 * sc_, py + 12 * sc_, fit(me.title.empty() ? me.label : me.title, pw - 120 * sc_, 1.55f * sc_), 1.55f * sc_, 1, 1, 1);
+
+    float ry = py + 52 * sc_;
+    if (!me.sectionConfigs.empty())
+    {
+        text(px + 16 * sc_, ry + 7 * sc_, TrStr(ru, "Config / Section:", "Конфигурация:"), 1.35f * sc_, 0.8f, 0.9f, 1.0f);
+        ry += 38 * sc_;
+    }
+    if (!me.skinIndices.empty())
+    {
+        text(px + 16 * sc_, ry + 7 * sc_, TrStr(ru, "Paint / Skin:", "Скин:"), 1.35f * sc_, 0.8f, 0.9f, 1.0f);
+        ry += 38 * sc_;
+    }
+    if (!me.tuneupIndices.empty())
+    {
+        text(px + 16 * sc_, ry + 7 * sc_, TrStr(ru, "Tuneup Preset:", "Тюнинг-пресет:"), 1.35f * sc_, 0.8f, 0.9f, 1.0f);
+        ry += 38 * sc_;
+    }
+    if (!me.addonIndices.empty())
+    {
+        text(px + 16 * sc_, ry + 4 * sc_, TrStr(ru, "Addon Parts (tap to toggle):", "Детали AddonParts:"), 1.3f * sc_, 0.45f, 0.88f, 0.96f);
+    }
+}
+
+void Game::drawRorDashboard()
+{
+    if (actors_.empty() || showMap_) return;
+    ensureDashAssets();
+    if (!dash_.speedo || !dash_.needle) return;
+
+    const Actor& cur = actors_[activeActor_];
+    float m = 12.0f * sc_;
+    float bs = cfg_.btnScale;
+    float pad = 10.0f * sc_;
+    float S = std::min(90.0f * sc_ * bs, std::min(W_ * 0.14f, H_ * 0.25f));
+    float gh = S * 1.65f, bh = S * 1.15f;
+    float gearTop = H_ - m - bh - pad * 0.8f - S * 0.68f;
+    float gasTop = H_ - m - gh;
+
+    float topH = std::max(26.0f * sc_, 34.0f * sc_ * std::min(1.1f, bs));
+    float row2y = m + topH + pad * 0.55f;
+    float topLim = row2y + topH + 8.0f * sc_;
+    float botLim = std::min(gearTop, gasTop) - 8.0f * sc_;
+    float availH = std::max(54.0f * sc_, botLim - topLim);
+
+    float spSz = std::min(106.0f * sc_, std::min(W_ * 0.16f, availH * 0.96f));
+    float rpmSz = spSz * 0.82f;
+    float gap = 6.0f * sc_;
+    float cmdOff = showCmdPanel_ ? (std::min(W_ * 0.40f, 225.0f * sc_) + 12.0f * sc_) : 0.0f;
+    float spX = std::max(W_ * 0.42f, W_ - m - spSz - cmdOff);
+    float spY = topLim + (availH - spSz) * 0.5f;
+    float rpmX = spX - gap - rpmSz;
+    float rpmY = spY + (spSz - rpmSz) * 0.5f;
+
+    flushUI();
+
+    bool hasEng = cur.sim.hasEngine();
+    bool lowRpm = hasEng && (cur.sim.engineMaxRpm() <= 4500.0f);
+    unsigned tachoTex = (lowRpm && dash_.tacho4k) ? dash_.tacho4k : dash_.tacho8k;
+    float maxRpmScale = lowRpm ? 4000.0f : 8000.0f;
+    if (tachoTex)
+    {
+        drawUiTex(tachoTex, rpmX, rpmY, rpmSz, rpmSz, 1, 1, 1, 0.94f);
+        float rpmFrac = hasEng ? std::max(0.0f, std::min(1.0f, cur.sim.engineRpm() / maxRpmScale)) : 0.0f;
+        float rAng = -130.0f + 260.0f * rpmFrac;
+        drawUiTexRot(dash_.needle, rpmX + rpmSz * 0.5f, rpmY + rpmSz * 0.5f, rpmSz * 0.96f, rpmSz * 0.96f, rAng);
+        if (dash_.needleCap)
+        {
+            float cs = rpmSz * 0.12f;
+            drawUiTex(dash_.needleCap, rpmX + (rpmSz - cs) * 0.5f, rpmY + (rpmSz - cs) * 0.5f, cs, cs);
+        }
+
+        float lsz = rpmSz * 0.14f;
+        int hl = cur.sim.headlightMode();
+        if (dash_.hbOff)  drawUiTex(hl >= 2 ? dash_.hbOn : dash_.hbOff, rpmX + rpmSz * 0.49f, rpmY + rpmSz * 0.24f, lsz, lsz);
+        if (dash_.fogOff) drawUiTex(cur.sim.foglights() ? dash_.fogOn : dash_.fogOff, rpmX + rpmSz * 0.32f, rpmY + rpmSz * 0.24f, lsz, lsz);
+        if (dash_.lockOff)drawUiTex((cur.sim.anyDiffLocked() || cur.sim.anyLinkLocked()) ? dash_.lockOn : dash_.lockOff, rpmX + rpmSz * 0.25f, rpmY + rpmSz * 0.41f, lsz, lsz);
+        if (dash_.absOff) drawUiTex(cur.sim.albActive() ? dash_.absOn : dash_.absOff, rpmX + rpmSz * 0.53f, rpmY + rpmSz * 0.65f, lsz, lsz);
+        if (dash_.tcOff)  drawUiTex(cur.sim.tcActive() ? dash_.tcOn : dash_.tcOff, rpmX + rpmSz * 0.33f, rpmY + rpmSz * 0.65f, lsz, lsz);
+    }
+
+    drawUiTex(dash_.speedo, spX, spY, spSz, spSz, 1, 1, 1, 0.94f);
+    {
+        float spFrac = std::max(0.0f, std::min(1.0f, speedKmh_ / 200.0f));
+        float sAng = -128.4f + (128.7f + 128.4f) * spFrac;
+        drawUiTexRot(dash_.needle, spX + spSz * 0.5f, spY + spSz * 0.5f, spSz * 0.98f, spSz * 0.98f, sAng);
+        if (dash_.needleCap)
+        {
+            float cs = spSz * 0.13f;
+            drawUiTex(dash_.needleCap, spX + (spSz - cs) * 0.5f, spY + (spSz - cs) * 0.5f, cs, cs);
+        }
+
+        float lsz = spSz * 0.14f;
+        int bl = cur.sim.blinkMode();
+        bool blPulse = std::fmod(lightAnimSec_, 0.8) < 0.4;
+        bool blL = (bl == 1 || bl == 3) && blPulse;
+        bool blR = (bl == 2 || bl == 3) && blPulse;
+        if (dash_.pbrakeOff) drawUiTex(cur.sim.controls.handbrake ? dash_.pbrakeOn : dash_.pbrakeOff, spX + spSz * 0.40f, spY + spSz * 0.17f, lsz * 1.2f, lsz * 1.2f);
+        if (dash_.battOff)   drawUiTex((hasEng && cur.sim.engineContact() && !cur.sim.engineRunning()) ? dash_.battOn : dash_.battOff, spX + spSz * 0.43f, spY + spSz * 0.30f, lsz, lsz);
+        if (dash_.blLOff)    drawUiTex(blL ? dash_.blLOn : dash_.blLOff, spX + spSz * 0.27f, spY + spSz * 0.30f, lsz * 0.9f, lsz * 1.1f);
+        if (dash_.blROff)    drawUiTex(blR ? dash_.blROn : dash_.blROff, spX + spSz * 0.61f, spY + spSz * 0.30f, lsz * 0.9f, lsz * 1.1f);
+        if (dash_.hlOff)     drawUiTex(cur.sim.headlightMode() >= 1 ? dash_.hlOn : dash_.hlOff, spX + spSz * 0.25f, spY + spSz * 0.55f, lsz, lsz);
+        if (dash_.ignOff)    drawUiTex((hasEng && cur.sim.engineContact()) ? dash_.ignOn : dash_.ignOff, spX + spSz * 0.62f, spY + spSz * 0.43f, lsz, lsz);
+    }
+
+    char sb[24];
+    std::snprintf(sb, sizeof(sb), "%.0f", speedKmh_);
+    float ts = 1.08f * sc_;
+    text(spX + (spSz - textWidth(sb, ts)) * 0.5f, spY + spSz * 0.70f, sb, ts, 0.95f, 0.97f, 1.0f);
+    if (hasEng)
+    {
+        int g = cur.sim.gear();
+        std::string gs = g < 0 ? "R" : (g == 0 ? "N" : std::to_string(g));
+        float gts = 1.25f * sc_;
+        text(rpmX + (rpmSz - textWidth(gs, gts)) * 0.5f, rpmY + rpmSz * 0.72f, gs, gts, 1.0f, 0.85f, 0.25f);
+    }
+}
+void Game::flushUI()
+{
+    if (uiVerts_.empty() && fontVerts_.empty()) return;
+    glDisable(GL_DEPTH_TEST);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    if (!uiVerts_.empty() && dynVbo_)
+    {
+        glUseProgram(progUI_);
+        glUniform2f(locUIScr_, (float)W_, (float)H_);
+        uploadDynVBO(uiVerts_.data(), uiVerts_.size() * sizeof(float));
+        glEnableVertexAttribArray(locUIPos_);
+        glEnableVertexAttribArray(locUICol_);
+        glVertexAttribPointer(locUIPos_, 2, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (const void*)0);
+        glVertexAttribPointer(locUICol_, 4, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (const void*)(2 * sizeof(float)));
+        glDrawArrays(GL_TRIANGLES, 0, (int)(uiVerts_.size() / 6));
+        glDisableVertexAttribArray(locUIPos_);
+        glDisableVertexAttribArray(locUICol_);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+        uiVerts_.clear();
+    }
+    if (!fontVerts_.empty() && font_.ready() && progTexUI_ && dynVbo_)
+    {
+        glUseProgram(progTexUI_);
+        glUniform2f(locTUIScr_, (float)W_, (float)H_);
+    if (locTUIFlipY_ >= 0) glUniform1f(locTUIFlipY_, uiFlipY_);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, font_.tex);
+        glUniform1i(locTUITex_, 0);
+        uploadDynVBO(fontVerts_.data(), fontVerts_.size() * sizeof(float));
+        glEnableVertexAttribArray(locTUIPos_);
+        glEnableVertexAttribArray(locTUIUV_);
+        glEnableVertexAttribArray(locTUICol_);
+        glVertexAttribPointer(locTUIPos_, 2, GL_FLOAT, GL_FALSE, 8 * sizeof(float), (const void*)0);
+        glVertexAttribPointer(locTUIUV_,  2, GL_FLOAT, GL_FALSE, 8 * sizeof(float), (const void*)(2 * sizeof(float)));
+        glVertexAttribPointer(locTUICol_, 4, GL_FLOAT, GL_FALSE, 8 * sizeof(float), (const void*)(4 * sizeof(float)));
+        glDrawArrays(GL_TRIANGLES, 0, (int)(fontVerts_.size() / 8));
+        glDisableVertexAttribArray(locTUIPos_);
+        glDisableVertexAttribArray(locTUIUV_);
+        glDisableVertexAttribArray(locTUICol_);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+        fontVerts_.clear();
+    }
+    glDisable(GL_BLEND);
+}
+
+void Game::line3(float x0, float y0, float z0, float x1, float y1, float z1, float r, float g, float b)
+{
+    float v[12] = {x0, y0, z0, r, g, b, x1, y1, z1, r, g, b};
+    lineVerts_.insert(lineVerts_.end(), v, v + 12);
+}
+
+void Game::tri3(const float* a, const float* b, const float* c, float r, float g, float bl)
+{
+    const float* v[3] = {a, b, c};
+    for (const float* p : v) { float t[6] = {p[0], p[1], p[2], r, g, bl}; triVerts_.insert(triVerts_.end(), t, t + 6); }
+}
+
+void Game::diamond3(float x, float y, float z, float rad, float r, float g, float b)
+{
+    float top[3] = {x, y + rad, z}, bot[3] = {x, y - rad, z};
+    float p[4][3] = {{x + rad, y, z}, {x, y, z + rad}, {x - rad, y, z}, {x, y, z - rad}};
+    for (int i = 0; i < 4; i++)
+    {
+        int j = (i + 1) & 3;
+        line3(top[0], top[1], top[2], p[i][0], p[i][1], p[i][2], r, g, b);
+        line3(bot[0], bot[1], bot[2], p[i][0], p[i][1], p[i][2], r, g, b);
+        line3(p[i][0], p[i][1], p[i][2], p[j][0], p[j][1], p[j][2], r, g, b);
+    }
+}
+
+void Game::flushTris()
+{
+    if (triVerts_.empty()) return;
+    glUseProgram(prog3d_);
+    glUniformMatrix4fv(loc3Mvp_, 1, GL_FALSE, mvp_);
+    if (dynVbo_)
+    {
+        uploadDynVBO(triVerts_.data(), triVerts_.size() * sizeof(float));
+        glEnableVertexAttribArray(loc3Pos_);
+        glEnableVertexAttribArray(loc3Col_);
+        glVertexAttribPointer(loc3Pos_, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (const void*)0);
+        glVertexAttribPointer(loc3Col_, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (const void*)(3 * sizeof(float)));
+        glEnable(GL_POLYGON_OFFSET_FILL); glPolygonOffset(1.0f, 1.0f);
+        glDrawArrays(GL_TRIANGLES, 0, (int)(triVerts_.size() / 6));
+        glDisable(GL_POLYGON_OFFSET_FILL);
+        glDisableVertexAttribArray(loc3Pos_);
+        glDisableVertexAttribArray(loc3Col_);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+    }
+    triVerts_.clear();
+}
+
+bool Game::projectWorld(float wx, float wy, float wz, float& sx, float& sy, float& dist) const
+{
+    float cx = mvp_[0] * wx + mvp_[4] * wy + mvp_[8] * wz + mvp_[12];
+    float cy = mvp_[1] * wx + mvp_[5] * wy + mvp_[9] * wz + mvp_[13];
+    float cw = mvp_[3] * wx + mvp_[7] * wy + mvp_[11] * wz + mvp_[15];
+    if (cw <= 0.2f) return false;
+    sx = (cx / cw + 1.0f) * 0.5f * (float)W_;
+    sy = (1.0f - cy / cw) * 0.5f * (float)H_;
+    float dx = wx - camEye_[0], dy = wy - camEye_[1], dz = wz - camEye_[2];
+    dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+    return true;
+}
+
+int Game::pickNode(const Actor& a, float px, float py, float maxRad, float& outSX, float& outSY, float& outDist) const
+{
+    int best = -1;
+    float bestScore = maxRad * maxRad + 1e6f;
+    const float maxR2 = maxRad * maxRad;
+    const auto& nodes = a.sim.nodes();
+    for (size_t i = 0; i < nodes.size(); i++)
+    {
+        float sx, sy, dist;
+        if (!projectWorld(nodes[i].pos.x, nodes[i].pos.y, nodes[i].pos.z, sx, sy, dist)) continue;
+        float dx = sx - px, dy = sy - py;
+        float d2 = dx * dx + dy * dy;
+        if (d2 > maxR2) continue;
+        float score = d2 + dist * 3.0f;
+        if (score < bestScore)
+        {
+            bestScore = score;
+            best = (int)i;
+            outSX = sx; outSY = sy; outDist = dist;
+        }
+    }
+    return best;
+}
+
+mini::V3 Game::cursorToWorld(float sx, float sy, float dist) const
+{
+    float ndcx = (sx / (float)W_) * 2.0f - 1.0f;
+    float ndcy = 1.0f - (sy / (float)H_) * 2.0f;
+    float fovRad = (camMode_ == CAM_CINE ? cfg_.fov1stDeg : cfg_.fov3rdDeg) * 3.14159265f / 180.0f;
+    float tanHalf = std::tan(fovRad * 0.5f);
+    float aspect = (float)W_ / (float)H_;
+    mini::V3 F{camFwd_[0], camFwd_[1], camFwd_[2]};
+    mini::V3 R{camRight_[0], camRight_[1], camRight_[2]};
+    mini::V3 U{camUp_[0], camUp_[1], camUp_[2]};
+    mini::V3 dir = mini::norm(F + R * (ndcx * tanHalf * aspect) + U * (ndcy * tanHalf));
+    mini::V3 eye{camEye_[0], camEye_[1], camEye_[2]};
+    mini::V3 res = eye + dir * dist;
+    if (!terrain_.loaded && res.y < -0.5f) res.y = -0.5f;
+    return res;
+}
+
+float Game::grabPowerVal() const
+{
+    static const float pwrs[3] = {1.0f, 3.0f, 10.0f};
+    return pwrs[grabPwrIdx_ % 3];
+}
+
+void Game::drawObstacles(const Actor& act)
+{
+    for (const mini::Obstacle& o : act.sim.obstacles)
+    {
+        if (o.kind == mini::Obstacle::RAMP)
+        {
+            const float vx = -o.uz, vz = o.ux;
+            float p0[3] = {o.cx + o.ux * o.hu + vx * o.hv, o.height, o.cz + o.uz * o.hu + vz * o.hv};
+            float p1[3] = {o.cx + o.ux * o.hu - vx * o.hv, o.height, o.cz + o.uz * o.hu - vz * o.hv};
+            float b0[3] = {o.cx + o.ux * o.hu + vx * o.hv, 0.0f,     o.cz + o.uz * o.hu + vz * o.hv};
+            float b1[3] = {o.cx + o.ux * o.hu - vx * o.hv, 0.0f,     o.cz + o.uz * o.hu - vz * o.hv};
+            float p2[3] = {o.cx - o.ux * o.hu - vx * o.hv, 0.0f,     o.cz - o.uz * o.hu - vz * o.hv};
+            float p3[3] = {o.cx - o.ux * o.hu + vx * o.hv, 0.0f,     o.cz - o.uz * o.hu + vz * o.hv};
+            float sTop = sunShade(p3, p0, p1);
+            tri3(p3, p0, p1, o.r * sTop, o.g * sTop, o.b * sTop);
+            tri3(p3, p1, p2, o.r * sTop, o.g * sTop, o.b * sTop);
+            float sBack = sunShade(b0, b1, p1);
+            tri3(b0, b1, p1, o.r * sBack, o.g * sBack, o.b * sBack);
+            tri3(b0, p1, p0, o.r * sBack, o.g * sBack, o.b * sBack);
+            float sL = sunShade(p3, b0, p0);
+            tri3(p3, b0, p0, o.r * sL, o.g * sL, o.b * sL);
+            float sR = sunShade(p2, p1, b1);
+            tri3(p2, p1, b1, o.r * sR, o.g * sR, o.b * sR);
+            line3(p3[0], p3[1], p3[2], p0[0], p0[1], p0[2], 0.12f, 0.12f, 0.12f);
+            line3(p2[0], p2[1], p2[2], p1[0], p1[1], p1[2], 0.12f, 0.12f, 0.12f);
+            line3(p0[0], p0[1], p0[2], p1[0], p1[1], p1[2], 0.12f, 0.12f, 0.12f);
+            line3(p3[0], p3[1], p3[2], p2[0], p2[1], p2[2], 0.12f, 0.12f, 0.12f);
+            continue;
+        }
+
+        const int SEG = (o.kind == mini::Obstacle::BOX) ? 4 : 16;
+        float px[16], pz[16];
+        if (o.kind == mini::Obstacle::BOX)
+        {
+            const float vx = -o.uz, vz = o.ux;
+            const float su[4] = {1, 1, -1, -1}, sv[4] = {1, -1, -1, 1};
+            for (int i = 0; i < 4; i++)
+            {
+                px[i] = o.cx + o.ux * o.hu * su[i] + vx * o.hv * sv[i];
+                pz[i] = o.cz + o.uz * o.hu * su[i] + vz * o.hv * sv[i];
+            }
+        }
+        else
+            for (int i = 0; i < SEG; i++)
+            {
+                float a = 6.2831853f * (float)i / (float)SEG;
+                px[i] = o.cx + std::cos(a) * o.radius; pz[i] = o.cz + std::sin(a) * o.radius;
+            }
+        const float y0 = o.cy;
+        const float y1 = o.cy + o.height;
+        for (int i = 0; i < SEG; i++)
+        {
+            int j = (i + 1) % SEG;
+            float ex = px[j] - px[i], ez = pz[j] - pz[i];
+            float nl = std::sqrt(ex * ex + ez * ez); if (nl < 1e-6f) continue;
+            float nx = ez / nl, nz = -ex / nl;
+            float shade = 0.65f + 0.35f * std::fabs(nx * 0.6f + nz * 0.8f);
+            float a[3] = {px[i], y0, pz[i]}, b[3] = {px[j], y0, pz[j]}, c[3] = {px[j], y1, pz[j]}, d[3] = {px[i], y1, pz[i]};
+            tri3(a, b, c, o.r * shade, o.g * shade, o.b * shade);
+            tri3(a, c, d, o.r * shade, o.g * shade, o.b * shade);
+            line3(px[i], y1, pz[i], px[j], y1, pz[j], 0.1f, 0.1f, 0.1f);
+            if (o.kind == mini::Obstacle::BOX)
+            {
+                line3(px[i], y0, pz[i], px[i], y1, pz[i], 0.1f, 0.1f, 0.1f);
+                if (o.dynamic) line3(px[i], y0, pz[i], px[j], y0, pz[j], 0.1f, 0.1f, 0.1f);
+            }
+        }
+        for (int i = 1; i + 1 < SEG; i++)
+        {
+            float a[3] = {px[0], y1, pz[0]}, b[3] = {px[i], y1, pz[i]}, c[3] = {px[i + 1], y1, pz[i + 1]};
+            tri3(a, b, c, o.r, o.g, o.b);
+        }
+    }
+}
+
+void Game::drawWheels3D(const Actor& a)
+{
+    const auto& nodes = a.sim.nodes();
+    for (size_t wi = 0; wi < a.sim.wheels().size(); wi++)
+    {
+        if (wi < a.wheelHasMesh.size() && a.wheelHasMesh[wi]) continue;
+        const auto& w = a.sim.wheels()[wi];
+        if (w.rays <= 0 || w.base + w.rays * 2 > (int)nodes.size()) continue;
+        const auto& c1 = nodes[w.a1].pos;
+        const auto& c2 = nodes[w.a2].pos;
+        float fc1[3] = {c1.x, c1.y, c1.z};
+        float fc2[3] = {c2.x, c2.y, c2.z};
+
+        for (int i = 0; i < w.rays; i++)
+        {
+            int next = (i + 1) % w.rays;
+            const auto& p_o0 = nodes[w.base + i * 2].pos;
+            const auto& p_i0 = nodes[w.base + i * 2 + 1].pos;
+            const auto& p_o1 = nodes[w.base + next * 2].pos;
+            const auto& p_i1 = nodes[w.base + next * 2 + 1].pos;
+
+            float o0[3] = {p_o0.x, p_o0.y, p_o0.z};
+            float i0[3] = {p_i0.x, p_i0.y, p_i0.z};
+            float o1[3] = {p_o1.x, p_o1.y, p_o1.z};
+            float i1[3] = {p_i1.x, p_i1.y, p_i1.z};
+
+            float ro0[3], ro1[3], ri0[3], ri1[3];
+            for (int k = 0; k < 3; k++)
+            {
+                ro0[k] = fc1[k] + (o0[k] - fc1[k]) * 0.58f;
+                ro1[k] = fc1[k] + (o1[k] - fc1[k]) * 0.58f;
+                ri0[k] = fc2[k] + (i0[k] - fc2[k]) * 0.58f;
+                ri1[k] = fc2[k] + (i1[k] - fc2[k]) * 0.58f;
+            }
+
+            float shT = sunShade(o0, i0, i1) * ((i & 1) ? 0.92f : 1.0f);
+            tri3(o0, i0, i1, 0.16f * shT, 0.16f * shT, 0.18f * shT);
+            tri3(o0, i1, o1, 0.16f * shT, 0.16f * shT, 0.18f * shT);
+
+            float shSO = sunShade(ro0, o0, o1);
+            tri3(ro0, o0, o1, 0.19f * shSO, 0.19f * shSO, 0.21f * shSO);
+            tri3(ro0, o1, ro1, 0.19f * shSO, 0.19f * shSO, 0.21f * shSO);
+
+            float shSI = sunShade(ri0, i1, i0);
+            tri3(ri0, i1, i0, 0.19f * shSI, 0.19f * shSI, 0.21f * shSI);
+            tri3(ri0, ri1, i1, 0.19f * shSI, 0.19f * shSI, 0.21f * shSI);
+
+            float spoke = (i & 1) ? 1.0f : 0.78f;
+            float shRO = sunShade(fc1, ro0, ro1) * spoke;
+            tri3(fc1, ro0, ro1, 0.68f * shRO, 0.71f * shRO, 0.76f * shRO);
+            float shRI = sunShade(fc2, ri1, ri0) * spoke;
+            tri3(fc2, ri1, ri0, 0.62f * shRI, 0.65f * shRI, 0.70f * shRI);
+        }
+    }
+}
+
+void Game::drawSubmesh3D(Actor& a)
+{
+    if (!a.drawSubmesh || a.submeshIndices.empty()) return;
+    const auto& nodes = a.sim.nodes();
+    const auto& tris = a.sim.submeshTris();
+    size_t maxTris = a.submeshIndices.size() / 3;
+    for (size_t ti = 0; ti < maxTris; ti++)
+    {
+        const auto& t = tris[ti];
+        const mini::V3& p0 = nodes[t.n0].pos;
+        const mini::V3& p1 = nodes[t.n1].pos;
+        const mini::V3& p2 = nodes[t.n2].pos;
+        mini::V3 n = mini::norm(mini::cross(p1 - p0, p2 - p0));
+        size_t b = ti * 3;
+        float* d0 = &a.submeshDynVerts[(b + 0) * 8];
+        float* d1 = &a.submeshDynVerts[(b + 1) * 8];
+        float* d2 = &a.submeshDynVerts[(b + 2) * 8];
+        d0[0] = p0.x; d0[1] = p0.y; d0[2] = p0.z; d0[3] = n.x; d0[4] = n.y; d0[5] = n.z;
+        d1[0] = p1.x; d1[1] = p1.y; d1[2] = p1.z; d1[3] = n.x; d1[4] = n.y; d1[5] = n.z;
+        d2[0] = p2.x; d2[1] = p2.y; d2[2] = p2.z; d2[3] = n.x; d2[4] = n.y; d2[5] = n.z;
+    }
+    syncDynMeshGPU(a.submeshDynVerts, a.submeshIndices, a.submeshVbo, a.submeshIbo, a.submeshGpuInited);
+    if (a.submeshTex)
+        drawStaticSub(a.submeshVbo, a.submeshIbo, (int)a.submeshIndices.size(), a.submeshTex, mvp_, 1, 1, 1, 1, a.submeshAlphaTest);
+    else
+        drawStaticSub(a.submeshVbo, a.submeshIbo, (int)a.submeshIndices.size(), whiteTex_, mvp_, 0.34f, 0.50f, 0.74f, 1.0f, false);
+}
+
+void Game::drawGrab3D(const Actor& a)
+{
+    const auto& nodes = a.sim.nodes();
+    for (const auto& p : a.sim.pinned_grabs)
+    {
+        if (p.node < 0 || p.node >= (int)nodes.size()) continue;
+        const auto& np = nodes[p.node].pos;
+        diamond3(np.x, np.y, np.z, 0.14f, 1.0f, 0.85f, 0.1f);
+        diamond3(p.target.x, p.target.y, p.target.z, 0.18f, 1.0f, 0.3f, 0.9f);
+        line3(np.x, np.y, np.z, p.target.x, p.target.y, p.target.z, 1.0f, 0.65f, 0.1f);
+    }
+    if (!grabMode_) return;
+
+    if (grabNode_ >= 0 && grabNode_ < (int)nodes.size())
+    {
+        const auto& np = nodes[grabNode_].pos;
+        const auto& tg = a.sim.active_grab.target;
+        float tension = std::min(1.0f, a.sim.activeGrabForce() / std::max(1000.0f, a.sim.totalMass() * 20.0f));
+        float lr = std::min(1.0f, tension * 2.0f);
+        float lg = std::min(1.0f, (1.0f - tension) * 2.0f);
+        diamond3(np.x, np.y, np.z, 0.16f, 1.0f, 0.55f, 0.1f);
+        diamond3(tg.x, tg.y, tg.z, 0.22f, 0.2f, 1.0f, 0.35f);
+        line3(np.x, np.y, np.z, tg.x, tg.y, tg.z, lr, lg, 0.15f);
+    }
+    else if (hoverNode_ >= 0 && hoverNode_ < (int)nodes.size())
+    {
+        const auto& np = nodes[hoverNode_].pos;
+        diamond3(np.x, np.y, np.z, 0.15f, 0.2f, 1.0f, 0.6f);
+    }
+}
+
+void Game::drawGrabCursorUI(const Actor& a)
+{
+    if (!grabMode_) return;
+    float cx = cursorX_, cy = cursorY_;
+    float r = 0.95f, g = 0.95f, b = 0.95f;
+    if (grabNode_ >= 0) { r = 1.0f; g = 0.45f; b = 0.15f; }
+    else if (hoverNode_ >= 0) { r = 0.2f; g = 1.0f; b = 0.45f; }
+
+    float arm = 16 * sc_, gap = 5 * sc_, th = 2.5f * sc_;
+    rect(cx - arm, cy - th * 0.5f, arm - gap, th, r, g, b, 0.95f);
+    rect(cx + gap, cy - th * 0.5f, arm - gap, th, r, g, b, 0.95f);
+    rect(cx - th * 0.5f, cy - arm, th, arm - gap, r, g, b, 0.95f);
+    rect(cx - th * 0.5f, cy + gap, th, arm - gap, r, g, b, 0.95f);
+    rect(cx - th * 0.5f, cy - th * 0.5f, th, th, 1.0f, 1.0f, 0.2f, 1.0f);
+
+    char info[96] = {0};
+    if (grabNode_ >= 0)
+    {
+        std::snprintf(info, sizeof(info), "PULL #%d: %.1f kN (d=%.1fm)",
+                      grabNode_, a.sim.activeGrabForce() * 0.001f, grabDist_);
+    }
+    else if (hoverNode_ >= 0 && hoverNode_ < (int)a.sim.nodeCount())
+    {
+        float sx, sy, d;
+        if (projectWorld(a.sim.nodes()[hoverNode_].pos.x, a.sim.nodes()[hoverNode_].pos.y, a.sim.nodes()[hoverNode_].pos.z, sx, sy, d))
+            rect(sx - 4 * sc_, sy - 4 * sc_, 8 * sc_, 8 * sc_, 0.2f, 1.0f, 0.45f, 0.7f);
+        const auto& nd = a.sim.nodes()[hoverNode_];
+        if (!nd.name.empty())
+            std::snprintf(info, sizeof(info), "node %s (%.0f kg)", nd.name.c_str(), nd.mass);
+        else
+            std::snprintf(info, sizeof(info), "node #%d (%.0f kg)", hoverNode_, nd.mass);
+    }
+    else
+    {
+        std::snprintf(info, sizeof(info), "drag to aim cursor");
+    }
+
+    float ts = 1.4f * sc_;
+    float tw = textWidth(info, ts);
+    float tx = std::min(std::max(cx + 20 * sc_, 8.0f), (float)W_ - tw - 12.0f);
+    float ty = std::min(std::max(cy - 22 * sc_, 8.0f), (float)H_ - 24 * sc_);
+    rect(tx - 4 * sc_, ty - 3 * sc_, tw + 8 * sc_, 16 * sc_, 0.04f, 0.06f, 0.1f, 0.78f);
+    text(tx, ty, info, ts, r, g, b, 1.0f);
+}
+
+void Game::flushLines()
+{
+    if (lineVerts_.empty()) return;
+    glUseProgram(prog3d_);
+    glUniformMatrix4fv(loc3Mvp_, 1, GL_FALSE, mvp_);
+    if (dynVbo_)
+    {
+        uploadDynVBO(lineVerts_.data(), lineVerts_.size() * sizeof(float));
+        glEnableVertexAttribArray(loc3Pos_);
+        glEnableVertexAttribArray(loc3Col_);
+        glVertexAttribPointer(loc3Pos_, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (const void*)0);
+        glVertexAttribPointer(loc3Col_, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (const void*)(3 * sizeof(float)));
+        glDrawArrays(GL_LINES, 0, (int)(lineVerts_.size() / 6));
+        glDisableVertexAttribArray(loc3Pos_);
+        glDisableVertexAttribArray(loc3Col_);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+    }
+    lineVerts_.clear();
+}
+
+// ------------------------------------------------------------------ моды, карты, мульти-спавн
+void Game::rescan(bool force)
+{
+    if (mapLoading_.load() || mapUploading_) return;
+    scan_ = ScanMods(dirs_, force);
+    selSkinPerEntry_.assign(scan_.entries.size(), -1);
+    vehTuneCfg_.assign(scan_.entries.size(), VehTuneCfg{});
+    scroll_ = 0;
+    char b[220];
+    std::snprintf(b, sizeof(b), "Found %zu vehicle(s), %zu map(s) in %d archive(s)%s",
+                  scan_.entries.size(), scan_.terrains.size(), scan_.zips,
+                  scan_.cache_hits > 0 ? " (cached)" : "");
+    status_ = b;
+    if (!scan_.note.empty()) status_ += "\n" + scan_.note;
+}
+
+void Game::rebuildPairCaches()
+{
+    size_t n = actors_.size();
+    size_t pairs = n > 1 ? (n * (n - 1)) / 2 : 0;
+    pairCaches_.assign(pairs, mini::ActorPairCache{});
+}
+
+void Game::startMapLoadAsync(int mapIdx)
+{
+    if (mapIdx < 0) { selectMap(-1); return; }
+    if (mapLoading_.load() || mapUploading_) return;
+    if (mapIdx >= (int)scan_.terrains.size()) return;
+    if (mapThread_.joinable()) mapThread_.join();
+
+    // Сначала полностью освобождаем старую карту (RAM + VRAM), чтобы 2 карты не жили в памяти вместе
+    for (Actor& a : actors_) { a.sim.terrain = nullptr; a.unstable = false; }
+    terrain_.destroyGL();
+    terrain_ = rorterr::LoadedTerrain();
+    selectedMapIdx_ = -1;
+    uploadState_.reset();
+    loadingMapIdx_ = mapIdx;
+    terrainDirty_ = false;
+    pendingMap_ = std::make_unique<rorterr::PreparedTerrain>();
+    pendingMapOk_ = false;
+    pendingMapErr_.clear();
+    mapLoadPct_.store(1);
+    mapLoadDone_.store(false);
+    mapLoading_.store(true);
+    status_ = "Loading map: " + scan_.terrains[mapIdx].label + " ...";
+
+    ModEntry entryCopy = scan_.terrains[mapIdx];
+    rorterr::PreparedTerrain* prepPtr = pendingMap_.get();
+    mapThread_ = std::thread([this, entryCopy, prepPtr]() {
+        pendingMapOk_ = rorterr::PrepareTerrn2Map(entryCopy, *prepPtr, pendingMapErr_, &mapLoadPct_);
+        mapLoadDone_.store(true, std::memory_order_release);
+    });
+}
+
+void Game::pollMapLoad()
+{
+    if (mapLoading_.load())
+    {
+        if (!mapLoadDone_.load(std::memory_order_acquire)) return;
+        if (mapThread_.joinable()) mapThread_.join();
+        mapLoading_.store(false);
+        mapLoadDone_.store(false);
+
+        if (!pendingMapOk_ || !pendingMap_)
+        {
+            status_ = "Map load failed: " + pendingMapErr_;
+            pendingMap_.reset();
+            return;
+        }
+        uploadState_.reset();
+        uploadState_.prep = std::move(pendingMap_);
+        mapUploading_ = true;
+        mapLoadPct_.store(85);
+    }
+
+    if (!mapUploading_) return;
+    bool done = rorterr::StepTerrn2UploadGL(uploadState_, terrain_, 4, 12);
+    if (!done && uploadState_.prep)
+    {
+        size_t tot = std::max<size_t>(1, uploadState_.prep->texList.size() + uploadState_.prep->protos.size());
+        size_t cur = uploadState_.texCursor + uploadState_.protoCursor;
+        mapLoadPct_.store(85 + (int)((cur * 14) / tot));
+        return;
+    }
+
+    mapUploading_ = false;
+    selectedMapIdx_ = loadingMapIdx_;
+    terrainDirty_ = false;
+    renderSurveyMapFBO();
+    char mb[220];
+    std::snprintf(mb, sizeof(mb), "Map: %s (%zu objs, %d mats, %d/%d tex, gTex=%d, %zu col)",
+                  terrain_.name.c_str(), terrain_.objects.size(), terrain_.dbgMatsLoaded,
+                  terrain_.dbgTexOk, terrain_.dbgTexOk + terrain_.dbgTexFail,
+                  terrain_.hasCustomTex ? 1 : 0, terrain_.field.colTris.size());
+    status_ = mb;
+
+    const mini::TerrainField* tf = terrain_.loaded ? &terrain_.field : nullptr;
+    float baseX = terrain_.loaded ? terrain_.startX : 0.0f;
+    float baseZ = terrain_.loaded ? terrain_.startZ : 0.0f;
+    for (size_t i = 0; i < actors_.size(); i++)
+    {
+        actors_[i].sim.course = cfg_.enableCourse;
+        actors_[i].sim.drag_mode = cfg_.rorDrag ? mini::RigSim::DRAG_ROR : mini::RigSim::DRAG_AREA;
+        actors_[i].sim.steer_mode = (mini::RigSim::SteerMode)cfg_.steerMode;
+        actors_[i].sim.init(actors_[i].model, tf, baseX + (float)i * 3.8f, baseZ, cfg_.spawnEngineOn, terrain_.loaded ? terrain_.startYaw : 0.0f);
+        actors_[i].unstable = false;
+    }
+    loadMapWaypoints();
+}
+
+bool Game::selectMap(int mapIdx)
+{
+    if (mapLoading_.load() || mapUploading_) return false;
+    if (mapIdx < 0)
+    {
+        for (Actor& a : actors_) { a.sim.terrain = nullptr; a.unstable = false; }
+        terrain_.destroyGL();
+        terrain_ = rorterr::LoadedTerrain();
+        selectedMapIdx_ = -1;
+        terrainDirty_ = false;
+        status_ = "Map: Flat Test Arena";
+    }
+    else
+    {
+        startMapLoadAsync(mapIdx);
+        return true;
+    }
+
+    const mini::TerrainField* tf = nullptr;
+    for (size_t i = 0; i < actors_.size(); i++)
+    {
+        actors_[i].sim.course = cfg_.enableCourse;
+        actors_[i].sim.drag_mode = cfg_.rorDrag ? mini::RigSim::DRAG_ROR : mini::RigSim::DRAG_AREA;
+        actors_[i].sim.steer_mode = (mini::RigSim::SteerMode)cfg_.steerMode;
+        actors_[i].sim.init(actors_[i].model, tf, (float)i * 3.8f, 0.0f, cfg_.spawnEngineOn);
+        actors_[i].unstable = false;
+    }
+    loadMapWaypoints();
+    return true;
+}
+
+std::string Game::wpFilePath() const
+{
+    std::string dir = (storageOk || dirs_.size() < 3) ? (dirs_.empty() ? "." : dirs_[0]) : dirs_[2];
+    std::string mname = terrain_.loaded ? terrain_.name : "flat_arena";
+    std::string safe;
+    for (char c : mname)
+        safe.push_back((std::isalnum((unsigned char)c) || c == '_' || c == '-') ? c : '_');
+    return dir + "/waypoints_" + safe + ".txt";
+}
+
+void Game::loadMapWaypoints()
+{
+    waypoints_.clear();
+    hasLastWp_ = false;
+    recWaypoints_ = false;
+    rorai::LoadWaypoints(wpFilePath(), waypoints_);
+}
+
+void Game::saveMapWaypoints() const
+{
+    if (!waypoints_.empty()) rorai::SaveWaypoints(wpFilePath(), waypoints_);
+}
+
+bool Game::spawnVehicle(size_t index, bool addToScene, rorai::AIMode aiMode, int skinIdx,
+                        const std::string& secCfg, const std::vector<int>& addonIdxs, int tuneIdx)
+{
+    if (index >= scan_.entries.size()) return false;
+    const ModEntry& e = scan_.entries[index];
+    std::string data, err;
+    if (!ReadModEntry(e, data, err)) { status_ = "Load failed: " + err; return false; }
+    std::vector<std::string> addonTexts;
+    std::vector<std::string> extraPacks;
+    for (int ai : addonIdxs)
+    {
+        if (ai >= 0 && ai < (int)scan_.addons.size())
+        {
+            std::string atxt;
+            if (ReadArchiveOrFile(scan_.addons[ai].source, scan_.addons[ai].inner, atxt))
+                addonTexts.push_back(std::move(atxt));
+            if (scan_.addons[ai].inner.empty()) extraPacks.push_back(scan_.addons[ai].source.substr(0, scan_.addons[ai].source.find_last_of("/\\")));
+            else extraPacks.push_back(scan_.addons[ai].source);
+        }
+    }
+    mini::TuneupOverrides tuOv;
+    const mini::TuneupOverrides* tuPtr = nullptr;
+    if (tuneIdx >= 0 && tuneIdx < (int)scan_.tuneups.size())
+    {
+        const auto& tu = scan_.tuneups[tuneIdx];
+        tuOv.unwanted_props = tu.unwantedProps;
+        tuOv.unwanted_flex = tu.unwantedFlex;
+        tuOv.unwanted_exhausts = tu.unwantedExhausts;
+        tuPtr = &tuOv;
+    }
+    LoadedRig r = LoadRigFromMemory(e.inner.empty() ? e.source : e.inner, data, secCfg, addonTexts, tuPtr);
+    if (!r.ok) { status_ = "Cannot spawn " + e.label + "\n" + r.error + "\n" + r.log; return false; }
+
+    if (!addToScene)
+    {
+        for (Actor& a : actors_) { if (!a.isRemote && a.netStreamId) net_.unregisterStream(a.netStreamId); clearActorAssets(a); }
+        actors_.clear();
+    }
+
+    float spawnX = terrain_.loaded ? terrain_.startX : 0.0f;
+    float spawnZ = terrain_.loaded ? terrain_.startZ : 0.0f;
+    if (addToScene && !actors_.empty())
+    {
+        const Actor& ref = actors_[std::max(0, std::min(activeActor_, (int)actors_.size() - 1))];
+        mini::Stats st = ref.sim.stats();
+        float fx, fz; ref.sim.forward(fx, fz);
+        float rx = -fz, rz = fx;
+        float distSide = 3.8f * (float)actors_.size();
+        spawnX = st.com_x + rx * distSide;
+        spawnZ = st.com_z + rz * distSide;
+    }
+
+    Actor a;
+    a.entry = e;
+    for (const auto& ep : extraPacks) if (!ep.empty() && ep != a.entry.source) a.entry.assetPacks.push_back(ep);
+    a.model = std::move(r.model);
+    if (skinIdx < 0 && !a.model.default_skin.empty())
+    {
+        std::string ld = tex::LowerStr(a.model.default_skin);
+        for (int si : e.skinIndices)
+            if (si >= 0 && si < (int)scan_.skins.size() && tex::LowerStr(scan_.skins[si].name) == ld) { skinIdx = si; break; }
+    }
+    if (skinIdx >= 0 && skinIdx < (int)scan_.skins.size())
+    {
+        a.skin = scan_.skins[skinIdx];
+        if (!a.skin.source.empty() && a.skin.source != a.entry.source)
+            a.entry.assetPacks.push_back(a.skin.source);
+    }
+    a.name = a.model.name.empty() ? e.label : a.model.name;
+    a.sim.course = cfg_.enableCourse;
+    a.sim.drag_mode = cfg_.rorDrag ? mini::RigSim::DRAG_ROR : mini::RigSim::DRAG_AREA;
+    a.sim.steer_mode = (mini::RigSim::SteerMode)cfg_.steerMode;
+    a.sim.init(a.model, terrain_.loaded ? &terrain_.field : nullptr, spawnX, spawnZ, cfg_.spawnEngineOn, terrain_.loaded ? terrain_.startYaw : 0.0f);
+    for (const auto& w : a.model.wings)
+        if (!w.airfoil_name.empty())
+        {
+            std::string aflTxt;
+            if (ReadModAsset(a.entry, w.airfoil_name, aflTxt)) a.sim.loadAirfoilData(w.airfoil_name, aflTxt);
+        }
+    loadActorAssets(a);
+    a.audioId = sound_.registerActor(a.entry, a.model);
+    a.prevGear = a.sim.gear();
+    a.starterTimer = cfg_.spawnEngineOn ? 0.55f : 0.0f;
+    if (aiMode != rorai::AI_OFF)
+    {
+        if (aiMode == rorai::AI_LOOP && waypoints_.empty())
+        {
+            float fx = -1, fz = 0; a.sim.forward(fx, fz);
+            waypoints_ = rorai::MakeDefaultLoop(spawnX, spawnZ, fx, fz);
+        }
+        a.ai.reset(aiMode, 45.0f);
+        if (!a.sim.engineRunning()) a.sim.quickStartEngine();
+    }
+    showCtrlPanel_ = false; showCmdPanel_ = false; cmdPage_ = 0;
+    std::memset(keys_, 0, sizeof(keys_)); handbrakeToggle_ = false;
+
+    if (net_.state() == rornet::NetClient::ST_CONNECTED)
+    {
+        size_t sl = e.source.find_last_of("/\\");
+        std::string bname = (sl == std::string::npos) ? e.source : e.source.substr(sl + 1);
+        std::string bq = e.inner.empty() ? bname : (bname + ":" + e.inner);
+        a.netStreamId = net_.registerActorStream(bq, a.model.section_config);
+    }
+
+    int prevActive = activeActor_;
+    actors_.push_back(std::move(a));
+    if (aiMode == rorai::AI_OFF || !addToScene || actors_.size() == 1)
+        activeActor_ = (int)actors_.size() - 1;
+    else
+        activeActor_ = std::max(0, std::min(prevActive, (int)actors_.size() - 1));
+    rebuildPairCaches();
+
+    const Actor& cur = actors_[activeActor_];
+    showWire_ = cur.flexes.empty() && !cur.drawSubmesh;
+    showMap_ = false; mapZoom_ = 1.0f;
+    accum_ = 0; rtFactor_ = 1.0;
+    camMode_ = CAM_CHASE; cineIdx_ = 0;
+    grabMode_ = false; holdGrab_ = false; grabTouchId_ = -1; grabNode_ = -1; hoverNode_ = -1;
+    cursorX_ = W_ * 0.5f; cursorY_ = H_ * 0.45f;
+    float fx, fz; cur.sim.forward(fx, fz);
+    chaseYaw_ = std::atan2(fz, fx); camYaw_ = 0; camPitch_ = 0.35f; camSmoothInit_ = false;
+    camDist_ = 8.0f;
+    state_ = DRIVE;
+
+    char b[220];
+    std::snprintf(b, sizeof(b), "%s (#%zu): %zu nodes, %zu beams, %zu flex, %zu props",
+                  cur.name.c_str(), actors_.size(), cur.model.nodes.size(), cur.model.beams.size(),
+                  cur.flexes.size(), cur.props.size());
+    status_ = b;
+    PlatformLog(status_.c_str());
+    return true;
+}
+
+bool Game::loadEntry(size_t i)
+{
+    return spawnVehicle(i, false);
+}
+
+// ------------------------------------------------------------------ редизайн кнопок и меню
+int Game::btnIdToHudSlot(int id) const
+{
+    switch (id)
+    {
+    case B_LEFT:     return HS_LEFT;
+    case B_RIGHT:    return HS_RIGHT;
+    case B_GAS:      return HS_GAS;
+    case B_BRAKE:    return HS_BRAKE;
+    case B_GEAR: case B_SHIFT_DN: case B_SHIFT_UP: return HS_GEAR;
+    case B_HAND:     return HS_HAND;
+    case B_HORN:     return HS_HORN;
+    case B_CLUTCH:   return HS_CLUTCH;
+    case B_MENU:     return HS_MENU;
+    case B_RESET:    return HS_RESET;
+    case B_RESET_POS: return HS_RESET_POS;
+    case B_SLOWMO_TOG: return HS_SLOWMO;
+    case B_CAM:      return HS_CAM;
+    case B_CAM_CTR:  return HS_CAM_CTR;
+    case B_WIRE:     return HS_WIRE;
+    case B_GRAB:     return HS_GRAB;
+    case B_MAP_TOG:  return HS_MAP;
+    case B_CTRL_TOG: return HS_CTRL;
+    case B_CMD_TOG:  return HS_CMD;
+    default: return -1;
+    }
+}
+
+Game::Rect Game::applyHudSlot(int slot, Rect r) const
+{
+    if (slot < 0 || slot >= HS_COUNT) return r;
+    const int p = std::min(3, std::max(0, cfg_.hudPreset));
+    const auto& hc = cfg_.hudPresets[p][slot];
+    if (!hc.custom) return r;
+    float nw = r.w * hc.scale, nh = r.h * hc.scale;
+    return {hc.cx * (float)W_ - nw * 0.5f, hc.cy * (float)H_ - nh * 0.5f, nw, nh};
+}
+
+void Game::resetHudPreset(int p)
+{
+    if (p < 0 || p >= 4) return;
+    for (int i = 0; i < HS_COUNT; i++) cfg_.hudPresets[p][i] = HudSlotCfg{};
+}
+
+void Game::layout()
+{
+    btns_.clear();
+    float m = 12 * sc_;
+    if (state_ == DRIVE && showMap_)
+    {
+        Rect mr = surveyMapRect();
+        float bw = 112 * sc_, bh = 36 * sc_, px = mr.x + mr.w + 10 * sc_;
+        if (px + bw > W_ - m) px = W_ - m - bw;
+        btns_.push_back({{px, mr.y, bw, bh}, "CLOSE", B_MAP_TOG, ST_DANGER});
+        char zLbl[24];
+        std::snprintf(zLbl, sizeof(zLbl), "ZOOM: %.0fx", mapZoom_);
+        btns_.push_back({{px, mr.y + bh + 8 * sc_, bw, bh}, mapZoom_ <= 1.05f ? "ZOOM: ALL" : zLbl, B_MAP_ZOOM, ST_ACCENT});
+        btns_.push_back({{px, mr.y + (bh + 8 * sc_) * 2, bw, bh}, "RESET CAR", B_RESET, ST_HAND});
+    }
+    else if (state_ == DRIVE || editHudMode_)
+    {
+        float bs = cfg_.btnScale;
+        float S = std::min(90.0f * sc_ * bs, std::min(W_ * 0.14f, H_ * 0.25f));
+        float pad = 10 * sc_;
+
+        const Actor* act = actors_.empty() ? nullptr : &actors_[activeActor_];
+        if (act && act->sim.isAircraft())
+        {
+            btns_.push_back({{m, H_ - m - S * 2.05f - pad * 0.6f, S, S * 0.85f}, "DN", B_ELEV_DN, ST_ACCENT});
+            btns_.push_back({{m + S + pad * 0.8f, H_ - m - S * 2.05f - pad * 0.6f, S, S * 0.85f}, "UP", B_ELEV_UP, ST_ACCENT});
+        }
+        btns_.push_back({applyHudSlot(HS_LEFT,  {m, H_ - m - S, S, S}), "<", B_LEFT, ST_DEFAULT});
+        btns_.push_back({applyHudSlot(HS_RIGHT, {m + S + pad * 0.8f, H_ - m - S, S, S}), ">", B_RIGHT, ST_DEFAULT});
+
+        float gw = S * 1.45f, gh = S * 1.65f;
+        float bw = S * 1.25f, bh = S * 1.15f;
+        float hw = S * 1.05f, hh = S * 0.78f;
+        int gbMode = act ? act->sim.gearboxMode() : 0;
+        btns_.push_back({applyHudSlot(HS_GAS,   {W_ - m - gw, H_ - m - gh, gw, gh}), "GAS", B_GAS, ST_GAS});
+        btns_.push_back({applyHudSlot(HS_BRAKE, {W_ - m - gw - pad - bw, H_ - m - bh, bw, bh}), "BRAKE", B_BRAKE, ST_BRAKE});
+        float gearY = H_ - m - bh - pad * 0.8f - S * 0.68f;
+        Rect gearR = applyHudSlot(HS_GEAR, {W_ - m - gw - pad - bw, gearY, bw, S * 0.68f});
+        if (gbMode == 0 || editHudMode_)
+        {
+            const char* gLabel = (act && act->gearMode > 0) ? "D" : ((act && act->gearMode == 0) ? "N" : "R");
+            btns_.push_back({gearR, gLabel, B_GEAR, ST_GEAR});
+        }
+        else
+        {
+            float shW = (gearR.w - pad * 0.5f) * 0.5f;
+            btns_.push_back({{gearR.x, gearR.y, shW, gearR.h}, "G-", B_SHIFT_DN, ST_GEAR});
+            btns_.push_back({{gearR.x + shW + pad * 0.5f, gearR.y, shW, gearR.h}, "G+", B_SHIFT_UP, ST_GEAR});
+        }
+        btns_.push_back({applyHudSlot(HS_HAND, {W_ - m - gw - pad * 2 - bw - hw, H_ - m - hh, hw, hh}), "HAND", B_HAND, ST_HAND});
+        btns_.push_back({applyHudSlot(HS_HORN, {W_ - m - gw - pad * 2 - bw - hw, H_ - m - hh * 1.88f - pad * 0.6f, hw, hh * 0.78f}), "HORN", B_HORN, ST_DEFAULT});
+        if (gbMode == 2 || editHudMode_)
+            btns_.push_back({applyHudSlot(HS_CLUTCH, {W_ - m - gw - pad * 3 - bw - hw * 2, H_ - m - hh, hw, hh}), "CLUTCH", B_CLUTCH, ST_ACCENT});
+
+        float topH = std::max(26.0f * sc_, 34.0f * sc_ * std::min(1.1f, bs));
+        float topW = std::max(58.0f * sc_, 76.0f * sc_ * std::min(1.1f, bs));
+        float row2y = m + topH + pad * 0.55f;
+        float row3y = row2y + topH + pad * 0.55f;
+        if (cfg_.radialHud && !editHudMode_)
+        {
+            btns_.push_back({applyHudSlot(HS_MENU, {m, m, topW, topH}), "MENU", B_MENU, ST_DEFAULT});
+            btns_.push_back({{m + topW + pad * 0.6f, m, topW * 1.15f, topH}, "ACT *", B_RAD_ACT, ST_ACCENT});
+            btns_.push_back({{m + topW * 2.15f + pad * 1.2f, m, topW * 1.15f, topH}, "CAR *", B_RAD_CAR, ST_GEAR});
+            if (net_.state() == rornet::NetClient::ST_CONNECTED)
+                btns_.push_back({{m, row2y, topW * 0.88f, topH}, "CHAT", B_CHAT_TOG, ST_ACCENT});
+        }
+        else
+        {
+            btns_.push_back({applyHudSlot(HS_MENU,      {m, m, topW, topH}), "MENU", B_MENU, ST_DEFAULT});
+            btns_.push_back({applyHudSlot(HS_RESET,     {m + topW + pad * 0.6f, m, topW, topH}), "RESET", B_RESET, ST_DANGER});
+            btns_.push_back({applyHudSlot(HS_RESET_POS, {m + (topW + pad * 0.6f) * 2.0f, m, topW * 0.85f, topH}), "R.POS", B_RESET_POS, ST_HAND});
+
+            char camLabel[24];
+            if (camMode_ == CAM_CHASE) std::snprintf(camLabel, sizeof(camLabel), "CHASE");
+            else if (camMode_ == CAM_CINE)
+            {
+                size_t cc = act ? act->sim.cinecamCount() : 0;
+                if (cc == 0) std::snprintf(camLabel, sizeof(camLabel), "HOOD");
+                else if (cineIdx_ == 0) std::snprintf(camLabel, sizeof(camLabel), "1ST CAM");
+                else std::snprintf(camLabel, sizeof(camLabel), "CINE %zu", cineIdx_ + 1);
+            }
+            else if (camMode_ == CAM_WHEEL) std::snprintf(camLabel, sizeof(camLabel), "WHEEL");
+            else std::snprintf(camLabel, sizeof(camLabel), "TOP");
+
+            btns_.push_back({applyHudSlot(HS_CAM,     {m, row2y, topW, topH}), camLabel, B_CAM, ST_ACCENT});
+            btns_.push_back({applyHudSlot(HS_CAM_CTR, {m + topW + pad * 0.6f, row2y, topW * 0.68f, topH}), "CTR", B_CAM_CTR, ST_ACCENT});
+            btns_.push_back({applyHudSlot(HS_WIRE,    {m + topW * 1.68f + pad * 1.2f, row2y, topW, topH}), "WIRE", B_WIRE, ST_DEFAULT});
+
+            float r3x = m;
+            if (!editHudMode_ && actors_.size() > 1)
+            {
+                char carLbl[24];
+                std::snprintf(carLbl, sizeof(carLbl), "CAR %d/%zu", activeActor_ + 1, actors_.size());
+                btns_.push_back({{r3x, row3y, topW, topH}, carLbl, B_NEXT_CAR, ST_ACCENT});
+                r3x += topW + pad * 0.6f;
+            }
+            if (!editHudMode_)
+            {
+                btns_.push_back({{r3x, row3y, topW * 0.78f, topH}, "+CAR", B_ADD_CAR, ST_ACCENT});
+                r3x += topW * 0.78f + pad * 0.6f;
+            }
+            btns_.push_back({applyHudSlot(HS_CTRL, {r3x, row3y, topW * 0.78f, topH}), "CTRL", B_CTRL_TOG, ST_GEAR});
+            r3x += topW * 0.78f + pad * 0.6f;
+            btns_.push_back({applyHudSlot(HS_MAP,  {r3x, row3y, topW * 0.72f, topH}), "MAP", B_MAP_TOG, ST_ACCENT});
+            r3x += topW * 0.72f + pad * 0.6f;
+            if (editHudMode_ || (act && !act->sim.commandPairs().empty()))
+            {
+                btns_.push_back({applyHudSlot(HS_CMD, {r3x, row3y, topW * 0.78f, topH}), "CMD", B_CMD_TOG, ST_HAND});
+                r3x += topW * 0.78f + pad * 0.6f;
+            }
+            if (!editHudMode_ && net_.state() == rornet::NetClient::ST_CONNECTED)
+            {
+                btns_.push_back({{r3x, row3y, topW * 0.85f, topH}, "CHAT", B_CHAT_TOG, ST_ACCENT});
+            }
+        }
+
+        if (editHudMode_)
+        {
+            float th = 30 * sc_, tw = 86 * sc_, gap = 5 * sc_;
+            float totW = tw * 5 + gap * 4;
+            float tx = (W_ - totW) * 0.5f, ty = m;
+            static const char* pNames[4] = {"PRESET: DEF", "PRESET: P1", "PRESET: P2", "PRESET: P3"};
+            btns_.push_back({{tx, ty, tw * 1.15f, th}, pNames[cfg_.hudPreset % 4], B_HUD_PRESET, ST_ACCENT});
+            tx += tw * 1.15f + gap;
+            btns_.push_back({{tx, ty, tw * 0.85f, th}, "SIZE -", B_HUD_SZ_M, ST_DEFAULT});
+            tx += tw * 0.85f + gap;
+            btns_.push_back({{tx, ty, tw * 0.85f, th}, "SIZE +", B_HUD_SZ_P, ST_DEFAULT});
+            tx += tw * 0.85f + gap;
+            btns_.push_back({{tx, ty, tw * 0.9f, th}, "RESET", B_HUD_RESET, ST_DANGER});
+            tx += tw * 0.9f + gap;
+            btns_.push_back({{tx, ty, tw * 1.0f, th}, "SAVE", B_HUD_DONE, ST_GAS});
+        }
+        else if (showCtrlPanel_ && act)
+        {
+            float py = row3y + topH + pad * 0.65f;
+            float pw = topW * 1.48f, ph = topH * 0.90f, px = m;
+            auto addCtrl = [&](const std::string& lbl, int bid, int stl) {
+                if (py + ph > H_ - m - S - 10 * sc_) { py = row3y + topH + pad * 0.65f; px += pw + pad * 0.5f; }
+                btns_.push_back({{px, py, pw, ph}, lbl, bid, stl});
+                py += ph + pad * 0.45f;
+            };
+            if (act->sim.hasEngine())
+            {
+                addCtrl(act->sim.engineContact() ? "IGN: ON" : "IGN: OFF", B_ENG_IGN, act->sim.engineContact() ? ST_GAS : ST_DANGER);
+                if (act->sim.engineContact() && !act->sim.engineRunning()) addCtrl("START", B_ENG_START, ST_HAND);
+                addCtrl(gbMode == 0 ? "GB: AUTO" : (gbMode == 1 ? "GB: SEMI" : "GB: MAN"), B_GB_MODE, ST_ACCENT);
+                if (act->sim.hasCruiseControl()) addCtrl(act->sim.cruiseActive() ? "CRUISE: ON" : "CRUISE: OFF", B_CRUISE, act->sim.cruiseActive() ? ST_GAS : ST_DEFAULT);
+            }
+            {
+                int hl = act->sim.headlightMode(), bl = act->sim.blinkMode();
+                addCtrl(hl == 0 ? "LIGHTS: OFF" : (hl == 1 ? "LIGHTS: LOW" : "LIGHTS: HI"), B_LIGHTS, hl > 0 ? ST_HAND : ST_DEFAULT);
+                addCtrl(bl == 0 ? "BLINK: OFF" : (bl == 1 ? "BLINK: L" : (bl == 2 ? "BLINK: R" : "HAZARD")), B_BLINK, bl > 0 ? ST_HAND : ST_DEFAULT);
+                addCtrl(act->sim.beacons() ? "BEACON: ON" : "BEACON: OFF", B_BEACON, act->sim.beacons() ? ST_HAND : ST_DEFAULT);
+            }
+            if (act->sim.hasWheelDiffs() || act->sim.hasAxleDiffs())
+                addCtrl(std::string("DIFF: ") + act->sim.wheelDiffName(), B_DIFF_TOG, act->sim.anyDiffLocked() ? ST_HAND : ST_DEFAULT);
+            if (act->sim.hasTransferCase())
+            {
+                addCtrl(act->sim.transferCaseName(), B_TCASE_4WD, ST_ACCENT);
+                addCtrl("HI / LO", B_TCASE_LO, ST_DEFAULT);
+            }
+            if (act->sim.isAircraft()) {
+                char flLbl[24]; std::snprintf(flLbl, sizeof(flLbl), "FLAPS: %d", act->sim.controls.flap_step);
+                addCtrl(flLbl, B_FLAPS, act->sim.controls.flap_step > 0 ? ST_ACCENT : ST_DEFAULT);
+                addCtrl(act->airbrakeState > 0.1f ? "AIRBRK: ON" : "AIRBRK: OFF", B_AIRBRAKE, act->airbrakeState > 0.1f ? ST_HAND : ST_DEFAULT);
+                addCtrl(act->sim.controls.reverser ? "REV THR: ON" : "REV THR: OFF", B_REVERSER, act->sim.controls.reverser ? ST_DANGER : ST_DEFAULT);
+            }
+            if (act->sim.hasHooks()) addCtrl("HOOK LOCK", B_LINK_HOOK, act->sim.anyLinkLocked() ? ST_GAS : ST_HAND);
+            if (act->sim.hasTies())  addCtrl("TIE LOCK",  B_LINK_TIE,  act->sim.anyLinkLocked() ? ST_GAS : ST_HAND);
+            if (act->sim.hasRopes()) addCtrl("ROPE LOCK", B_LINK_ROPE, act->sim.anyLinkLocked() ? ST_GAS : ST_HAND);
+            const char* aiLbl = act->ai.mode == rorai::AI_LOOP ? "AI: LOOP" : (act->ai.mode == rorai::AI_CHASE ? "AI: CHASE" : "AI: OFF");
+            addCtrl(aiLbl, B_AI_TOG, act->ai.mode != rorai::AI_OFF ? ST_GAS : ST_DEFAULT);
+            addCtrl(recWaypoints_ ? "REC WP: ON" : "REC WP", B_WP_REC, recWaypoints_ ? ST_DANGER : ST_ACCENT);
+            if (!waypoints_.empty()) addCtrl("CLR WP", B_WP_CLR, ST_DANGER);
+            addCtrl("EDIT HUD", B_SET_HUD_EDIT, ST_ACCENT);
+        }
+
+        if (!editHudMode_ && showCmdPanel_ && act && !act->sim.commandPairs().empty())
+        {
+            const auto& pairs = act->sim.commandPairs();
+            const int perPage = 4;
+            int totalPages = ((int)pairs.size() + perPage - 1) / perPage;
+            if (cmdPage_ >= totalPages) cmdPage_ = std::max(0, totalPages - 1);
+            int start = cmdPage_ * perPage, end = std::min((int)pairs.size(), start + perPage);
+
+            float cw = std::min(W_ * 0.40f, 225.0f * sc_), ch = topH * 0.88f, bsq = ch * 1.15f;
+            float cx = W_ - m - cw, cy = row3y + (grabMode_ ? (topH * 1.85f) : 0.0f);
+            for (int pi = start; pi < end; pi++)
+            {
+                const auto& cp = pairs[pi];
+                float bx = cx + cw - bsq * 2 - pad * 0.4f;
+                btns_.push_back({{bx, cy, bsq, ch}, "-", B_CMD_HOLD_BASE + cp.key1, ST_ACCENT});
+                btns_.push_back({{bx + bsq + pad * 0.4f, cy, bsq, ch}, "+", B_CMD_HOLD_BASE + cp.key2, ST_ACCENT});
+                cy += ch + pad * 0.45f;
+            }
+            if (totalPages > 1)
+            {
+                float pw2 = (cw - pad * 0.5f) * 0.5f;
+                btns_.push_back({{cx, cy, pw2, ch * 0.85f}, "< PREV", B_CMD_PREV, ST_DEFAULT});
+                btns_.push_back({{cx + pw2 + pad * 0.5f, cy, pw2, ch * 0.85f}, "NEXT >", B_CMD_NEXT, ST_DEFAULT});
+            }
+        }
+
+        // Верхний правый блок
+        float sq = topH;
+        if (!editHudMode_)
+        {
+            btns_.push_back({{W_ - m - sq, m, sq, sq}, "+", B_ZOOMIN, ST_DEFAULT});
+            btns_.push_back({{W_ - m - sq * 2 - pad * 0.5f, m, sq, sq}, "-", B_ZOOMOUT, ST_DEFAULT});
+        }
+        if (!cfg_.radialHud || editHudMode_)
+        {
+            btns_.push_back({applyHudSlot(HS_SLOWMO, {grabMode_ ? (W_ - m - topW * 2.95f - pad * 1.2f) : (W_ - m - topW * 1.90f - pad * 0.6f), row2y, topW * 0.90f, topH}), manualSlowMo_ ? "0.25x" : "SLOW", B_SLOWMO_TOG, manualSlowMo_ ? ST_GEAR : ST_DEFAULT});
+            btns_.push_back({applyHudSlot(HS_GRAB, {W_ - m - topW, row2y, topW, topH}), "GRAB", B_GRAB, ST_HAND});
+        }
+
+        if (grabMode_)
+        {
+            btns_.push_back({{W_ - m - topW * 2 - pad * 0.6f, row2y, topW, topH}, "PIN", B_GRAB_PIN, ST_ACCENT});
+            static const char* pwrNames[] = {"PWR x1", "PWR x3", "PWR x10"};
+            btns_.push_back({{W_ - m - topW, row3y, topW, topH}, pwrNames[grabPwrIdx_ % 3], B_GRAB_PWR, ST_HAND});
+            float holdY = row3y + topH + pad * 0.55f;
+            btns_.push_back({{m, holdY, topW * 1.4f, topH * 1.25f}, "HOLD", B_GRAB_HOLD, ST_HAND});
+        }
+        if (act && !act->sim.pinned_grabs.empty())
+        {
+            float clrX = grabMode_ ? (W_ - m - topW * 2 - pad * 0.6f) : (W_ - m - topW);
+            btns_.push_back({{clrX, row3y, topW, topH}, "UNPIN", B_GRAB_CLR, ST_DANGER});
+        }
+    }
+    else
+    {
+        bool ru = cfg_.langRu;
+        float bh = 36 * sc_;
+        float tabY = 48 * sc_;
+        float footerH = 68 * sc_;
+        float listBottom = H_ - footerH;
+
+        float rescanW = 112 * sc_;
+        float langW = 54 * sc_;
+        btns_.push_back({{W_ - m - rescanW, 8 * sc_, rescanW, 34 * sc_}, TrStr(ru, "RESCAN", "ОБНОВИТЬ"), B_RESCAN, ST_DEFAULT});
+        btns_.push_back({{W_ - m - rescanW - 6 * sc_ - langW, 8 * sc_, langW, 34 * sc_}, ru ? "RU" : "EN", B_SET_LANG, ST_GEAR});
+        {
+            auto ust = updater_.state();
+            if (ust == upd::AppUpdater::ST_AVAILABLE || ust == upd::AppUpdater::ST_DOWNLOADING || ust == upd::AppUpdater::ST_READY)
+            {
+                std::string ul = (ust == upd::AppUpdater::ST_READY) ? TrStr(ru, "INSTALL", "УСТАН.")
+                    : ((ust == upd::AppUpdater::ST_DOWNLOADING) ? TrStr(ru, "DL...", "КАЧ...") : (TrStr(ru, "UPD ", "ОБН ") + updater_.remoteVer()));
+                float uw = 120 * sc_;
+                float ux = W_ - m - rescanW - 6 * sc_ - langW - 6 * sc_ - uw;
+                btns_.push_back({{ux, 8 * sc_, uw, 34 * sc_}, fit(ul, uw - 8 * sc_, 1.2f * sc_), B_UPD_ACTION, ust == upd::AppUpdater::ST_READY ? ST_GAS : ST_HAND});
+            }
+        }
+
+        if (!storageOk)
+            btns_.push_back({{W_ - m - 180 * sc_, listBottom + 15 * sc_, 180 * sc_, 38 * sc_}, TrStr(ru, "MODS FOLDER", "ПАПКА МОДОВ"), B_PERM, ST_HAND});
+
+        float resumeW = !actors_.empty() ? 118 * sc_ : 0.0f;
+        float tabsAvail = W_ - 2 * m - (resumeW > 0.0f ? (resumeW + 8 * sc_) : 0.0f);
+        float gap = 6 * sc_;
+        float tabW = std::min(128 * sc_, std::max(54 * sc_, (tabsAvail - gap * 4.0f) / 5.0f));
+        btns_.push_back({{m, tabY, tabW, bh}, TrStr(ru, "VEHICLES", "МАШИНЫ"), B_TAB_VEH, ST_ACCENT});
+        btns_.push_back({{m + (tabW + gap), tabY, tabW, bh}, TrStr(ru, "MAPS", "КАРТЫ"), B_TAB_MAPS, ST_ACCENT});
+        btns_.push_back({{m + (tabW + gap) * 2, tabY, tabW, bh}, TrStr(ru, "MULTI", "СЕТЬ"), B_TAB_MULTI, net_.state() == rornet::NetClient::ST_CONNECTED ? ST_GAS : ST_ACCENT});
+        btns_.push_back({{m + (tabW + gap) * 3, tabY, tabW, bh}, TrStr(ru, "REPO", "РЕПО"), B_TAB_REPO, ST_ACCENT});
+        btns_.push_back({{m + (tabW + gap) * 4, tabY, tabW, bh}, TrStr(ru, "SETTINGS", "НАСТРОЙКИ"), B_TAB_SET, ST_ACCENT});
+        if (resumeW > 0.0f)
+            btns_.push_back({{W_ - m - resumeW, tabY, resumeW, bh}, TrStr(ru, "RESUME", "В ИГРУ"), B_RESUME_DRV, ST_GAS});
+
+        float rowY = 98 * sc_;
+        if (menuTab_ == TAB_VEHICLES)
+        {
+            const char* smLbl = spawnMode_ == SP_REPLACE
+                ? (ru ? "РЕЖИМ: ЗАМЕНА" : "MODE: REPLACE")
+                : (spawnMode_ == SP_ADD ? (ru ? "РЕЖИМ: + МАШИНА" : "MODE: + ADD CAR")
+                : (spawnMode_ == SP_AI_LOOP ? (ru ? "РЕЖИМ: + ИИ КРУГ" : "MODE: + AI LOOP")
+                                            : (ru ? "РЕЖИМ: + ИИ ПОГОНЯ" : "MODE: + AI CHASE")));
+            btns_.push_back({{m, rowY, 210 * sc_, 34 * sc_}, smLbl, B_SPAWN_MODE, ST_ACCENT});
+            if (!actors_.empty())
+                btns_.push_back({{m + 218 * sc_, rowY, 145 * sc_, 34 * sc_}, TrStr(ru, "CLEAR CARS", "ОЧИСТИТЬ"), B_CLEAR_CARS, ST_DANGER});
+            float listTop = 140 * sc_, rowH = 52 * sc_;
+            float sw = std::min(210 * sc_, W_ * 0.34f);
+            if (tuneVehIdx_ >= 0 && tuneVehIdx_ < (int)scan_.entries.size())
+            {
+                float pm = 24.0f * sc_;
+                float pw = std::min(560.0f * sc_, W_ - 2 * pm), ph = std::min(380.0f * sc_, H_ - 2 * pm);
+                float px = (W_ - pw) * 0.5f, py = (H_ - ph) * 0.5f;
+                const auto& me = scan_.entries[tuneVehIdx_];
+                const auto& tc = vehTuneCfg_[tuneVehIdx_];
+                btns_.push_back({{px + pw - 92 * sc_, py + 8 * sc_, 80 * sc_, 30 * sc_}, "X", B_TUNE_CLOSE, ST_DANGER});
+                float ry = py + 52 * sc_;
+                if (!me.sectionConfigs.empty())
+                {
+                    std::string sv = (tc.secIdx >= 0 && tc.secIdx < (int)me.sectionConfigs.size()) ? me.sectionConfigs[tc.secIdx] : TrStr(ru, "Auto", "Авто");
+                    btns_.push_back({{px + 185 * sc_, ry, pw - 200 * sc_, 30 * sc_}, fit(sv, pw - 210 * sc_, 1.25f * sc_), B_TUNE_SEC, ST_ACCENT});
+                    ry += 38 * sc_;
+                }
+                if (!me.skinIndices.empty())
+                {
+                    int csk = (tuneVehIdx_ < (int)selSkinPerEntry_.size()) ? selSkinPerEntry_[tuneVehIdx_] : -1;
+                    std::string sv = (csk >= 0 && csk < (int)scan_.skins.size()) ? scan_.skins[csk].name : TrStr(ru, "Default", "Стандарт");
+                    btns_.push_back({{px + 185 * sc_, ry, pw - 200 * sc_, 30 * sc_}, fit(sv, pw - 210 * sc_, 1.25f * sc_), B_TUNE_SKIN, ST_ACCENT});
+                    ry += 38 * sc_;
+                }
+                if (!me.tuneupIndices.empty())
+                {
+                    std::string sv = (tc.tuneIdx >= 0 && tc.tuneIdx < (int)scan_.tuneups.size()) ? scan_.tuneups[tc.tuneIdx].name : TrStr(ru, "None", "Нет");
+                    btns_.push_back({{px + 185 * sc_, ry, pw - 200 * sc_, 30 * sc_}, fit(sv, pw - 210 * sc_, 1.25f * sc_), B_TUNE_TU, ST_ACCENT});
+                    ry += 38 * sc_;
+                }
+                if (!me.addonIndices.empty())
+                {
+                    ry += 24 * sc_;
+                    for (size_t k = 0; k < me.addonIndices.size() && k < 8; k++)
+                    {
+                        if (ry + 30 * sc_ > py + ph - 48 * sc_) break;
+                        int ai = me.addonIndices[k];
+                        bool on = std::find(tc.addonIdxs.begin(), tc.addonIdxs.end(), ai) != tc.addonIdxs.end();
+                        std::string al = (on ? "[+] " : "[ ] ") + scan_.addons[ai].name;
+                        btns_.push_back({{px + 16 * sc_, ry, pw - 32 * sc_, 28 * sc_}, fit(al, pw - 44 * sc_, 1.2f * sc_), B_TUNE_ADDON_BASE + (int)k, on ? ST_GAS : ST_DEFAULT});
+                        ry += 32 * sc_;
+                    }
+                }
+                btns_.push_back({{px + pw - 160 * sc_, py + ph - 44 * sc_, 146 * sc_, 34 * sc_}, TrStr(ru, "SPAWN", "ЗАПУСТИТЬ"), B_TUNE_SPAWN, ST_GAS});
+            }
+            else for (size_t i = 0; i < scan_.entries.size(); i++)
+            {
+                const auto& me = scan_.entries[i];
+                bool hasTune = !me.sectionConfigs.empty() || !me.addonIndices.empty() || !me.tuneupIndices.empty();
+                float y = listTop + rowH * (float)i - scroll_;
+                if (y < listTop - 1.0f || y + rowH - 4 * sc_ > listBottom + 1.0f) continue;
+                float rxCur = W_ - m - 8 * sc_;
+                if (hasTune)
+                {
+                    float tw2 = 82 * sc_;
+                    rxCur -= tw2;
+                    btns_.push_back({{rxCur, y + 6 * sc_, tw2, rowH - 16 * sc_}, TrStr(ru, "TUNE", "ТЮНИНГ"), B_VEH_TUNE_BASE + (int)i, ST_GEAR});
+                    rxCur -= 6 * sc_;
+                }
+                if (me.skinIndices.empty()) continue;
+                int curSk = (i < selSkinPerEntry_.size()) ? selSkinPerEntry_[i] : -1;
+                std::string skLbl = (curSk >= 0 && curSk < (int)scan_.skins.size())
+                    ? ((ru ? "СКИН: " : "SKIN: ") + scan_.skins[curSk].name)
+                    : ((ru ? "СКИН: Стандарт (" : "SKIN: Default (") + std::to_string(scan_.entries[i].skinIndices.size()) + ")");
+                btns_.push_back({{rxCur - sw, y + 6 * sc_, sw, rowH - 16 * sc_},
+                                 fit(skLbl, sw - 10 * sc_, 1.25f * sc_), B_VEH_SKIN_BASE + (int)i,
+                                 curSk >= 0 ? ST_GAS : ST_ACCENT});
+            }
+        }
+        else if (menuTab_ == TAB_REPO)
+        {
+            if (repo_.inDetail())
+            {
+                btns_.push_back({{m, rowY, 96 * sc_, 34 * sc_}, TrStr(ru, "< BACK", "< НАЗАД"), B_REPO_BACK, ST_DEFAULT});
+                float listTop = 140 * sc_, fy = listTop + 110 * sc_;
+                for (size_t fi = 0; fi < repo_.files_.size() && fi < 6; fi++)
+                {
+                    if (fy + 38 * sc_ > listBottom) break;
+                    const auto& rf = repo_.files_[fi];
+                    std::string actLbl = repo_.downloading() ? TrStr(ru, "BUSY", "ЗАНЯТ")
+                        : (rf.installed ? TrStr(ru, "REINSTALL", "ПЕРЕУСТ.") : TrStr(ru, "INSTALL", "СКАЧАТЬ"));
+                    btns_.push_back({{W_ - m - 128 * sc_, fy, 120 * sc_, 32 * sc_},
+                                     actLbl, B_REPO_DL_BASE + (int)fi, rf.installed ? ST_ACCENT : ST_GAS});
+                    fy += 42 * sc_;
+                }
+            }
+            else
+            {
+                float x0 = m;
+                float catW = 148 * sc_, srtW = 112 * sc_, refW = 100 * sc_;
+                btns_.push_back({{x0, rowY, catW, 34 * sc_}, fit(repo_.categoryLabel(), catW - 10 * sc_, 1.3f * sc_), B_REPO_CAT, ST_ACCENT});
+                x0 += catW + 6 * sc_;
+                btns_.push_back({{x0, rowY, srtW, 34 * sc_}, repo_.sortLabel(), B_REPO_SORT, ST_DEFAULT});
+                x0 += srtW + 6 * sc_;
+                float srchW = std::max(100 * sc_, W_ - m - refW - 6 * sc_ - x0 - (repo_.search_.empty() ? 0.0f : 38 * sc_));
+                repoSearchRect_ = {x0, rowY, srchW, 34 * sc_};
+                std::string srLbl = repo_.search_.empty() ? TrStr(ru, "SEARCH...", "ПОИСК...") : ("Q: " + repo_.search_);
+                btns_.push_back({repoSearchRect_, fit(srLbl, srchW - 10 * sc_, 1.3f * sc_), B_REPO_SRCH, repo_.search_.empty() ? ST_DEFAULT : ST_ACCENT});
+                x0 += srchW + 6 * sc_;
+                if (!repo_.search_.empty())
+                {
+                    btns_.push_back({{x0, rowY, 32 * sc_, 34 * sc_}, "X", B_REPO_CLR, ST_DANGER});
+                    x0 += 38 * sc_;
+                }
+                btns_.push_back({{W_ - m - refW, rowY, refW, 34 * sc_}, TrStr(ru, "REFRESH", "ОБНОВ."), B_REPO_REF, ST_GEAR});
+            }
+        }
+        else if (menuTab_ == TAB_MULTI)
+        {
+            float sbW = 102 * sc_;
+            btns_.push_back({{m, rowY, sbW, 34 * sc_}, TrStr(ru, "SERVERS", "СЕРВЕРЫ"), B_MP_SUB_SRV, mpSubTab_ == 0 ? ST_GEAR : ST_DEFAULT});
+            btns_.push_back({{m + sbW + 6 * sc_, rowY, sbW, 34 * sc_}, TrStr(ru, "DIRECT", "ПРЯМОЕ"), B_MP_SUB_DIR, mpSubTab_ == 1 ? ST_GEAR : ST_DEFAULT});
+            btns_.push_back({{m + (sbW + 6 * sc_) * 2, rowY, sbW, 34 * sc_}, TrStr(ru, "PROFILE", "ПРОФИЛЬ"), B_MP_SUB_PROF, mpSubTab_ == 2 ? ST_GEAR : ST_DEFAULT});
+            if (net_.state() != rornet::NetClient::ST_OFFLINE)
+                btns_.push_back({{W_ - m - 130 * sc_, rowY, 130 * sc_, 34 * sc_}, TrStr(ru, "DISCONNECT", "ОТКЛЮЧ."), B_MP_DISC, ST_DANGER});
+            else if (mpSubTab_ == 0)
+                btns_.push_back({{W_ - m - 108 * sc_, rowY, 108 * sc_, 34 * sc_}, TrStr(ru, "REFRESH", "ОБНОВ."), B_MP_REF, ST_ACCENT});
+
+            float listTop = 140 * sc_;
+            if (mpSubTab_ == 1)
+            {
+                float rw = 160 * sc_, rh = 30 * sc_, rx = W_ - m - rw - 10 * sc_;
+                btns_.push_back({{rx, listTop + 2 * sc_, rw, rh}, TrStr(ru, "EDIT HOST", "ХОСТ"), B_MP_ED_HOST, ST_ACCENT});
+                btns_.push_back({{rx, listTop + 40 * sc_, rw, rh}, TrStr(ru, "EDIT PORT", "ПОРТ"), B_MP_ED_PORT, ST_ACCENT});
+                btns_.push_back({{rx, listTop + 78 * sc_, rw, rh}, TrStr(ru, "EDIT PASS", "ПАРОЛЬ"), B_MP_ED_PASS, ST_ACCENT});
+                if (net_.state() == rornet::NetClient::ST_OFFLINE)
+                    btns_.push_back({{m, listTop + 120 * sc_, 165 * sc_, 36 * sc_}, TrStr(ru, "JOIN SERVER", "ПОДКЛЮЧИТЬСЯ"), B_MP_JOIN, ST_GAS});
+            }
+            else if (mpSubTab_ == 2)
+            {
+                float rw = 160 * sc_, rh = 30 * sc_, rx = W_ - m - rw - 10 * sc_;
+                btns_.push_back({{rx, listTop + 2 * sc_, rw, rh}, TrStr(ru, "EDIT NICK", "НИК"), B_MP_ED_USER, ST_ACCENT});
+                btns_.push_back({{rx, listTop + 40 * sc_, rw, rh}, TrStr(ru, "EDIT TOKEN", "ТОКЕН"), B_MP_ED_TOK, ST_ACCENT});
+                btns_.push_back({{rx, listTop + 78 * sc_, rw, rh}, cfg_.mpCollisions ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"), B_MP_COL, ST_ACCENT});
+            }
+        }
+        else if (menuTab_ == TAB_SETTINGS)
+        {
+            float listTop = 98 * sc_, rowH = 34 * sc_;
+            if (showBindsMenu_)
+            {
+                btns_.push_back({{m, listTop, 96 * sc_, 32 * sc_}, TrStr(ru, "< BACK", "< НАЗАД"), B_BIND_BACK, ST_DEFAULT});
+                btns_.push_back({{W_ - m - 140 * sc_, listTop, 140 * sc_, 32 * sc_}, TrStr(ru, "DEFAULTS", "СБРОС"), B_BIND_DEF, ST_DANGER});
+                float bTop = listTop + 38 * sc_;
+                float maxScroll = std::max(0.0f, (float)KA_COUNT * rowH - std::max(1.0f, listBottom - bTop));
+                scroll_ = std::min(std::max(scroll_, 0.0f), maxScroll);
+                float kw = 110 * sc_, kh = 26 * sc_;
+                for (int i = 0; i < KA_COUNT; i++)
+                {
+                    float y = bTop + (float)i * rowH - scroll_;
+                    if (y < bTop - 1.0f || y + (rowH - 4 * sc_) > listBottom + 1.0f) continue;
+                    bool cap = (captureBindIdx_ == i);
+                    btns_.push_back({{W_ - m - kw - 12 * sc_, y + 2.0f * sc_, kw, kh},
+                                     cap ? "..." : KeyCodeName(cfg_.keyBinds[i]), B_BIND_ROW_BASE + i, cap ? ST_HAND : ST_ACCENT});
+                }
+            }
+            else if (showGfxMenu_)
+            {
+                btns_.push_back({{m, listTop, 110 * sc_, 32 * sc_}, TrStr(ru, "< BACK", "< НАЗАД"), B_GFX_BACK, ST_DEFAULT});
+                float gTop = listTop + 38 * sc_;
+                float maxScroll = std::max(0.0f, 9.0f * rowH - std::max(1.0f, listBottom - gTop));
+                scroll_ = std::min(std::max(scroll_, 0.0f), maxScroll);
+                float bw = 44 * sc_, bh2 = 25 * sc_, rx = W_ - m - bw * 2 - 12 * sc_;
+                auto addGPair = [&](int idx, int idM, int idP) {
+                    float y = gTop + (float)idx * rowH - scroll_;
+                    if (y < gTop - 1.0f || y + (rowH - 4 * sc_) > listBottom + 1.0f) return;
+                    btns_.push_back({{rx, y + 2.5f * sc_, bw, bh2}, "-", idM, ST_DEFAULT});
+                    btns_.push_back({{rx + bw + 8 * sc_, y + 2.5f * sc_, bw, bh2}, "+", idP, ST_DEFAULT});
+                };
+                auto addGTog = [&](int idx, int id, const std::string& lbl) {
+                    float y = gTop + (float)idx * rowH - scroll_;
+                    if (y < gTop - 1.0f || y + (rowH - 4 * sc_) > listBottom + 1.0f) return;
+                    btns_.push_back({{rx, y + 2.5f * sc_, bw * 2 + 8 * sc_, bh2}, lbl, id, ST_ACCENT});
+                };
+                addGTog(0, B_GFX_SCALE, std::to_string(cfg_.renderScalePct) + "%");
+                addGPair(1, B_SET_FPS_M, B_SET_FPS_P);
+                static const char* dEn[4] = {"LOW", "MED", "HIGH", "MAX"};
+                static const char* dRu[4] = {"НИЗК.", "СРЕД.", "ВЫС.", "МАКС."};
+                addGTog(2, B_GFX_DIST, ru ? dRu[cfg_.gfxDistMode & 3] : dEn[cfg_.gfxDistMode & 3]);
+                addGTog(3, B_GFX_SPLAT, cfg_.gfxSplat ? (ru ? "ВЫСОК." : "HIGH") : (ru ? "БЫСТР." : "FAST"));
+                addGTog(4, B_GFX_LIGHTS, cfg_.gfxLights ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
+                addGTog(5, B_GFX_PART, cfg_.gfxParticles ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
+                addGTog(6, B_GFX_MIRROR, cfg_.gfxMirrors ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
+                addGPair(7, B_SET_FOV_M, B_SET_FOV_P);
+                addGTog(8, B_SET_TOD, cfg_.timeOfDay == 0 ? (ru ? "ДЕНЬ" : "DAY") : (cfg_.timeOfDay == 1 ? (ru ? "ЗАКАТ" : "DUSK") : (ru ? "НОЧЬ" : "NIGHT")));
+            }
+            else
+            {
+                float maxScroll = std::max(0.0f, (22 * rowH + 64 * sc_) - (listBottom - listTop));
+                scroll_ = std::min(std::max(scroll_, 0.0f), maxScroll);
+                float bw = 44 * sc_, bh2 = 25 * sc_, rx = W_ - m - bw * 2 - 12 * sc_;
+                auto addPair = [&](int idx, int idM, int idP) {
+                    float y = listTop + (float)idx * rowH - scroll_;
+                    if (y < listTop - 1.0f || y + (rowH - 4 * sc_) > listBottom + 1.0f) return;
+                    btns_.push_back({{rx, y + 2.5f * sc_, bw, bh2}, "-", idM, ST_DEFAULT});
+                    btns_.push_back({{rx + bw + 8 * sc_, y + 2.5f * sc_, bw, bh2}, "+", idP, ST_DEFAULT});
+                };
+                auto addToggle = [&](int idx, int id, const char* lbl) {
+                    float y = listTop + (float)idx * rowH - scroll_;
+                    if (y < listTop - 1.0f || y + (rowH - 4 * sc_) > listBottom + 1.0f) return;
+                    btns_.push_back({{rx, y + 2.5f * sc_, bw * 2 + 8 * sc_, bh2}, lbl, id, ST_ACCENT});
+                };
+                addToggle(0, B_SET_GFX, ru ? "ОТКРЫТЬ" : "OPEN");
+                addPair(1, B_SET_SZ_M, B_SET_SZ_P);
+                addPair(2, B_SET_OP_M, B_SET_OP_P);
+                addToggle(3, B_SET_INV_X, cfg_.camInvertX ? (ru ? "ИНВ." : "INVERT") : (ru ? "ОБЫЧН." : "NORMAL"));
+                addToggle(4, B_SET_INV_Y, cfg_.camInvertY ? (ru ? "ИНВ." : "INVERT") : (ru ? "ОБЫЧН." : "NORMAL"));
+                addToggle(5, B_SET_STEER, cfg_.steerMode == 0 ? (ru ? "ПЛАВН." : "DIRECT") : (cfg_.steerMode == 1 ? "ROR SPD" : "PHYS FFB"));
+                addToggle(6, B_SET_SLOWMO, cfg_.autoSlowMo ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
+                addToggle(7, B_SET_OBS, cfg_.enableCourse ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
+                addToggle(8, B_SET_DRAG, cfg_.rorDrag ? "ROR" : "AREA");
+                addToggle(9, B_SET_THEME, cfg_.vividTheme ? (ru ? "ЯРКИЕ" : "VIVID") : (ru ? "КЛАСС." : "CALM"));
+                addToggle(10, B_SET_SOUND, cfg_.enableSound ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "MUTED"));
+                addToggle(11, B_SET_ENG_SPAWN, cfg_.spawnEngineOn ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
+                addToggle(12, B_SET_KBD, cfg_.enableKeyboard ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
+                addToggle(13, B_SET_CAM_MODE, cfg_.originalCam ? "ROR ORIG" : "CHASE");
+                addToggle(14, B_SET_MENUMUSIC, cfg_.menuMusic ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
+                addToggle(15, B_SET_LANG, ru ? "РУССКИЙ" : "ENGLISH");
+                addToggle(16, B_SET_DASH, cfg_.rorDashboard ? (ru ? "ПРИБОРКА" : "ANALOG") : (ru ? "ТЕКСТ" : "COMPACT"));
+                addToggle(17, B_SET_RADIAL, cfg_.radialHud ? (ru ? "РАДИАЛ" : "RADIAL") : (ru ? "КЛАССИКА" : "CLASSIC"));
+                addToggle(18, B_SET_AUTOUPD, cfg_.autoUpdate ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
+                addToggle(19, B_SET_UPD_NOW, updater_.state() == upd::AppUpdater::ST_AVAILABLE ? (ru ? "СКАЧАТЬ" : "DOWNLOAD") : (ru ? "ПРОВЕРИТЬ" : "CHECK"));
+                addToggle(20, B_SET_BINDS, ru ? "НАСТРОИТЬ" : "VIEW / EDIT");
+                addToggle(21, B_SET_HUD_EDIT, ru ? "ИЗМЕНИТЬ" : "CUSTOMIZE");
+            }
+        }
+    }
+}
+
+void Game::buttonPressed(int id)
+{
+    switch (id)
+    {
+    case B_GEAR:
+        if (!actors_.empty())
+        {
+            int& gm = actors_[activeActor_].gearMode;
+            gm = (gm == 1) ? 0 : (gm == 0 ? -1 : 1);
+        }
+        break;
+    case B_CAM:
+        if (camMode_ == CAM_CINE && !actors_.empty() && cineIdx_ + 1 < actors_[activeActor_].sim.cinecamCount())
+        {
+            cineIdx_++;
+        }
+        else
+        {
+            camMode_ = (camMode_ + 1) % CAM_COUNT;
+            cineIdx_ = 0;
+        }
+        camYaw_ = 0.0f; camSmoothInit_ = false;
+        camPitch_ = (camMode_ == CAM_CHASE) ? 0.35f : (camMode_ == CAM_CINE ? -0.18f : 0.0f);
+        break;
+    case B_WIRE:
+        showWire_ = !showWire_;
+        break;
+    case B_MAP_TOG:
+        showMap_ = !showMap_;
+        if (showMap_ && !actors_.empty())
+        {
+            mini::Stats st = actors_[activeActor_].sim.stats();
+            mapCenterX_ = st.com_x; mapCenterZ_ = st.com_z;
+        }
+        break;
+    case B_MAP_ZOOM:
+        if (mapZoom_ < 1.5f) mapZoom_ = 2.0f;
+        else if (mapZoom_ < 3.5f) mapZoom_ = 4.0f;
+        else mapZoom_ = 1.0f;
+        if (!actors_.empty())
+        {
+            mini::Stats st = actors_[activeActor_].sim.stats();
+            mapCenterX_ = st.com_x; mapCenterZ_ = st.com_z;
+        }
+        break;
+    case B_NEXT_CAR:
+        if (actors_.size() > 1)
+        {
+            grabNode_ = -1; holdGrab_ = false; grabTouchId_ = -1;
+            actors_[activeActor_].sim.active_grab.node = -1;
+            activeActor_ = (activeActor_ + 1) % (int)actors_.size();
+            cineIdx_ = 0;
+            float fx, fz; actors_[activeActor_].sim.forward(fx, fz);
+            chaseYaw_ = std::atan2(fz, fx); camSmoothInit_ = false;
+        }
+        break;
+    case B_ADD_CAR:
+        grabNode_ = -1; holdGrab_ = false; grabTouchId_ = -1;
+        if (!actors_.empty()) actors_[activeActor_].sim.active_grab.node = -1;
+        spawnMode_ = SP_ADD;
+        menuTab_ = TAB_VEHICLES;
+        scroll_ = 0;
+        state_ = MENU;
+        break;
+    case B_GRAB:
+        grabMode_ = !grabMode_;
+        if (grabMode_)
+        {
+            cursorX_ = W_ * 0.5f; cursorY_ = H_ * 0.45f;
+            grabNode_ = -1; grabTouchId_ = -1; holdGrab_ = false;
+        }
+        else
+        {
+            grabNode_ = -1; grabTouchId_ = -1; holdGrab_ = false;
+            if (!actors_.empty()) actors_[activeActor_].sim.active_grab.node = -1;
+        }
+        break;
+    case B_GRAB_PIN:
+        if (!actors_.empty())
+        {
+            Actor& act = actors_[activeActor_];
+            if (grabNode_ >= 0)
+            {
+                mini::GrabPin pin{grabNode_, cursorToWorld(cursorX_, cursorY_, grabDist_), grabPowerVal()};
+                act.sim.pinned_grabs.push_back(pin);
+                grabNode_ = -1; grabTouchId_ = -1; holdGrab_ = false;
+                act.sim.active_grab.node = -1;
+            }
+            else if (hoverNode_ >= 0 && hoverNode_ < (int)act.sim.nodeCount())
+            {
+                mini::GrabPin pin{hoverNode_, act.sim.nodes()[hoverNode_].pos, grabPowerVal()};
+                act.sim.pinned_grabs.push_back(pin);
+            }
+        }
+        break;
+    case B_GRAB_CLR:
+        if (!actors_.empty()) actors_[activeActor_].sim.pinned_grabs.clear();
+        break;
+    case B_GRAB_PWR:
+        grabPwrIdx_ = (grabPwrIdx_ + 1) % 3;
+        break;
+    case B_MENU: activeInputReq_ = 0;
+        scroll_ = 0; grabNode_ = -1; grabTouchId_ = -1; holdGrab_ = false;
+        if (!actors_.empty()) actors_[activeActor_].sim.active_grab.node = -1;
+        state_ = MENU;
+        break;
+    case B_RESUME_DRV:
+        if (!actors_.empty() && !mapLoading_.load() && !mapUploading_) state_ = DRIVE;
+        break;
+    case B_RESET:
+        if (!actors_.empty())
+        {
+            std::vector<mini::RigSim*> sims;
+            for (auto& a : actors_) sims.push_back(&a.sim);
+            mini::ClearLinksToActor(sims, activeActor_);
+            Actor& act = actors_[activeActor_];
+            float sx = terrain_.loaded ? terrain_.startX : (float)activeActor_ * 3.8f;
+            float sz = terrain_.loaded ? terrain_.startZ : 0.0f;
+            act.sim.course = cfg_.enableCourse;
+            act.sim.drag_mode = cfg_.rorDrag ? mini::RigSim::DRAG_ROR : mini::RigSim::DRAG_AREA;
+            act.sim.steer_mode = (mini::RigSim::SteerMode)cfg_.steerMode;
+            act.sim.init(act.model, terrain_.loaded ? &terrain_.field : nullptr, sx, sz, cfg_.spawnEngineOn, terrain_.loaded ? terrain_.startYaw : 0.0f);
+            act.unstable = false; accum_ = 0;
+            act.prevGear = act.sim.gear();
+            act.starterTimer = cfg_.spawnEngineOn ? 0.55f : 0.0f;
+            grabNode_ = -1; hoverNode_ = -1; grabTouchId_ = -1; holdGrab_ = false; camSmoothInit_ = false;
+        }
+        break;
+    case B_RESET_POS:
+        if (!actors_.empty()) {
+            actors_[activeActor_].sim.resetInPlace();
+            actors_[activeActor_].unstable = false; accum_ = 0; camSmoothInit_ = false;
+        }
+        break;
+    case B_SLOWMO_TOG:
+        manualSlowMo_ = !manualSlowMo_;
+        break;
+    case B_ZOOMIN:
+        if (grabMode_ && grabNode_ >= 0) grabDist_ = std::max(1.5f, grabDist_ - 1.2f);
+        else if (camMode_ == CAM_CINE) { cfg_.fov1stDeg = std::max(35.0f, cfg_.fov1stDeg - 5.0f); saveSettings(); }
+        else { camDist_ = std::max(3.0f, camDist_ * 0.8f); rorCamDist_ = std::max(4.0f, rorCamDist_ * 0.85f); }
+        break;
+    case B_ZOOMOUT:
+        if (grabMode_ && grabNode_ >= 0) grabDist_ = std::min(60.0f, grabDist_ + 1.2f);
+        else if (camMode_ == CAM_CINE) { cfg_.fov1stDeg = std::min(95.0f, cfg_.fov1stDeg + 5.0f); saveSettings(); }
+        else { camDist_ = std::min(40.0f, camDist_ * 1.25f); rorCamDist_ = std::min(80.0f, rorCamDist_ * 1.18f); }
+        break;
+    case B_RESCAN: rescan(true); break;
+    case B_PERM: if (requestStorage) requestStorage(); break;
+
+    case B_TAB_VEH:   activeInputReq_ = 0; menuTab_ = TAB_VEHICLES; showBindsMenu_ = false; showGfxMenu_ = false; captureBindIdx_ = -1; scroll_ = 0; break;
+    case B_TAB_MAPS:  activeInputReq_ = 0; menuTab_ = TAB_MAPS; showBindsMenu_ = false; showGfxMenu_ = false; captureBindIdx_ = -1; scroll_ = 0; break;
+    case B_TAB_MULTI: activeInputReq_ = 0; 
+        menuTab_ = TAB_MULTI; showBindsMenu_ = false; showGfxMenu_ = false; captureBindIdx_ = -1; scroll_ = 0;
+        if (net_.servers_.empty() && !net_.listBusy()) net_.refreshServers();
+        break;
+    case B_TAB_REPO:
+        menuTab_ = TAB_REPO; showBindsMenu_ = false; showGfxMenu_ = false; captureBindIdx_ = -1; scroll_ = 0;
+        if (!repo_.loaded() && !repo_.busy()) repo_.refreshList();
+        break;
+    case B_TAB_SET:   activeInputReq_ = 0; menuTab_ = TAB_SETTINGS; captureBindIdx_ = -1; scroll_ = 0; break;
+    case B_MP_SUB_SRV: mpSubTab_ = 0; scroll_ = 0; break;
+    case B_MP_SUB_DIR: mpSubTab_ = 1; scroll_ = 0; break;
+    case B_MP_SUB_PROF: mpSubTab_ = 2; scroll_ = 0; break;
+    case B_MP_REF: net_.refreshServers(); scroll_ = 0; break;
+    case B_MP_JOIN:
+        activeInputReq_ = 0; saveSettings();
+        net_.connectTo(cfg_.mpHost, cfg_.mpPort, cfg_.mpUser, cfg_.mpPass, cfg_.mpToken);
+        break;
+    case B_MP_DISC:
+        net_.disconnect();
+        for (int i = (int)actors_.size() - 1; i >= 0; i--)
+        {
+            if (actors_[i].isRemote) { clearActorAssets(actors_[i]); actors_.erase(actors_.begin() + i); }
+            else actors_[i].netStreamId = 0;
+        }
+        activeActor_ = std::max(0, std::min(activeActor_, (int)actors_.size() - 1));
+        rebuildPairCaches();
+        break;
+    case B_MP_ED_HOST: activeInputReq_ = 1; inputFocusNonce_++; break;
+    case B_MP_ED_PORT: activeInputReq_ = 2; inputFocusNonce_++; break;
+    case B_MP_ED_PASS: activeInputReq_ = 3; inputFocusNonce_++; break;
+    case B_MP_ED_USER: activeInputReq_ = 4; inputFocusNonce_++; break;
+    case B_MP_ED_TOK:  activeInputReq_ = 5; inputFocusNonce_++; break;
+    case B_MP_COL: cfg_.mpCollisions = !cfg_.mpCollisions; saveSettings(); break;
+    case B_CHAT_TOG: chatTimer_ = 8.0f; activeInputReq_ = 7; inputFocusNonce_++; break;
+    case B_SPAWN_MODE: spawnMode_ = (spawnMode_ + 1) % 4; break;
+    case B_REPO_REF: repo_.closeDetail(); repo_.refreshList(); scroll_ = 0; break;
+    case B_REPO_CAT: repo_.cycleCategory(); scroll_ = 0; break;
+    case B_REPO_SORT: repo_.cycleSort(); scroll_ = 0; break;
+    case B_REPO_SRCH: activeInputReq_ = 6; inputFocusNonce_++; break;
+    case B_REPO_CLR: repo_.search_.clear(); repo_.applyFilterAndSort(); scroll_ = 0; repoSearchRev_++; break;
+    case B_REPO_BACK: repo_.closeDetail(); scroll_ = 0; break;
+    case B_AI_TOG:
+        if (!actors_.empty())
+        {
+            Actor& act = actors_[activeActor_];
+            if (act.ai.mode == rorai::AI_OFF)
+            {
+                if (waypoints_.empty())
+                {
+                    float fx = -1, fz = 0; act.sim.forward(fx, fz);
+                    mini::Stats st = act.sim.stats();
+                    waypoints_ = rorai::MakeDefaultLoop(st.com_x, st.com_z, fx, fz);
+                }
+                act.ai.reset(rorai::AI_LOOP, 45.0f);
+            }
+            else if (act.ai.mode == rorai::AI_LOOP) act.ai.reset(rorai::AI_CHASE, 55.0f);
+            else act.ai.reset(rorai::AI_OFF, 45.0f);
+        }
+        break;
+    case B_WP_REC:
+        recWaypoints_ = !recWaypoints_;
+        if (recWaypoints_) { hasLastWp_ = false; }
+        else saveMapWaypoints();
+        break;
+    case B_WP_CLR:
+        waypoints_.clear();
+        hasLastWp_ = false;
+        break;
+    case B_CLEAR_CARS:
+        if (!mapLoading_.load() && !mapUploading_) pendingClearCars_ = true;
+        break;
+    case B_SET_SZ_M: cfg_.btnScale = std::max(0.6f, cfg_.btnScale - 0.1f); saveSettings(); break;
+    case B_SET_SZ_P: cfg_.btnScale = std::min(1.4f, cfg_.btnScale + 0.1f); saveSettings(); break;
+    case B_SET_OP_M: cfg_.btnOpacity = std::max(0.2f, cfg_.btnOpacity - 0.1f); saveSettings(); break;
+    case B_SET_OP_P: cfg_.btnOpacity = std::min(1.0f, cfg_.btnOpacity + 0.1f); saveSettings(); break;
+    case B_SET_FOV_M: cfg_.fov1stDeg = std::max(35.0f, cfg_.fov1stDeg - 5.0f); saveSettings(); break;
+    case B_SET_FOV_P: cfg_.fov1stDeg = std::min(95.0f, cfg_.fov1stDeg + 5.0f); saveSettings(); break;
+    case B_SET_FPS_M:
+        if (cfg_.fpsLimit == 0) cfg_.fpsLimit = 120;
+        else if (cfg_.fpsLimit > 90) cfg_.fpsLimit = 90;
+        else if (cfg_.fpsLimit > 60) cfg_.fpsLimit = 60;
+        else cfg_.fpsLimit = 30;
+        saveSettings();
+        break;
+    case B_SET_FPS_P:
+        if (cfg_.fpsLimit == 0) cfg_.fpsLimit = 0;
+        else if (cfg_.fpsLimit < 60) cfg_.fpsLimit = 60;
+        else if (cfg_.fpsLimit < 90) cfg_.fpsLimit = 90;
+        else if (cfg_.fpsLimit < 120) cfg_.fpsLimit = 120;
+        else cfg_.fpsLimit = 0;
+        saveSettings();
+        break;
+    case B_SET_OBS: cfg_.enableCourse = !cfg_.enableCourse; saveSettings(); break;
+    case B_SET_DRAG: cfg_.rorDrag = !cfg_.rorDrag; saveSettings(); break;
+    case B_SET_THEME: cfg_.vividTheme = !cfg_.vividTheme; saveSettings(); break;
+    case B_SET_SOUND: cfg_.enableSound = !cfg_.enableSound; sound_.setEnabled(cfg_.enableSound); saveSettings(); break;
+    case B_SET_MENUMUSIC: cfg_.menuMusic = !cfg_.menuMusic; sound_.setMenuMusicEnabled(cfg_.menuMusic); saveSettings(); break;
+    case B_SET_LANG: cfg_.langRu = !cfg_.langRu; saveSettings(); break;
+    case B_SET_DASH: cfg_.rorDashboard = !cfg_.rorDashboard; saveSettings(); break;
+    case B_SET_AUTOUPD: cfg_.autoUpdate = !cfg_.autoUpdate; saveSettings(); break;
+    case B_SET_UPD_NOW:
+    case B_UPD_ACTION:
+        if (updater_.state() == upd::AppUpdater::ST_AVAILABLE) { updater_.startDownload(); status_ = "Downloading APK update..."; }
+        else if (updater_.state() == upd::AppUpdater::ST_READY) updater_.installReady();
+        else { updater_.checkNow(); status_ = "Checking GitHub Releases..."; }
+        break;
+    case B_SET_RADIAL: cfg_.radialHud = !cfg_.radialHud; radialOpen_ = 0; showCtrlPanel_ = false; saveSettings(); break;
+    case B_SET_GFX: showGfxMenu_ = true; showBindsMenu_ = false; scroll_ = 0; break;
+    case B_GFX_BACK: showGfxMenu_ = false; scroll_ = 0; break;
+    case B_GFX_SCALE: cfg_.renderScalePct = (cfg_.renderScalePct == 100) ? 75 : (cfg_.renderScalePct == 75 ? 50 : 100); saveSettings(); break;
+    case B_GFX_DIST: cfg_.gfxDistMode = (cfg_.gfxDistMode + 1) % 4; saveSettings(); break;
+    case B_GFX_SPLAT: cfg_.gfxSplat = !cfg_.gfxSplat; saveSettings(); break;
+    case B_GFX_LIGHTS: cfg_.gfxLights = !cfg_.gfxLights; saveSettings(); break;
+    case B_GFX_PART: cfg_.gfxParticles = !cfg_.gfxParticles; if (!cfg_.gfxParticles) particles_.clear(); saveSettings(); break;
+    case B_GFX_MIRROR: cfg_.gfxMirrors = !cfg_.gfxMirrors; saveSettings(); break;
+    case B_SET_TOD: cfg_.timeOfDay = (cfg_.timeOfDay + 1) % 3; saveSettings(); break;
+    case B_CAM_CTR:
+        camYaw_ = 0.0f; camSmoothInit_ = false;
+        camPitch_ = (camMode_ == CAM_CHASE) ? 0.35f : (camMode_ == CAM_CINE ? -0.18f : 0.0f);
+        if (!actors_.empty()) { float fx = 1, fz = 0; actors_[activeActor_].sim.forward(fx, fz); chaseYaw_ = std::atan2(fz, fx); }
+        break;
+    case B_SET_INV_X: cfg_.camInvertX = !cfg_.camInvertX; saveSettings(); break;
+    case B_SET_INV_Y: cfg_.camInvertY = !cfg_.camInvertY; saveSettings(); break;
+    case B_SET_STEER:
+        cfg_.steerMode = (cfg_.steerMode + 1) % 3;
+        for (Actor& a : actors_) a.sim.steer_mode = (mini::RigSim::SteerMode)cfg_.steerMode;
+        saveSettings();
+        break;
+    case B_SET_SLOWMO: cfg_.autoSlowMo = !cfg_.autoSlowMo; saveSettings(); break;
+    case B_SET_CAM_MODE: cfg_.originalCam = !cfg_.originalCam; camSmoothInit_ = false; saveSettings(); break;
+    case B_SET_HUD_EDIT:
+        editHudFromMenu_ = (state_ == MENU);
+        editHudMode_ = true;
+        showCtrlPanel_ = false;
+        showCmdPanel_ = false;
+        editHudSel_ = HS_GAS;
+        if (cfg_.hudPreset == 0) cfg_.hudPreset = 1;
+        break;
+    case B_HUD_PRESET:
+        cfg_.hudPreset = (cfg_.hudPreset + 1) % 4;
+        saveSettings();
+        break;
+    case B_HUD_SZ_M:
+    case B_HUD_SZ_P:
+        if (editHudSel_ >= 0 && editHudSel_ < HS_COUNT)
+        {
+            if (cfg_.hudPreset == 0) cfg_.hudPreset = 1;
+            int p = cfg_.hudPreset;
+            auto& hc = cfg_.hudPresets[p][editHudSel_];
+            if (!hc.custom)
+            {
+                for (const Btn& bt : btns_)
+                {
+                    if (btnIdToHudSlot(bt.id) == editHudSel_)
+                    {
+                        hc.cx = (bt.r.x + bt.r.w * 0.5f) / (float)W_;
+                        hc.cy = (bt.r.y + bt.r.h * 0.5f) / (float)H_;
+                        hc.scale = 1.0f; hc.custom = true; break;
+                    }
+                }
+            }
+            if (hc.custom)
+                hc.scale = std::min(2.2f, std::max(0.45f, hc.scale + (id == B_HUD_SZ_P ? 0.1f : -0.1f)));
+        }
+        break;
+    case B_HUD_RESET:
+        resetHudPreset(cfg_.hudPreset);
+        saveSettings();
+        break;
+    case B_HUD_DONE:
+        editHudMode_ = false;
+        saveSettings();
+        if (editHudFromMenu_) state_ = MENU;
+        break;
+    case B_SET_ENG_SPAWN: cfg_.spawnEngineOn = !cfg_.spawnEngineOn; saveSettings(); break;
+    case B_SET_KBD: cfg_.enableKeyboard = !cfg_.enableKeyboard; std::memset(keys_, 0, sizeof(keys_)); saveSettings(); break;
+    case B_SET_BINDS: showBindsMenu_ = true; captureBindIdx_ = -1; scroll_ = 0; break;
+    case B_BIND_BACK: showBindsMenu_ = false; showGfxMenu_ = false; captureBindIdx_ = -1; scroll_ = 0; break;
+    case B_BIND_DEF: cfg_.resetBinds(); captureBindIdx_ = -1; saveSettings(); break;
+    case B_LIGHTS: if (!actors_.empty()) actors_[activeActor_].sim.toggleHeadlights(); break;
+    case B_BLINK:  if (!actors_.empty()) actors_[activeActor_].sim.cycleBlink(); break;
+    case B_BEACON: if (!actors_.empty()) actors_[activeActor_].sim.toggleBeacons(); break;
+    case B_CRUISE: if (!actors_.empty()) actors_[activeActor_].sim.toggleCruiseControl(); break;
+    case B_FLAPS: if (!actors_.empty()) { int& fs = actors_[activeActor_].sim.controls.flap_step; fs = (fs + 1) % 6; } break;
+    case B_AIRBRAKE: if (!actors_.empty()) { float& ab = actors_[activeActor_].airbrakeState; ab = (ab > 0.1f) ? 0.0f : 1.0f; } break;
+    case B_REVERSER: if (!actors_.empty()) actors_[activeActor_].sim.controls.reverser = !actors_[activeActor_].sim.controls.reverser; break;
+    case B_CTRL_TOG: showCtrlPanel_ = !showCtrlPanel_; break;
+    case B_CMD_TOG: showCmdPanel_ = !showCmdPanel_; cmdPage_ = 0; break;
+    case B_CMD_PREV: if (cmdPage_ > 0) cmdPage_--; break;
+    case B_CMD_NEXT: cmdPage_++; break;
+    case B_ENG_IGN: if (!actors_.empty()) actors_[activeActor_].sim.toggleContact(); break;
+    case B_GB_MODE:
+        if (!actors_.empty())
+        {
+            actors_[activeActor_].sim.toggleGearboxMode();
+            int g = actors_[activeActor_].sim.gear();
+            actors_[activeActor_].gearMode = (g < 0 ? -1 : (g == 0 ? 0 : 1));
+        }
+        break;
+    case B_SHIFT_UP: if (!actors_.empty()) actors_[activeActor_].sim.shift(1); break;
+    case B_SHIFT_DN: if (!actors_.empty()) actors_[activeActor_].sim.shift(-1); break;
+    case B_DIFF_TOG:
+        if (!actors_.empty()) { actors_[activeActor_].sim.toggleWheelDiffMode(); actors_[activeActor_].sim.toggleAxleDiffMode(); }
+        break;
+    case B_TCASE_4WD: if (!actors_.empty()) actors_[activeActor_].sim.toggleTransferCaseMode(); break;
+    case B_TCASE_LO:  if (!actors_.empty()) actors_[activeActor_].sim.toggleTransferCaseRatio(); break;
+    case B_LINK_HOOK:
+        if (!actors_.empty()) { std::vector<mini::RigSim*> s; for (auto& a : actors_) s.push_back(&a.sim); mini::ToggleHooks(s, activeActor_); }
+        break;
+    case B_LINK_TIE:
+        if (!actors_.empty()) { std::vector<mini::RigSim*> s; for (auto& a : actors_) s.push_back(&a.sim); mini::ToggleTies(s, activeActor_); }
+        break;
+    case B_LINK_ROPE:
+        if (!actors_.empty()) { std::vector<mini::RigSim*> s; for (auto& a : actors_) s.push_back(&a.sim); mini::ToggleRopes(s, activeActor_); }
+        break;
+    default:
+        if (id >= B_REPO_DL_BASE && id < B_REPO_DL_BASE + 20)
+        {
+            int fi = id - B_REPO_DL_BASE;
+            bool isMap = repo_.isSelectedTerrain();
+            std::string dstDir = isMap ? writableTerrainsDir_ : writableModsDir_;
+            if (dstDir.empty()) dstDir = dirs_.empty() ? "." : dirs_.back();
+            MakeDirs(dstDir);
+            repo_.startDownload(fi, dstDir);
+        }
+        else if (id >= B_BIND_ROW_BASE && id < B_BIND_ROW_BASE + KA_COUNT)
+        {
+            int bi = id - B_BIND_ROW_BASE;
+            captureBindIdx_ = (captureBindIdx_ == bi) ? -1 : bi;
+        }
+        else if (id == B_TUNE_CLOSE) { tuneVehIdx_ = -1; }
+        else if (id == B_TUNE_SPAWN)
+        {
+            if (tuneVehIdx_ >= 0 && tuneVehIdx_ < (int)scan_.entries.size())
+            {
+                pendingSpawnIdx_ = tuneVehIdx_;
+                pendingSpawnAdd_ = (spawnMode_ != SP_REPLACE);
+                pendingSpawnWait_ = 1;
+                tuneVehIdx_ = -1;
+            }
+        }
+        else if (id == B_TUNE_SEC && tuneVehIdx_ >= 0 && tuneVehIdx_ < (int)scan_.entries.size())
+        {
+            auto& tc = vehTuneCfg_[tuneVehIdx_];
+            int n = (int)scan_.entries[tuneVehIdx_].sectionConfigs.size();
+            if (n > 0) tc.secIdx = (tc.secIdx + 2) % (n + 1) - 1;
+        }
+        else if (id == B_TUNE_SKIN && tuneVehIdx_ >= 0)
+        {
+            buttonPressed(B_VEH_SKIN_BASE + tuneVehIdx_);
+        }
+        else if (id == B_TUNE_TU && tuneVehIdx_ >= 0 && tuneVehIdx_ < (int)scan_.entries.size())
+        {
+            auto& tc = vehTuneCfg_[tuneVehIdx_];
+            const auto& lst = scan_.entries[tuneVehIdx_].tuneupIndices;
+            if (!lst.empty())
+            {
+                int pos = -1;
+                for (size_t k = 0; k < lst.size(); k++) if (lst[k] == tc.tuneIdx) { pos = (int)k; break; }
+                tc.tuneIdx = (pos + 1 < (int)lst.size()) ? lst[pos + 1] : -1;
+                tc.addonIdxs.clear();
+                if (tc.tuneIdx >= 0 && tc.tuneIdx < (int)scan_.tuneups.size())
+                {
+                    for (const std::string& an : scan_.tuneups[tc.tuneIdx].addons)
+                        for (int ai : scan_.entries[tuneVehIdx_].addonIndices)
+                            if (tex::LowerStr(scan_.addons[ai].filename) == tex::LowerStr(an)) tc.addonIdxs.push_back(ai);
+                }
+            }
+        }
+        else if (id >= B_TUNE_ADDON_BASE && id < B_TUNE_ADDON_BASE + 50 && tuneVehIdx_ >= 0 && tuneVehIdx_ < (int)scan_.entries.size())
+        {
+            size_t k = (size_t)(id - B_TUNE_ADDON_BASE);
+            const auto& ads = scan_.entries[tuneVehIdx_].addonIndices;
+            if (k < ads.size())
+            {
+                int ai = ads[k];
+                auto& vec = vehTuneCfg_[tuneVehIdx_].addonIdxs;
+                auto it = std::find(vec.begin(), vec.end(), ai);
+                if (it != vec.end()) vec.erase(it); else vec.push_back(ai);
+            }
+        }
+        else if (id >= B_VEH_TUNE_BASE && id < B_TUNE_ADDON_BASE)
+        {
+            int vi = id - B_VEH_TUNE_BASE;
+            if (vi >= 0 && vi < (int)scan_.entries.size()) tuneVehIdx_ = vi;
+        }
+        else if (id >= B_VEH_SKIN_BASE)
+        {
+            size_t vi = (size_t)(id - B_VEH_SKIN_BASE);
+            if (vi < scan_.entries.size() && !scan_.entries[vi].skinIndices.empty())
+            {
+                if (selSkinPerEntry_.size() != scan_.entries.size())
+                    selSkinPerEntry_.assign(scan_.entries.size(), -1);
+                const auto& lst = scan_.entries[vi].skinIndices;
+                int cur = selSkinPerEntry_[vi];
+                if (cur < 0) selSkinPerEntry_[vi] = lst[0];
+                else
+                {
+                    int next = -1;
+                    for (size_t k = 0; k + 1 < lst.size(); k++)
+                        if (lst[k] == cur) { next = lst[k + 1]; break; }
+                    selSkinPerEntry_[vi] = next;
+                }
+            }
+        }
+        break;
+    }
+}
+
+
+
+void Game::enqueueTextInput(int reqId, bool submit, const std::string& text)
+{
+    std::lock_guard<std::mutex> lk(textInputMtx_);
+    pendingTextInputs_.push_back({reqId, submit, text});
+}
+
+TextBarSpec Game::textBarSpec() const
+{
+    TextBarSpec sp;
+    if (editHudMode_ || mapLoading_.load() || mapUploading_) return sp;
+
+    if (activeInputReq_ >= 1 && activeInputReq_ <= 7)
+    {
+        float m = 10 * sc_;
+        sp.visible = true;
+        sp.x = (int)m;
+        sp.y = (int)(6 * sc_);
+        sp.w = std::max(260, (int)(W_ - 2 * m));
+        sp.h = std::max(44, (int)(40 * sc_));
+        sp.reqId = activeInputReq_;
+        sp.textRev = inputFocusNonce_;
+        sp.focusNow = (inputFocusNonce_ != 0);
+        sp.showButtons = true;
+        if (activeInputReq_ == 1)      { sp.hint = "Server Host / IP"; sp.text = cfg_.mpHost; }
+        else if (activeInputReq_ == 2) { sp.hint = "Server Port"; sp.text = mpPortStr_; sp.numeric = true; }
+        else if (activeInputReq_ == 3) { sp.hint = "Server Password"; sp.text = cfg_.mpPass; sp.isPassword = true; }
+        else if (activeInputReq_ == 4) { sp.hint = "Player Nickname"; sp.text = cfg_.mpUser; }
+        else if (activeInputReq_ == 5) { sp.hint = "RoR User Token"; sp.text = cfg_.mpToken; sp.isPassword = true; }
+        else if (activeInputReq_ == 6) { sp.hint = "Search mods (e.g. bmw)..."; sp.text = repo_.search_; }
+        else if (activeInputReq_ == 7) { sp.hint = "Type chat message..."; sp.text = ""; }
+        return sp;
+    }
+    return sp;
+}
+
+void Game::keyEvent(int kc, bool down)
+{
+    if (captureBindIdx_ >= 0 && captureBindIdx_ < KA_COUNT)
+    {
+        if (down && kc > 0 && kc < 256) { cfg_.keyBinds[captureBindIdx_] = kc; captureBindIdx_ = -1; saveSettings(); }
+        return;
+    }
+    if (!cfg_.enableKeyboard) return;
+    if (kc >= 0 && kc < 256) keys_[kc] = down;
+    if (!down || !inDrive() || actors_.empty()) return;
+    auto isFree = [&](int code) { for (int i = 0; i < KA_COUNT; i++) if (cfg_.keyBinds[i] == code) return false; return true; };
+    const int* kb = cfg_.keyBinds;
+    if (kc == kb[KA_IGNITION]) buttonPressed(B_ENG_IGN);
+    else if (kc == kb[KA_PARKBRAKE]) handbrakeToggle_ = !handbrakeToggle_;
+    else if (kc == kb[KA_GEAR_MODE]) buttonPressed(B_GB_MODE);
+    else if (kc == kb[KA_SHIFT_DN]) { if (actors_[activeActor_].sim.gearboxMode() == 0) actors_[activeActor_].gearMode = std::max(-1, actors_[activeActor_].gearMode - 1); else buttonPressed(B_SHIFT_DN); }
+    else if (kc == kb[KA_SHIFT_UP] || (kc == 33 && isFree(33))) { if (actors_[activeActor_].sim.gearboxMode() == 0) actors_[activeActor_].gearMode = std::min(1, actors_[activeActor_].gearMode + 1); else buttonPressed(B_SHIFT_UP); }
+    else if (kc == kb[KA_LIGHTS]) buttonPressed(B_LIGHTS);
+    else if (kc == kb[KA_BLINK_L]) actors_[activeActor_].sim.toggleBlink(1);
+    else if (kc == kb[KA_BLINK_R]) actors_[activeActor_].sim.toggleBlink(2);
+    else if (kc == kb[KA_BLINK_HZ]) actors_[activeActor_].sim.toggleBlink(3);
+    else if (kc == kb[KA_BEACON]) buttonPressed(B_BEACON);
+    else if (kc == kb[KA_CAM]) buttonPressed(B_CAM);
+    else if (kc == kb[KA_CAM_CTR]) buttonPressed(B_CAM_CTR);
+    else if (kc == kb[KA_NEXT_CAR] || (kc == 61 && isFree(61))) buttonPressed(B_NEXT_CAR);
+    else if (kc == kb[KA_WIRE]) buttonPressed(B_WIRE);
+    else if (kc == kb[KA_RESET]) buttonPressed(B_RESET);
+    else if (kc == kb[KA_GRAB]) buttonPressed(B_GRAB);
+    else if (kc == kb[KA_MAP]) buttonPressed(B_MAP_TOG);
+    else if (kc == kb[KA_DIFF]) buttonPressed(B_DIFF_TOG);
+    else if (kc == kb[KA_TCASE]) buttonPressed(B_TCASE_4WD);
+    else if (kc == kb[KA_LINK]) { buttonPressed(B_LINK_HOOK); buttonPressed(B_LINK_TIE); buttonPressed(B_LINK_ROPE); }
+    else if (kc == 70 && isFree(70)) buttonPressed(B_ZOOMIN);
+    else if (kc == 69 && isFree(69)) buttonPressed(B_ZOOMOUT);
+}
+
+void Game::touch(int id, int action, float x, float y)
+{
+    if (action == TOUCH_DOWN)
+    {
+        Touch t{x, y, x, y, 0, false, 0};
+        if (editHudMode_)
+        {
+            if (tuneVehIdx_ >= 0) drawTuneOverlay();
+    for (const Btn& b : btns_)
+            {
+                if (!b.r.hit(x, y)) continue;
+                if (b.id == B_HUD_PRESET || b.id == B_HUD_SZ_M || b.id == B_HUD_SZ_P ||
+                    b.id == B_HUD_RESET || b.id == B_HUD_DONE)
+                { t.owner = 1; t.btn = b.id; break; }
+                int sl = btnIdToHudSlot(b.id);
+                if (sl >= 0)
+                {
+                    t.owner = 7; t.btn = b.id;
+                    editHudSel_ = sl;
+                    editHudOffX_ = (b.r.x + b.r.w * 0.5f) - x;
+                    editHudOffY_ = (b.r.y + b.r.h * 0.5f) - y;
+                    if (cfg_.hudPreset == 0) cfg_.hudPreset = 1;
+                    auto& hc = cfg_.hudPresets[cfg_.hudPreset][sl];
+                    if (!hc.custom)
+                    {
+                        hc.cx = (b.r.x + b.r.w * 0.5f) / (float)W_;
+                        hc.cy = (b.r.y + b.r.h * 0.5f) / (float)H_;
+                        hc.scale = 1.0f;
+                        hc.custom = true;
+                    }
+                    break;
+                }
+            }
+            touches_[id] = t;
+            if (t.owner == 1) buttonPressed(t.btn);
+            return;
+        }
+        for (const Btn& b : btns_)
+            if (b.r.hit(x, y)) { t.owner = 1; t.btn = b.id; break; }
+        if (t.owner == 0)
+        {
+            if (state_ == MENU) t.owner = 3;
+            else if (state_ == DRIVE && showMap_)
+            {
+                if (surveyMapRect().hit(x, y)) t.owner = 6;
+            }
+            else if (grabMode_ && !actors_.empty())
+            {
+                float sx, sy, dist;
+                int hitN = pickNode(actors_[activeActor_], x, y, 36.0f * sc_, sx, sy, dist);
+                if (hitN >= 0 && !holdGrab_)
+                {
+                    t.owner = 4;
+                    cursorX_ = x; cursorY_ = y;
+                    grabNode_ = hitN;
+                    grabDist_ = dist;
+                    grabTouchId_ = id;
+                }
+                else t.owner = 5;
+            }
+            else t.owner = 2;
+        }
+        if (t.owner == 1 && (t.btn == B_RAD_ACT || t.btn == B_RAD_CAR))
+        {
+            float R = 128.0f * sc_;
+            radialOpen_ = (t.btn == B_RAD_ACT) ? 1 : 2;
+            radialTouchId_ = id;
+            radialSel_ = -1;
+            radialCX_ = std::max(R + 12.0f * sc_, std::min((float)W_ - R - 12.0f * sc_, x));
+            radialCY_ = std::max(R + 12.0f * sc_, std::min((float)H_ - R - 12.0f * sc_, y));
+        }
+        touches_[id] = t;
+        if (t.owner == 1)
+        {
+            if (t.btn == B_GRAB_HOLD)
+            {
+                holdGrab_ = true;
+                if (grabNode_ < 0 && hoverNode_ >= 0)
+                {
+                    grabNode_ = hoverNode_;
+                    grabDist_ = hoverDist_;
+                    cursorX_ = hoverSX_;
+                    cursorY_ = hoverSY_;
+                }
+            }
+            else if (t.btn != B_GAS && t.btn != B_BRAKE && t.btn != B_HAND && t.btn != B_LEFT && t.btn != B_RIGHT &&
+                     t.btn != B_HORN && t.btn != B_ENG_START && t.btn != B_CLUTCH && t.btn != B_ELEV_UP && t.btn != B_ELEV_DN && t.btn != B_RAD_ACT && t.btn != B_RAD_CAR && !(t.btn >= B_CMD_HOLD_BASE && t.btn <= B_CMD_HOLD_BASE + 96))
+                buttonPressed(t.btn);
+        }
+        return;
+    }
+    auto it = touches_.find(id);
+    if (it == touches_.end()) return;
+    Touch& t = it->second;
+    if (action == TOUCH_MOVE)
+    {
+        float dx = x - t.x, dy = y - t.y;
+        if (std::fabs(x - t.sx) + std::fabs(y - t.sy) > 12 * sc_) t.moved = true;
+        if (id == radialTouchId_ && radialOpen_ > 0)
+        {
+            float rx = x - radialCX_, ry = y - radialCY_;
+            float dist = std::hypot(rx, ry);
+            if (dist < 26.0f * sc_) radialSel_ = -1;
+            else
+            {
+                float ang = std::atan2(ry, rx);
+                if (ang < 0.0f) ang += 6.2831853f;
+                radialSel_ = ((int)std::floor((ang + 0.3926991f) / 0.7853982f)) & 7;
+            }
+        }
+        else if (t.owner == 3) scroll_ -= dy;
+        else if (t.owner == 7 && editHudMode_ && editHudSel_ >= 0 && editHudSel_ < HS_COUNT)
+        {
+            auto& hc = cfg_.hudPresets[std::min(3, std::max(1, cfg_.hudPreset))][editHudSel_];
+            float ncx = std::min((float)W_ - 16.0f, std::max(16.0f, x + editHudOffX_));
+            float ncy = std::min((float)H_ - 16.0f, std::max(16.0f, y + editHudOffY_));
+            hc.cx = ncx / (float)W_;
+            hc.cy = ncy / (float)H_;
+            hc.custom = true;
+        }
+        else if (t.owner == 2)
+        {
+            float sx = cfg_.camInvertX ? -1.0f : 1.0f;
+            float sy = cfg_.camInvertY ? -1.0f : 1.0f;
+            camYaw_ -= dx * 0.006f * sx;
+            if (camMode_ == CAM_CINE)
+                camPitch_ = std::min(0.9f, std::max(-0.9f, camPitch_ - dy * 0.006f * sy));
+            else
+                camPitch_ = std::min(1.3f, std::max(-0.5f, camPitch_ + dy * 0.006f * sy));
+        }
+        else if (t.owner == 4)
+        {
+            cursorX_ = std::min(std::max(x, 0.0f), (float)W_);
+            cursorY_ = std::min(std::max(y, 0.0f), (float)H_);
+        }
+        else if (t.owner == 5)
+        {
+            cursorX_ = std::min(std::max(cursorX_ + dx, 0.0f), (float)W_);
+            cursorY_ = std::min(std::max(cursorY_ + dy, 0.0f), (float)H_);
+        }
+        else if (t.owner == 6 && mapZoom_ > 1.05f)
+        {
+            Rect mr = surveyMapRect();
+            float x0, z0, x1, z1;
+            getSurveyBounds(x0, z0, x1, z1);
+            mapCenterX_ -= (dx / std::max(1.0f, mr.w)) * (x1 - x0);
+            mapCenterZ_ -= (dy / std::max(1.0f, mr.h)) * (z1 - z0);
+        }
+        t.x = x; t.y = y;
+    }
+    else
+    {
+        if (t.owner == 3 && !t.moved)
+        {
+            if (menuTab_ == TAB_VEHICLES && tuneVehIdx_ < 0)
+            {
+                float listTop = 140 * sc_;
+                float rowH = 52 * sc_;
+                int row = (int)((y - listTop + scroll_) / rowH);
+                if (y >= listTop && row >= 0 && (size_t)row < scan_.entries.size() && pendingSpawnIdx_ < 0 && !mapLoading_.load() && !mapUploading_)
+                {
+                    pendingSpawnIdx_ = row;
+                    pendingSpawnAdd_ = (spawnMode_ != SP_REPLACE);
+                    pendingSpawnWait_ = 1;
+                    status_ = "Spawning " + scan_.entries[row].label + " ...";
+                }
+            }
+            else if (menuTab_ == TAB_MAPS)
+            {
+                float listTop = 98 * sc_;
+                float rowH = 52 * sc_;
+                int row = (int)((y - listTop + scroll_) / rowH);
+                if (y >= listTop && row >= 0 && row <= (int)scan_.terrains.size() && !mapLoading_.load() && !mapUploading_ && pendingMapIdx_ == -999)
+                {
+                    pendingMapIdx_ = row - 1;
+                    status_ = (row == 0) ? "Switching to Flat Test Arena..." : ("Preparing map: " + scan_.terrains[row - 1].label + " ...");
+                }
+            }
+            else if (menuTab_ == TAB_REPO && !repo_.inDetail() && !repo_.busy())
+            {
+                float listTop = 140 * sc_, rowH = 58 * sc_;
+                float listBottom = H_ - 72 * sc_;
+                int row = (int)((y - listTop + scroll_) / rowH);
+                if (y >= listTop && y <= listBottom && row >= 0 && row < (int)repo_.filtered_.size())
+                { scroll_ = 0; repo_.openResource(repo_.filtered_[row], dirs_); }
+            }
+            else if (menuTab_ == TAB_MULTI && mpSubTab_ == 0 && !net_.listBusy() && net_.state() == rornet::NetClient::ST_OFFLINE)
+            {
+                float listTop = 140 * sc_, rowH = 54 * sc_, listBottom = H_ - 72 * sc_;
+                int row = (int)((y - listTop + scroll_) / rowH);
+                if (y >= listTop && y <= listBottom && row >= 0 && row < (int)net_.servers_.size())
+                {
+                    const auto& sv = net_.servers_[row];
+                    cfg_.mpHost = sv.ip; cfg_.mpPort = sv.port; mpPortStr_ = std::to_string(sv.port);
+                    saveSettings();
+                    if (sv.compatible && !sv.hasPassword)
+                        net_.connectTo(cfg_.mpHost, cfg_.mpPort, cfg_.mpUser, cfg_.mpPass, cfg_.mpToken);
+                    else { mpSubTab_ = 1; scroll_ = 0; }
+                }
+            }
+        }
+        if (t.owner == 6 && !t.moved && state_ == DRIVE && showMap_ && !actors_.empty())
+        {
+            Rect mr = surveyMapRect();
+            if (mr.hit(x, y))
+            {
+                float x0, z0, x1, z1;
+                getSurveyBounds(x0, z0, x1, z1);
+                float wx = x0 + ((x - mr.x) / std::max(1.0f, mr.w)) * (x1 - x0);
+                float wz = z0 + ((y - mr.y) / std::max(1.0f, mr.h)) * (z1 - z0);
+                Actor& act = actors_[activeActor_];
+                act.sim.teleportTo(wx, wz);
+                act.unstable = false;
+                mini::Stats st = act.sim.stats();
+                tgtX_ = st.com_x; tgtY_ = st.com_y; tgtZ_ = st.com_z;
+                showMap_ = false;
+                char tb[64];
+                std::snprintf(tb, sizeof(tb), "Teleported to (%.0f, %.0f)", wx, wz);
+                mapToastMsg_ = tb;
+                mapToastTimer_ = 2.5f;
+            }
+        }
+        if (id == radialTouchId_ && radialOpen_ > 0)
+        {
+            int mId = radialOpen_, sel = radialSel_;
+            radialOpen_ = 0; radialTouchId_ = -1; radialSel_ = -1;
+            if (sel >= 0) triggerRadialItem(mId, sel);
+        }
+        if (id == grabTouchId_) grabTouchId_ = -1;
+        bool wasHold = (t.owner == 1 && t.btn == B_GRAB_HOLD);
+        touches_.erase(it);
+        if (wasHold)
+        {
+            bool stillHolding = false;
+            for (const auto& kv : touches_) if (kv.second.owner == 1 && kv.second.btn == B_GRAB_HOLD) stillHolding = true;
+            holdGrab_ = stillHolding;
+        }
+        if (grabTouchId_ < 0 && !holdGrab_)
+        {
+            grabNode_ = -1;
+            if (!actors_.empty()) actors_[activeActor_].sim.active_grab.node = -1;
+        }
+    }
+}
+
+bool Game::back()
+{
+    if (editHudMode_) { buttonPressed(B_HUD_DONE); return true; }
+    if (state_ == DRIVE)
+    {
+        if (activeInputReq_ > 0) { activeInputReq_ = 0; return true; }
+        if (showMap_) { showMap_ = false; return true; }
+        grabNode_ = -1; grabTouchId_ = -1; holdGrab_ = false;
+        if (!actors_.empty()) actors_[activeActor_].sim.active_grab.node = -1;
+        state_ = MENU;
+        return true;
+    }
+    if (state_ == MENU && menuTab_ == TAB_SETTINGS && showBindsMenu_)
+    {
+        if (captureBindIdx_ >= 0) { captureBindIdx_ = -1; return true; }
+        showBindsMenu_ = false; scroll_ = 0; return true;
+    }
+    if (state_ == MENU && menuTab_ == TAB_SETTINGS && showGfxMenu_)
+    {
+        showGfxMenu_ = false; scroll_ = 0; return true;
+    }
+    if (state_ == MENU && activeInputReq_ > 0) { activeInputReq_ = 0; return true; }
+    if (state_ == MENU && menuTab_ != TAB_VEHICLES) { menuTab_ = TAB_VEHICLES; return true; }
+    return false;
+}
+
+void Game::updateControls()
+{
+    if (actors_.empty()) return;
+    mini::Controls ctl; bool gas = false, brake = false, left = false, right = false, hand = false;
+    bool starterHeld = false, clutchHeld = false, elevUp = false, elevDn = false;
+    actors_[activeActor_].sim.clearCommandInputs();
+    for (auto& kv : touches_)
+    {
+        const Touch& t = kv.second;
+        for (const Btn& b : btns_)
+        {
+            if (!b.r.hit(t.x, t.y)) continue;
+            if (b.id == B_GAS) gas = true;
+            else if (b.id == B_BRAKE) brake = true;
+            else if (b.id == B_HAND) hand = true;
+            else if (b.id == B_LEFT) left = true;
+            else if (b.id == B_RIGHT) right = true;
+            else if (b.id == B_ENG_START) starterHeld = true;
+            else if (b.id == B_CLUTCH) clutchHeld = true;
+            else if (b.id == B_ELEV_UP) elevUp = true;
+            else if (b.id == B_ELEV_DN) elevDn = true;
+            else if (b.id >= B_CMD_HOLD_BASE && b.id <= B_CMD_HOLD_BASE + 96)
+                actors_[activeActor_].sim.setCommandInput(b.id - B_CMD_HOLD_BASE, 1.0f);
+        }
+    }
+    if (cfg_.enableKeyboard)
+    {
+        auto isFree = [&](int code) { for (int i = 0; i < KA_COUNT; i++) if (cfg_.keyBinds[i] == code) return false; return true; };
+        const int* kb = cfg_.keyBinds;
+        if (keys_[kb[KA_GAS]]   || (keys_[19] && isFree(19))) gas = true;
+        if (keys_[kb[KA_BRAKE]] || (keys_[20] && isFree(20))) brake = true;
+        if (keys_[kb[KA_LEFT]]  || (keys_[21] && isFree(21))) left = true;
+        if (keys_[kb[KA_RIGHT]] || (keys_[22] && isFree(22))) right = true;
+        if (keys_[kb[KA_HANDBRAKE]] || handbrakeToggle_) hand = true;
+        if (keys_[kb[KA_STARTER]] || (keys_[66] && isFree(66))) starterHeld = true;
+        if (keys_[kb[KA_CLUTCH]]  || (keys_[60] && isFree(60))) clutchHeld = true;
+        for (int fk = 0; fk < 12; fk++)
+            if (keys_[131 + fk]) actors_[activeActor_].sim.setCommandInput(fk + 1, 1.0f);
+    }
+    ctl.throttle = gas ? 1.0f : 0.0f;
+    ctl.brake = brake ? 1.0f : 0.0f;
+    ctl.steer = (right ? 1.0f : 0.0f) - (left ? 1.0f : 0.0f);
+    ctl.reverse = (actors_[activeActor_].gearMode < 0);
+    ctl.neutral = (actors_[activeActor_].gearMode == 0);
+    ctl.handbrake = hand;
+    Actor& curAct = actors_[activeActor_];
+    if (curAct.sim.isAircraft())
+    {
+        if (gas)   curAct.aeroThrottle = std::min(1.0f, curAct.aeroThrottle + 0.015f);
+        if (brake) curAct.aeroThrottle = std::max(0.0f, curAct.aeroThrottle - 0.025f);
+        ctl.aero_throttle = curAct.aeroThrottle;
+        ctl.airbrake = curAct.airbrakeState;
+        ctl.reverser = curAct.sim.controls.reverser;
+        ctl.flap_step = curAct.sim.controls.flap_step;
+        ctl.aileron = ctl.steer;
+        ctl.rudder = ctl.steer * 0.5f;
+        ctl.elevator = (elevUp ? 1.0f : 0.0f) - (elevDn ? 1.0f : 0.0f);
+        if (cfg_.enableKeyboard)
+        {
+            if (keys_[19] || keys_[51]) ctl.elevator = -1.0f;
+            if (keys_[20] || keys_[47]) ctl.elevator =  1.0f;
+            if (keys_[54]) ctl.rudder = -1.0f;
+            if (keys_[52]) ctl.rudder =  1.0f;
+        }
+    }
+    else if (curAct.sim.isBoat())
+    {
+        ctl.rudder = ctl.steer;
+    }
+
+    std::vector<const mini::RigSim*> allSims;
+    allSims.reserve(actors_.size());
+    for (const Actor& a : actors_) allSims.push_back(&a.sim);
+    const mini::RigSim* playerSim = &actors_[activeActor_].sim;
+
+    for (size_t i = 0; i < actors_.size(); i++)
+    {
+        if (actors_[i].isRemote) continue;
+        if ((int)i == activeActor_ && actors_[i].ai.mode == rorai::AI_OFF)
+        {
+            actors_[i].sim.controls = ctl;
+            actors_[i].sim.setStarter(starterHeld);
+            actors_[i].sim.setManualClutch(clutchHeld ? 1.0f : 0.0f);
+        }
+        else if (actors_[i].ai.mode != rorai::AI_OFF)
+        {
+            actors_[i].sim.clearCommandInputs();
+            actors_[i].sim.setStarter(false);
+            actors_[i].ai.update(actors_[i].sim, waypoints_, allSims, playerSim, 1.0f / 60.0f);
+        }
+        else
+        {
+            actors_[i].sim.clearCommandInputs();
+            actors_[i].sim.setStarter(false);
+            actors_[i].sim.controls.throttle = 0;
+            actors_[i].sim.controls.brake = 0.25f;
+            actors_[i].sim.controls.steer = 0;
+            actors_[i].sim.controls.reverse = (actors_[i].gearMode < 0);
+            actors_[i].sim.controls.neutral = (actors_[i].gearMode == 0);
+        }
+    }
+
+    if (recWaypoints_)
+    {
+        mini::Stats st = actors_[activeActor_].sim.stats();
+        if (st.finite && (!hasLastWp_ || std::hypot(st.com_x - lastWpX_, st.com_z - lastWpZ_) >= 10.0f))
+        {
+            waypoints_.push_back({st.com_x, st.com_y, st.com_z, -1.0f});
+            lastWpX_ = st.com_x; lastWpZ_ = st.com_z; hasLastWp_ = true;
+        }
+    }
+
+    if (grabMode_ && grabNode_ >= 0)
+    {
+        actors_[activeActor_].sim.active_grab.node = grabNode_;
+        actors_[activeActor_].sim.active_grab.target = cursorToWorld(cursorX_, cursorY_, grabDist_);
+        actors_[activeActor_].sim.active_grab.power = grabPowerVal();
+    }
+    else
+    {
+        actors_[activeActor_].sim.active_grab.node = -1;
+    }
+}
+
+void Game::stepPhysics(double dt)
+{
+    if (actors_.empty()) return;
+    accum_ += std::min(dt, 0.1) * (manualSlowMo_ ? 0.25 : 1.0);
+    double t0 = nowSec();
+    long steps = 0;
+    while (accum_ >= mini::kPhysicsDt)
+    {
+        physicsTicks_++;
+        bool rebuildPairs = (physicsTicks_ % 16) == 0;
+        size_t pi = 0;
+        for (size_t i = 0; i < actors_.size(); i++)
+            for (size_t j = i + 1; j < actors_.size(); j++, pi++)
+            {
+                if (!cfg_.mpCollisions && (actors_[i].isRemote || actors_[j].isRemote)) continue;
+                if (pi < pairCaches_.size() && !actors_[i].unstable && !actors_[j].unstable)
+                    mini::CollideVehicles(actors_[i].sim, actors_[j].sim, pairCaches_[pi], rebuildPairs);
+            }
+
+        std::vector<mini::RigSim*> sims;
+        sims.reserve(actors_.size());
+        for (Actor& a : actors_) if (!a.isRemote) sims.push_back(&a.sim);
+        mini::StepActorLinks(sims, mini::kPhysicsDt);
+
+        for (Actor& a : actors_)
+            if (!a.unstable && !a.isRemote) a.sim.step();
+
+        accum_ -= mini::kPhysicsDt;
+        steps++;
+        if ((steps & 7) == 0 && nowSec() - t0 > (cfg_.autoSlowMo ? 0.014 : 0.100)) break;
+    }
+    if (accum_ > (cfg_.autoSlowMo ? 0.05 : 0.15)) accum_ = 0;
+    if (dt > 1e-4) rtFactor_ = rtFactor_ * 0.9 + 0.1 * (steps * mini::kPhysicsDt / dt);
+    for (Actor& a : actors_)
+    {
+        mini::Stats s = a.sim.stats();
+        if (!s.finite) a.unstable = true;
+    }
+}
+
+void Game::drawButton(const Btn& b, bool pressed, bool active)
+{
+    float baseA = (state_ == DRIVE) ? cfg_.btnOpacity : 0.88f;
+    float fillA = pressed ? std::min(0.95f, baseA + 0.22f) : (active ? std::min(0.92f, baseA + 0.12f) : baseA * 0.80f);
+
+    float br = 0.15f, bg = 0.19f, bb = 0.24f;
+    float ar = 0.46f, ag = 0.55f, ab = 0.68f;
+    if (cfg_.vividTheme || state_ == MENU) switch (b.style)
+    {
+    case ST_GAS:    br = 0.10f; bg = 0.34f; bb = 0.22f; ar = 0.24f; ag = 0.88f; ab = 0.52f; break;
+    case ST_BRAKE:  br = 0.38f; bg = 0.12f; bb = 0.16f; ar = 0.94f; ag = 0.30f; ab = 0.36f; break;
+    case ST_HAND:   br = 0.38f; bg = 0.24f; bb = 0.08f; ar = 0.96f; ag = 0.62f; ab = 0.18f; break;
+    case ST_GEAR:   br = 0.16f; bg = 0.26f; bb = 0.34f; ar = 0.38f; ag = 0.82f; ab = 0.96f; break;
+    case ST_ACCENT: br = 0.12f; bg = 0.24f; bb = 0.34f; ar = 0.28f; ag = 0.74f; ab = 0.96f; break;
+    case ST_DANGER: br = 0.32f; bg = 0.14f; bb = 0.16f; ar = 0.88f; ag = 0.34f; ab = 0.34f; break;
+    default: break;
+    }
+    if (pressed || active) { br = br * 0.55f + ar * 0.45f; bg = bg * 0.55f + ag * 0.45f; bb = bb * 0.55f + ab * 0.45f; }
+
+    rect(b.r.x + 2 * sc_, b.r.y + 3 * sc_, b.r.w, b.r.h, 0.02f, 0.03f, 0.05f, fillA * 0.65f);
+    rect(b.r.x, b.r.y, b.r.w, b.r.h, br, bg, bb, fillA);
+    rect(b.r.x, b.r.y, b.r.w, 3.0f * sc_, ar, ag, ab, std::min(1.0f, fillA + 0.18f));
+    drawOutlineRect(b.r.x, b.r.y, b.r.w, b.r.h, 1.5f * sc_, ar, ag, ab, std::min(1.0f, fillA + 0.12f));
+
+    float ts = (b.label.size() == 1 ? 3.2f : (state_ == MENU ? 1.48f : 1.65f)) * sc_;
+    if (state_ == DRIVE) ts *= std::min(1.25f, std::max(0.70f, cfg_.btnScale));
+    if (b.id >= B_TAB_VEH && b.id <= B_TAB_SET) ts = 1.40f * sc_;
+    float maxHts = std::max(0.6f * sc_, (b.r.h - 8.0f * sc_) / 11.0f);
+    if (ts > maxHts) ts = maxHts;
+    float tw = textWidth(b.label, ts);
+    if (tw > b.r.w - 10 * sc_ && tw > 1.0f) ts *= (b.r.w - 10 * sc_) / tw;
+    tw = textWidth(b.label, ts);
+    float th = font_.ready() ? (8.2f * ts) : (8.0f * ts);
+    text(b.r.x + (b.r.w - tw) * 0.5f, b.r.y + (b.r.h - th) * 0.5f, b.label, ts, 0.97f, 0.98f, 1.0f, std::min(1.0f, fillA + 0.25f));
+}
+
+void Game::drawSettingsTab(float listTop, float listBottom, float m)
+{
+    bool ru = cfg_.langRu;
+    float rowH = 34 * sc_;
+    float rx = W_ - m - 102 * sc_;
+    auto drawRow = [&](float topY, int idx, const char* title, const char* val) {
+        float y = topY + (float)idx * rowH - scroll_, boxH = rowH - 4 * sc_;
+        if (y < topY - 1.0f || y + boxH > listBottom + 1.0f) return;
+        rect(m, y, W_ - 2 * m, boxH, 0.12f, 0.16f, 0.23f, 0.92f);
+        drawOutlineRect(m, y, W_ - 2 * m, boxH, 1.2f * sc_, 0.24f, 0.34f, 0.48f, 0.7f);
+        float titleMaxW = std::max(100.0f * sc_, (rx - m - 24 * sc_) * 0.54f);
+        float valMaxW = std::max(40.0f * sc_, (rx - 10 * sc_) - (m + 18 * sc_ + titleMaxW));
+        std::string ft = fit(title, titleMaxW, 1.38f * sc_);
+        std::string fv = fit(val, valMaxW, 1.24f * sc_);
+        float vx = rx - 10 * sc_ - textWidth(fv, 1.24f * sc_);
+        text(m + 12 * sc_, y + 8 * sc_, ft, 1.38f * sc_, 0.92f, 0.95f, 1.0f);
+        text(vx, y + 9 * sc_, fv, 1.24f * sc_, 0.35f, 0.88f, 0.96f);
+    };
+
+    if (showBindsMenu_)
+    {
+        text(m + 104 * sc_, listTop + 8 * sc_,
+             captureBindIdx_ >= 0 ? TrStr(ru, "Press any key to assign (Back=Cancel)", "Нажмите клавишу (Назад=Отмена)")
+                                  : TrStr(ru, "Key Bindings (F1-F12 = Commands)", "Назначение клавиш (F1-F12 = Команды)"),
+             1.4f * sc_, 0.95f, 0.96f, 0.72f);
+        float bTop = listTop + 38 * sc_, viewH = std::max(1.0f, listBottom - bTop);
+        float contentH = (float)KA_COUNT * rowH, maxScroll = std::max(0.0f, contentH - viewH);
+        scroll_ = std::min(std::max(scroll_, 0.0f), maxScroll);
+        for (int i = 0; i < KA_COUNT; i++)
+        {
+            float y = bTop + (float)i * rowH - scroll_, boxH = rowH - 4 * sc_;
+            if (y < bTop - 1.0f || y + boxH > listBottom + 1.0f) continue;
+            bool cap = (captureBindIdx_ == i);
+            rect(m, y, W_ - 2 * m, boxH, cap ? 0.25f : 0.12f, cap ? 0.20f : 0.16f, cap ? 0.10f : 0.23f, 0.94f);
+            drawOutlineRect(m, y, W_ - 2 * m, boxH, 1.2f * sc_, cap ? 0.95f : 0.24f, cap ? 0.65f : 0.34f, cap ? 0.2f : 0.48f, 0.8f);
+            text(m + 12 * sc_, y + 8 * sc_, KeyActionName(i), 1.40f * sc_, 0.92f, 0.95f, 1.0f);
+        }
+        if (maxScroll > 1.0f)
+        {
+            float trackH = viewH - 8 * sc_, thumbH = std::max(24 * sc_, trackH * (viewH / contentH));
+            float thumbY = bTop + 4 * sc_ + (trackH - thumbH) * (scroll_ / maxScroll);
+            rect(W_ - m + 3 * sc_, bTop + 4 * sc_, 3 * sc_, trackH, 0.15f, 0.20f, 0.28f, 0.6f);
+            rect(W_ - m + 3 * sc_, thumbY, 3 * sc_, thumbH, 0.35f, 0.80f, 0.96f, 0.9f);
+        }
+        return;
+    }
+
+    if (showGfxMenu_)
+    {
+        text(m + 120 * sc_, listTop + 8 * sc_,
+             TrStr(ru, "Graphics & Performance Settings", "Настройки графики и производительности"),
+             1.45f * sc_, 0.45f, 0.88f, 0.98f);
+        float gTop = listTop + 38 * sc_, viewH = std::max(1.0f, listBottom - gTop);
+        float contentH = 9.0f * rowH, maxScroll = std::max(0.0f, contentH - viewH);
+        scroll_ = std::min(std::max(scroll_, 0.0f), maxScroll);
+
+        char vSc[24], vFps[32], vFov[24];
+        std::snprintf(vSc, sizeof(vSc), "%d%%", cfg_.renderScalePct);
+        if (cfg_.fpsLimit > 0) std::snprintf(vFps, sizeof(vFps), "%d fps", cfg_.fpsLimit);
+        else std::snprintf(vFps, sizeof(vFps), ru ? "Без лимита" : "Unlimited");
+        std::snprintf(vFov, sizeof(vFov), "%.0f deg", cfg_.fov1stDeg);
+        static const char* dEn[4] = {"Low (180m)", "Med (350m)", "High (550m)", "Max (900m)"};
+        static const char* dRu[4] = {"Низк. (180м)", "Сред. (350м)", "Выс. (550м)", "Макс. (900м)"};
+
+        drawRow(gTop, 0, ru ? "Разрешение 3D (FPS буст)" : "3D Render Scale (FPS)", vSc);
+        drawRow(gTop, 1, ru ? "Лимит FPS" : "FPS Limit", vFps);
+        drawRow(gTop, 2, ru ? "Дальность прорисовки" : "Draw Distance", ru ? dRu[cfg_.gfxDistMode & 3] : dEn[cfg_.gfxDistMode & 3]);
+        drawRow(gTop, 3, ru ? "Шейдер земли (слои)" : "Terrain Shader", cfg_.gfxSplat ? (ru ? "5 слоёв (чёткий)" : "High (Splat)") : (ru ? "Быстрый (1 слой)" : "Fast (Simple)"));
+        drawRow(gTop, 4, ru ? "Фары и свечение" : "Lights & Flares", cfg_.gfxLights ? (ru ? "Вкл" : "On") : (ru ? "Выкл" : "Off"));
+        drawRow(gTop, 5, ru ? "Дым и частицы" : "Particles & Smoke", cfg_.gfxParticles ? (ru ? "Вкл" : "On") : (ru ? "Выкл" : "Off"));
+        drawRow(gTop, 6, ru ? "Зеркала и видеокамеры" : "Mirrors & VideoCams", cfg_.gfxMirrors ? (ru ? "Вкл" : "On") : (ru ? "Выкл (быстрее)" : "Off (Faster)"));
+        drawRow(gTop, 7, ru ? "FOV от 1-го лица" : "1st-Person FOV", vFov);
+        drawRow(gTop, 8, ru ? "Время суток" : "Time of Day", cfg_.timeOfDay == 0 ? (ru ? "День" : "Daylight") : (cfg_.timeOfDay == 1 ? (ru ? "Закат" : "Sunset") : (ru ? "Ночь" : "Night")));
+
+        if (maxScroll > 1.0f)
+        {
+            float trackH = viewH - 8 * sc_, thumbH = std::max(24 * sc_, trackH * (viewH / contentH));
+            float thumbY = gTop + 4 * sc_ + (trackH - thumbH) * (scroll_ / maxScroll);
+            rect(W_ - m + 3 * sc_, gTop + 4 * sc_, 3 * sc_, trackH, 0.15f, 0.20f, 0.28f, 0.6f);
+            rect(W_ - m + 3 * sc_, thumbY, 3 * sc_, thumbH, 0.35f, 0.80f, 0.96f, 0.9f);
+        }
+        return;
+    }
+
+    float contentH = 22 * rowH + 64 * sc_, viewH = std::max(1.0f, listBottom - listTop);
+    float maxScroll = std::max(0.0f, contentH - viewH);
+    scroll_ = std::min(std::max(scroll_, 0.0f), maxScroll);
+
+    char gfxSum[48], v1[32], v2[32];
+    std::snprintf(gfxSum, sizeof(gfxSum), "%d%% | %s", cfg_.renderScalePct, cfg_.gfxSplat ? (ru ? "Высокая" : "High") : (ru ? "Быстрая" : "Fast"));
+    std::snprintf(v1, sizeof(v1), "%.0f%%", cfg_.btnScale * 100.0f);
+    std::snprintf(v2, sizeof(v2), "%.0f%%", cfg_.btnOpacity * 100.0f);
+
+    drawRow(listTop, 0,  ru ? "Настройки графики" : "Graphics Settings", gfxSum);
+    drawRow(listTop, 1,  ru ? "Размер кнопок" : "Button Size", v1);
+    drawRow(listTop, 2,  ru ? "Прозрачность кнопок" : "Button Opacity", v2);
+    drawRow(listTop, 3,  ru ? "Инверсия камеры X" : "Camera Invert X", cfg_.camInvertX ? (ru ? "Да" : "Inverted") : (ru ? "Нет" : "Normal"));
+    drawRow(listTop, 4,  ru ? "Инверсия камеры Y" : "Camera Invert Y", cfg_.camInvertY ? (ru ? "Да" : "Inverted") : (ru ? "Нет" : "Normal"));
+    drawRow(listTop, 5,  ru ? "Режим руля" : "Steering Mode", cfg_.steerMode == 0 ? (ru ? "Плавный" : "Direct") : (cfg_.steerMode == 1 ? (ru ? "От скорости RoR" : "RoR Speed") : (ru ? "Физика FFB" : "Physics FFB")));
+    drawRow(listTop, 6,  ru ? "Авто Slow-Motion" : "Auto Slow-Motion", cfg_.autoSlowMo ? (ru ? "Вкл" : "On") : (ru ? "Выкл (1x)" : "Off (1x)"));
+    drawRow(listTop, 7,  ru ? "Ящики и трамплин" : "Arena Crates & Ramp", cfg_.enableCourse ? (ru ? "Вкл" : "Enabled") : (ru ? "Выкл" : "Disabled"));
+    drawRow(listTop, 8,  ru ? "Аэродинамика" : "Air Drag Model", cfg_.rorDrag ? (ru ? "Классика RoR" : "RoR Classic") : (ru ? "Реалистичная" : "Realistic"));
+    drawRow(listTop, 9,  ru ? "Цвета кнопок" : "Button Colors", cfg_.vividTheme ? (ru ? "Яркие" : "Vivid") : (ru ? "Классика" : "Classic"));
+    drawRow(listTop, 10, ru ? "Звук двигателя" : "Engine & Car Audio", cfg_.enableSound ? (ru ? "Вкл" : "Enabled") : (ru ? "Без звука" : "Muted"));
+    drawRow(listTop, 11, ru ? "Мотор при спавне" : "Engine On Spawn", cfg_.spawnEngineOn ? (ru ? "Заведён" : "Running") : (ru ? "Заглушён" : "Off"));
+    drawRow(listTop, 12, ru ? "Клавиатура" : "Keyboard Controls", cfg_.enableKeyboard ? (ru ? "Вкл" : "Enabled") : (ru ? "Выкл" : "Disabled"));
+    drawRow(listTop, 13, ru ? "Режим камеры" : "Camera Style", cfg_.originalCam ? (ru ? "Оригинал RoR" : "Original RoR") : (ru ? "Порт Chase" : "Port Chase"));
+    drawRow(listTop, 14, ru ? "Музыка в меню" : "Main Menu Music", cfg_.menuMusic ? (ru ? "Вкл" : "Enabled") : (ru ? "Выкл" : "Off"));
+    drawRow(listTop, 15, ru ? "Язык / Language" : "Language / Язык", ru ? "Русский (RU)" : "English (EN)");
+    drawRow(listTop, 16, ru ? "Приборная панель" : "HUD Dashboard", cfg_.rorDashboard ? (ru ? "Аналоговая RoR" : "RoR Analog") : (ru ? "Текст" : "Compact"));
+    drawRow(listTop, 17, ru ? "Стиль кнопок HUD" : "HUD Buttons Style", cfg_.radialHud ? (ru ? "Радиальное" : "Radial Wheel") : (ru ? "Классика" : "Classic"));
+    drawRow(listTop, 18, ru ? "Автопроверка обновлений" : "Auto-Check Updates", cfg_.autoUpdate ? (ru ? "При запуске" : "On Startup") : (ru ? "Откл" : "Off"));
+    std::string uVal = updater_.msg().empty() ? (std::string("v") + APP_VER_NAME) : updater_.msg();
+    drawRow(listTop, 19, ru ? "Обновление (GitHub)" : "App Update (GitHub)", uVal.c_str());
+    drawRow(listTop, 20, ru ? "Клавиши управления" : "Key Bindings", ru ? "Настроить" : "Customize");
+    static const char* pLbls[4] = {"Preset: Default", "Preset: 1", "Preset: 2", "Preset: 3"};
+    drawRow(listTop, 21, ru ? "Раскладка кнопок HUD" : "Touch Control Layout", pLbls[cfg_.hudPreset % 4]);
+
+    float py = listTop + 22 * rowH + 6 * sc_ - scroll_;
+    if (py >= listTop && py + 50 * sc_ <= listBottom)
+    {
+        text(m, py, TrStr(ru, "Button Preview:", "Предпросмотр кнопки:"), 1.35f * sc_, 0.75f, 0.85f, 0.95f);
+        float pw = 90 * sc_ * cfg_.btnScale;
+        float ph = 42 * sc_ * std::min(1.2f, cfg_.btnScale);
+        Btn prev{{m + 175 * sc_, py - 4 * sc_, pw, ph}, "GAS", 0, ST_GAS};
+        float oldOp = cfg_.btnOpacity;
+        State oldSt = state_;
+        state_ = DRIVE;
+        drawButton(prev, false, false);
+        state_ = oldSt;
+        cfg_.btnOpacity = oldOp;
+    }
+
+    if (maxScroll > 1.0f)
+    {
+        float trackH = viewH - 8 * sc_;
+        float thumbH = std::max(24 * sc_, trackH * (viewH / contentH));
+        float thumbY = listTop + 4 * sc_ + (trackH - thumbH) * (scroll_ / maxScroll);
+        rect(W_ - m + 3 * sc_, listTop + 4 * sc_, 3 * sc_, trackH, 0.15f, 0.20f, 0.28f, 0.6f);
+        rect(W_ - m + 3 * sc_, thumbY, 3 * sc_, thumbH, 0.35f, 0.80f, 0.96f, 0.9f);
+    }
+}
+void Game::drawMenu()
+{
+    if (gfxReady_ && !menuBgTried_)
+    {
+        menuBgTried_ = true;
+        int startIdx = (int)(std::time(nullptr) % 23) + 1;
+        for (int tries = 0; tries < 23 && !menuBgTex_; tries++)
+        {
+            int idx = ((startIdx - 1 + tries) % 23) + 1;
+            char wp[64];
+            std::snprintf(wp, sizeof(wp), "ror_res/wallpapers/loading_%02d.jpg", idx);
+            std::string raw;
+            if (ReadBuiltinAsset(wp, raw))
+            {
+                int w = 0, h = 0; bool a = false; std::vector<uint8_t> rgba;
+                if (tex::DecodeImage(raw.data(), raw.size(), w, h, a, rgba))
+                {
+                    menuBgW_ = w; menuBgH_ = h;
+                    menuBgTex_ = tex::UploadTextureGL(w, h, rgba);
+                }
+            }
+        }
+    }
+    if (menuBgTex_)
+    {
+        float scrAsp = (float)W_ / (float)std::max(1, H_);
+        float imgAsp = (float)menuBgW_ / (float)std::max(1, menuBgH_);
+        float u0 = 0, v0 = 0, u1 = 1, v1 = 1;
+        if (imgAsp > scrAsp) { float d = (1.0f - scrAsp / imgAsp) * 0.5f; u0 = d; u1 = 1.0f - d; }
+        else                 { float d = (1.0f - imgAsp / scrAsp) * 0.5f; v0 = d; v1 = 1.0f - d; }
+        drawUiTex(menuBgTex_, 0, 0, (float)W_, (float)H_, 1.0f, 1.0f, 1.0f, 1.0f, u0, v0, u1, v1);
+        rect(0, 0, (float)W_, (float)H_, 0.03f, 0.05f, 0.09f, 0.62f);
+    }
+
+    bool ru = cfg_.langRu;
+    float m = 12 * sc_;
+    rect(0, 0, (float)W_, 92 * sc_, 0.04f, 0.07f, 0.12f, 0.90f);
+    rect(0, 90 * sc_, (float)W_, 2.0f * sc_, 0.22f, 0.72f, 0.92f, 0.90f);
+
+    float titleTs = 2.25f * sc_;
+    text(m, 11 * sc_, "RoR Android", titleTs, 1, 1, 1);
+    float verX = m + textWidth("RoR Android", titleTs) + 8 * sc_;
+    std::string verS = std::string("v") + APP_VER_NAME;
+    text(verX, 17 * sc_, verS, 1.1f * sc_, 0.65f, 0.78f, 0.90f);
+    float titleEnd = verX + textWidth(verS, 1.1f * sc_) + 12 * sc_;
+    auto ust = updater_.state();
+    bool hasUpdBtn = (ust == upd::AppUpdater::ST_AVAILABLE || ust == upd::AppUpdater::ST_DOWNLOADING || ust == upd::AppUpdater::ST_READY);
+    float rightLimit = W_ - m - 112 * sc_ - 6 * sc_ - 54 * sc_ - 12 * sc_ - (hasUpdBtn ? 126 * sc_ : 0.0f);
+    if (rightLimit > titleEnd + 40 * sc_)
+    {
+        std::string sub = terrain_.loaded
+            ? ((ru ? "Карта: " : "Map: ") + terrain_.name)
+            : (ru ? "Карта: Плоская арена" : "Map: Flat Test Arena");
+        text(titleEnd, 17 * sc_, fit(sub, rightLimit - titleEnd, 1.35f * sc_), 1.35f * sc_, 0.42f, 0.88f, 0.96f);
+    }
+
+    float footerH = 68 * sc_;
+    float listBottom = H_ - footerH;
+
+    if (menuTab_ == TAB_VEHICLES)
+    {
+        float listTop = 140 * sc_, rowH = 52 * sc_;
+        float total = rowH * (float)scan_.entries.size();
+        float maxScroll = std::max(0.0f, total - (listBottom - listTop));
+        scroll_ = std::min(std::max(scroll_, 0.0f), maxScroll);
+        if (scan_.entries.empty())
+        {
+            std::string s = ru
+                ? "Моды машин не найдены.\nПоместите .zip моды в /sdcard/RoR-Android/mods и нажмите ОБНОВИТЬ."
+                : "No vehicle mods found.\nPut .zip mods into /sdcard/RoR-Android/mods and press RESCAN.";
+            text(m, listTop + 12 * sc_, s, 1.45f * sc_, 0.88f, 0.92f, 0.97f);
+        }
+        for (size_t i = 0; i < scan_.entries.size(); i++)
+        {
+            float y = listTop + rowH * (float)i - scroll_;
+            if (y + rowH < listTop || y > listBottom) continue;
+            float y0 = std::max(y, listTop), y1 = std::min(y + rowH, listBottom);
+            float h = y1 - y0 - 4 * sc_;
+            if (h > 2)
+            {
+                rect(m, y0, W_ - 2 * m, h, 0.08f, 0.12f, 0.18f, 0.84f);
+                rect(m, y0, 4 * sc_, h, 0.24f, 0.74f, 0.96f, 0.92f);
+            }
+            if (y + rowH * 0.5f >= listTop && y + rowH * 0.5f <= listBottom)
+            {
+                unsigned thTex = getModThumb(scan_.entries[i]);
+                float txOff = 14 * sc_;
+                if (thTex && y >= listTop - 2 * sc_ && y + rowH - 4 * sc_ <= listBottom + 2 * sc_)
+                {
+                    float isz = rowH - 10 * sc_;
+                    flushUI();
+                    drawUiTex(thTex, m + 8 * sc_, y + 3 * sc_, isz, isz);
+                    txOff = isz + 16 * sc_;
+                }
+                bool hasTune = !scan_.entries[i].sectionConfigs.empty() || !scan_.entries[i].addonIndices.empty() || !scan_.entries[i].tuneupIndices.empty();
+                float maxLblW = W_ - 2 * m - txOff - (scan_.entries[i].skinIndices.empty() ? 14 * sc_ : std::min(210 * sc_, W_ * 0.34f) + 24 * sc_) - (hasTune ? 90 * sc_ : 0.0f);
+                text(m + txOff, y + (rowH - 14 * sc_) * 0.5f, fit(scan_.entries[i].label, maxLblW, 1.65f * sc_), 1.65f * sc_, 1, 1, 1);
+            }
+        }
+    }
+    else if (menuTab_ == TAB_MAPS)
+    {
+        float listTop = 98 * sc_, rowH = 52 * sc_;
+        int count = 1 + (int)scan_.terrains.size();
+        float total = rowH * (float)count;
+        float maxScroll = std::max(0.0f, total - (listBottom - listTop));
+        scroll_ = std::min(std::max(scroll_, 0.0f), maxScroll);
+        for (int i = 0; i < count; i++)
+        {
+            float y = listTop + rowH * (float)i - scroll_;
+            if (y + rowH < listTop || y > listBottom) continue;
+            bool active = (i - 1 == selectedMapIdx_);
+            float y0 = std::max(y, listTop), y1 = std::min(y + rowH, listBottom);
+            float h = y1 - y0 - 4 * sc_;
+            if (h > 2)
+            {
+                rect(m, y0, W_ - 2 * m, h, active ? 0.12f : 0.08f, active ? 0.24f : 0.12f, active ? 0.20f : 0.18f, 0.86f);
+                if (active) rect(m, y0, 5 * sc_, h, 0.25f, 0.92f, 0.55f, 1.0f);
+            }
+            if (y + rowH * 0.5f >= listTop && y + rowH * 0.5f <= listBottom)
+            {
+                std::string lbl = (i == 0)
+                    ? TrStr(ru, "Default: Flat Test Arena (Dynamic Crates + Ramp)", "Стандарт: Плоская тестовая арена")
+                    : scan_.terrains[i - 1].label;
+                text(m + 14 * sc_, y + (rowH - 14 * sc_) * 0.5f, fit(lbl, W_ - 2 * m - 96 * sc_, 1.65f * sc_), 1.65f * sc_, 1, 1, 1);
+                if (active) text(W_ - m - 84 * sc_, y + (rowH - 13 * sc_) * 0.5f, TrStr(ru, "ACTIVE", "АКТИВНА"), 1.35f * sc_, 0.3f, 0.95f, 0.55f);
+            }
+        }
+        if (scan_.terrains.empty())
+            text(m, listTop + rowH + 12 * sc_,
+                 TrStr(ru, "Tip: put RoR map .zip files (.terrn2) into /sdcard/RoR-Android/terrains and press RESCAN.",
+                           "Совет: поместите .zip карты (.terrn2) в /sdcard/RoR-Android/terrains и нажмите ОБНОВИТЬ."),
+                 1.35f * sc_, 0.78f, 0.85f, 0.94f);
+    }
+    else if (menuTab_ == TAB_MULTI)
+    {
+        drawMultiTab(140 * sc_, listBottom, m);
+    }
+    else if (menuTab_ == TAB_REPO)
+    {
+        drawRepoTab(140 * sc_, listBottom, m);
+    }
+    else
+    {
+        drawSettingsTab(98 * sc_, listBottom, m);
+    }
+
+    rect(0, listBottom, (float)W_, footerH, 0.04f, 0.06f, 0.10f, 0.92f);
+    rect(0, listBottom, (float)W_, 1.5f * sc_, 0.25f, 0.35f, 0.48f, 0.85f);
+    float footTextW = W_ - 2 * m - (storageOk ? 0.0f : 190 * sc_);
+    std::string st = gfxError_.empty()
+        ? (menuTab_ == TAB_REPO ? repo_.status_
+            : (menuTab_ == TAB_MULTI ? (mpSubTab_ == 0 && net_.state() == rornet::NetClient::ST_OFFLINE ? net_.listStatus_ : net_.status()) : status_))
+        : ("GRAPHICS ERROR:\n" + gfxError_);
+    if ((mapLoading_.load() || mapUploading_) && gfxError_.empty())
+    {
+        char lb[160];
+        std::snprintf(lb, sizeof(lb), "%s %d%%", mapUploading_ ? (ru ? "Загрузка в GPU..." : "Uploading map...") : (ru ? "Загрузка карты..." : "Loading map..."), mapLoadPct_.load());
+        st = lb;
+    }
+    else if (menuTab_ == TAB_REPO && repo_.downloading() && gfxError_.empty())
+    {
+        long long curB = 0, totB = 0;
+        PlatformHttpProgress(curB, totB);
+        char db[160];
+        if (totB > 0)
+            std::snprintf(db, sizeof(db), "%s (%.1f / %.1f MB, %lld%%)", repo_.status_.c_str(), curB / 1048576.0, totB / 1048576.0, (curB * 100) / totB);
+        else
+            std::snprintf(db, sizeof(db), "%s (%.1f MB)", repo_.status_.c_str(), curB / 1048576.0);
+        st = db;
+    }
+    text(m, listBottom + 10 * sc_, fit(st, footTextW, 1.25f * sc_), 1.25f * sc_, 0.84f, 0.95f, 0.88f);
+    if (!storageOk)
+        text(m, listBottom + footerH - 22 * sc_,
+             fit(TrStr(ru, "Pick your mods folder (DocumentsUI) ->", "Выберите папку с модами (проводник) ->"), footTextW, 1.18f * sc_),
+             1.18f * sc_, 1.0f, 0.78f, 0.28f);
+
+    for (const Btn& b : btns_)
+    {
+        bool act = (b.id == B_TAB_VEH && menuTab_ == TAB_VEHICLES) ||
+                   (b.id == B_TAB_MAPS && menuTab_ == TAB_MAPS) ||
+                   (b.id == B_TAB_MULTI && menuTab_ == TAB_MULTI) ||
+                   (b.id == B_TAB_REPO && menuTab_ == TAB_REPO) ||
+                   (b.id == B_TAB_SET && menuTab_ == TAB_SETTINGS) ||
+                   (b.id == B_SPAWN_MODE && spawnMode_ != SP_REPLACE);
+        drawButton(b, false, act);
+    }
+}
+
+void Game::drawRepoTab(float listTop, float listBottom, float m)
+{
+    if (repo_.inDetail())
+    {
+        const auto& it = repo_.items_[repo_.selectedItemIdx_];
+        rect(m, listTop, W_ - 2 * m, 98 * sc_, 0.11f, 0.15f, 0.22f, 0.94f);
+        drawOutlineRect(m, listTop, W_ - 2 * m, 98 * sc_, 1.2f * sc_, 0.24f, 0.72f, 0.94f, 0.7f);
+        unsigned dTex = getRepoThumb(it.id, it.iconUrl);
+        float dxOff = 12 * sc_;
+        if (dTex)
+        {
+            flushUI();
+            drawUiTex(dTex, m + 8 * sc_, listTop + 8 * sc_, 82 * sc_, 82 * sc_);
+            dxOff = 98 * sc_;
+        }
+        text(m + dxOff, listTop + 8 * sc_, fit(it.title + " " + it.version, W_ - 2 * m - dxOff - 14 * sc_, 1.8f * sc_), 1.8f * sc_, 1.0f, 0.95f, 0.55f);
+        text(m + dxOff, listTop + 34 * sc_, fit("By " + it.authors + " | DL: " + std::to_string(it.downloads), W_ - 2 * m - dxOff - 14 * sc_, 1.3f * sc_), 1.3f * sc_, 0.45f, 0.88f, 0.96f);
+        text(m + dxOff, listTop + 56 * sc_, fit(it.tagLine, W_ - 2 * m - dxOff - 14 * sc_, 1.3f * sc_), 1.3f * sc_, 0.88f, 0.92f, 0.96f);
+
+        float fy = listTop + 110 * sc_;
+        if (repo_.files_.empty())
+            text(m + 12 * sc_, fy, repo_.busy() ? "Loading files..." : "No files found.", 1.5f * sc_, 0.8f, 0.85f, 0.92f);
+        for (size_t fi = 0; fi < repo_.files_.size() && fi < 6; fi++)
+        {
+            if (fy + 38 * sc_ > listBottom) break;
+            const auto& rf = repo_.files_[fi];
+            rect(m, fy, W_ - 2 * m, 34 * sc_, 0.13f, 0.18f, 0.26f, 0.92f);
+            char fb[96];
+            std::snprintf(fb, sizeof(fb), "%s (%.2f MB)%s", rf.filename.c_str(), rf.size / 1048576.0, rf.installed ? " [INSTALLED]" : "");
+            text(m + 12 * sc_, fy + 8 * sc_, fit(fb, W_ - 2 * m - 155 * sc_, 1.4f * sc_), 1.4f * sc_, 1, 1, 1);
+            fy += 42 * sc_;
+        }
+        return;
+    }
+
+    float viewBottom = listBottom;
+    float rowH = 58 * sc_;
+    float total = rowH * (float)repo_.filtered_.size();
+    float maxScroll = std::max(0.0f, total - std::max(1.0f, viewBottom - listTop));
+    scroll_ = std::min(std::max(scroll_, 0.0f), maxScroll);
+
+    if (repo_.filtered_.empty())
+    {
+        text(m + 8 * sc_, listTop + 14 * sc_, repo_.busy() ? "Fetching repository catalog..." : repo_.status_, 1.5f * sc_, 0.85f, 0.9f, 0.95f);
+    }
+    for (size_t vi = 0; vi < repo_.filtered_.size(); vi++)
+    {
+        float y = listTop + rowH * (float)vi - scroll_;
+        if (y + rowH < listTop || y > viewBottom) continue;
+        float y0 = std::max(y, listTop), y1 = std::min(y + rowH, viewBottom);
+        float h = y1 - y0 - 4 * sc_;
+        if (h > 2)
+        {
+            rect(m, y0, W_ - 2 * m, h, 0.08f, 0.12f, 0.18f, 0.82f);
+            rect(m, y0, 4 * sc_, h, 0.28f, 0.85f, 0.56f, 0.9f);
+        }
+        if (y >= listTop - 2 * sc_ && y + rowH <= viewBottom + 6 * sc_)
+        {
+            const auto& it = repo_.items_[repo_.filtered_[vi]];
+            unsigned rTex = getRepoThumb(it.id, it.iconUrl);
+            float rxOff = 12 * sc_;
+            if (rTex)
+            {
+                float isz = rowH - 10 * sc_;
+                flushUI();
+                drawUiTex(rTex, m + 8 * sc_, y + 3 * sc_, isz, isz);
+                rxOff = isz + 16 * sc_;
+            }
+            text(m + rxOff, y + 8 * sc_, fit(it.title + " " + it.version, W_ - 2 * m - rxOff - 24 * sc_, 1.6f * sc_), 1.6f * sc_, 1, 1, 1);
+            char mb[96];
+            std::snprintf(mb, sizeof(mb), "By %s | %d dl | %.1f*", it.authors.empty() ? "?" : it.authors.c_str(), it.downloads, it.ratingAvg);
+            text(m + rxOff, y + 32 * sc_, fit(mb, W_ - 2 * m - rxOff - 24 * sc_, 1.25f * sc_), 1.25f * sc_, 0.62f, 0.86f, 0.95f);
+        }
+    }
+}
+
+
+void Game::drawMultiTab(float listTop, float listBottom, float m)
+{
+    if (mpSubTab_ == 0)
+    {
+        float rowH = 54 * sc_;
+        float maxScroll = std::max(0.0f, rowH * (float)net_.servers_.size() - std::max(1.0f, listBottom - listTop));
+        scroll_ = std::min(std::max(scroll_, 0.0f), maxScroll);
+        if (net_.servers_.empty())
+            text(m + 8 * sc_, listTop + 14 * sc_, net_.listBusy() ? "Fetching PC servers..." : net_.listStatus_, 1.5f * sc_, 0.85f, 0.9f, 0.95f);
+        for (size_t i = 0; i < net_.servers_.size(); i++)
+        {
+            float y = listTop + rowH * (float)i - scroll_;
+            if (y + rowH < listTop || y > listBottom) continue;
+            float y0 = std::max(y, listTop), y1 = std::min(y + rowH, listBottom), h = y1 - y0 - 4 * sc_;
+            const auto& sv = net_.servers_[i];
+            if (h > 2)
+            {
+                rect(m, y0, W_ - 2 * m, h, 0.08f, 0.12f, 0.18f, 0.82f);
+                rect(m, y0, 4 * sc_, h, sv.compatible ? 0.24f : 0.92f, sv.compatible ? 0.88f : 0.28f, 0.36f, 0.9f);
+            }
+            if (y >= listTop - 2 * sc_ && y + rowH <= listBottom + 6 * sc_)
+            {
+                std::string t1 = sv.name + (sv.hasPassword ? " [PW]" : "");
+                text(m + 12 * sc_, y + 7 * sc_, fit(t1, W_ - 2 * m - 140 * sc_, 1.6f * sc_), 1.6f * sc_, 1, 1, 1);
+                char ub[48]; std::snprintf(ub, sizeof(ub), "%d/%d", sv.users, sv.maxUsers);
+                text(W_ - m - textWidth(ub, 1.45f * sc_) - 10 * sc_, y + 8 * sc_, ub, 1.45f * sc_, 0.45f, 0.92f, 0.60f);
+                std::string t2 = "Map: " + sv.terrain + " | " + sv.ip + ":" + std::to_string(sv.port) + " | " + sv.version;
+                text(m + 12 * sc_, y + 30 * sc_, fit(t2, W_ - 2 * m - 24 * sc_, 1.25f * sc_), 1.25f * sc_, 0.65f, 0.85f, 0.95f);
+            }
+        }
+    }
+    else if (mpSubTab_ == 1)
+    {
+        auto fbox = [&](float y, const char* lbl, const std::string& val) {
+            rect(m, y, W_ - 2 * m - 175 * sc_, 32 * sc_, 0.12f, 0.16f, 0.23f, 0.92f);
+            text(m + 10 * sc_, y + 8 * sc_, fit(std::string(lbl) + val, W_ - 2 * m - 195 * sc_, 1.45f * sc_), 1.45f * sc_, 0.94f, 0.97f, 1.0f);
+        };
+        fbox(listTop, "Host: ", cfg_.mpHost);
+        fbox(listTop + 38 * sc_, "Port: ", mpPortStr_);
+        fbox(listTop + 76 * sc_, "Password: ", cfg_.mpPass.empty() ? "(none)" : std::string(cfg_.mpPass.size(), '*'));
+        if (net_.state() == rornet::NetClient::ST_CONNECTED)
+        {
+            auto us = net_.usersSnapshot();
+            float py = listTop + 120 * sc_;
+            text(m, py, "Online Players (" + std::to_string(us.size() + 1) + "):", 1.45f * sc_, 0.45f, 0.92f, 0.62f);
+            py += 22 * sc_;
+            for (size_t i = 0; i < us.size() && py + 18 * sc_ < listBottom; i++)
+            { text(m + 8 * sc_, py, us[i].username, 1.35f * sc_, 0.9f, 0.94f, 1.0f); py += 18 * sc_; }
+        }
+    }
+    else
+    {
+        auto fbox = [&](float y, const char* lbl, const std::string& val) {
+            rect(m, y, W_ - 2 * m - 175 * sc_, 32 * sc_, 0.12f, 0.16f, 0.23f, 0.92f);
+            text(m + 10 * sc_, y + 8 * sc_, fit(std::string(lbl) + val, W_ - 2 * m - 195 * sc_, 1.45f * sc_), 1.45f * sc_, 0.94f, 0.97f, 1.0f);
+        };
+        fbox(listTop, "Nickname: ", cfg_.mpUser);
+        fbox(listTop + 38 * sc_, "User Token: ", cfg_.mpToken.empty() ? "(optional)" : "********");
+        rect(m, listTop + 76 * sc_, W_ - 2 * m - 175 * sc_, 32 * sc_, 0.12f, 0.16f, 0.23f, 0.92f);
+        text(m + 10 * sc_, listTop + 84 * sc_, "MP Vehicle Collisions", 1.45f * sc_, 0.94f, 0.97f, 1.0f);
+    }
+}
+
+bool Game::spawnRemoteActor(const rornet::NetEvent& ev)
+{
+    std::string fn = ev.filename;
+    size_t col = fn.find(':');
+    if (col != std::string::npos) fn = fn.substr(col + 1);
+    std::string lfn = repo::Lower(fn);
+    size_t sl = lfn.find_last_of("/\\");
+    if (sl != std::string::npos) lfn = lfn.substr(sl + 1);
+
+    int foundIdx = -1;
+    for (int i = 0; i < (int)scan_.entries.size(); i++)
+    {
+        const auto& e = scan_.entries[i];
+        std::string cand = repo::Lower(e.inner.empty() ? e.source : e.inner);
+        size_t s2 = cand.find_last_of("/\\");
+        if (s2 != std::string::npos) cand = cand.substr(s2 + 1);
+        if (cand == lfn) { foundIdx = i; break; }
+    }
+    if (foundIdx < 0)
+    {
+        net_.sendRegisterResult(ev.source, ev.streamid, -1, ev.filename);
+        chatLog_.push_back("Missing mod from " + ev.username + ": " + fn);
+        if (chatLog_.size() > 8) chatLog_.erase(chatLog_.begin());
+        chatTimer_ = 8.0f;
+        return false;
+    }
+
+    const ModEntry& e = scan_.entries[foundIdx];
+    std::string data, err;
+    if (!ReadModEntry(e, data, err)) return false;
+    LoadedRig r = LoadRigFromMemory(e.inner.empty() ? e.source : e.inner, data, ev.sectionconfig);
+    if (!r.ok) return false;
+
+    Actor a;
+    a.entry = e; a.model = std::move(r.model);
+    a.name = a.model.name.empty() ? e.label : a.model.name;
+    a.sim.course = false;
+    a.sim.init(a.model, terrain_.loaded ? &terrain_.field : nullptr, 0, 0, true);
+    loadActorAssets(a);
+    a.audioId = sound_.registerActor(a.entry, a.model);
+    a.isRemote = true; a.netSourceId = ev.source; a.netStreamId = ev.streamid;
+    a.netUsername = ev.username; a.netColor = ev.colour;
+
+    uint64_t key = rornet::NetClient::StreamKey(ev.source, ev.streamid);
+    net_.setExpectedLayout(key, a.sim.netFirstWheelNode(), (int)a.sim.wheelCount());
+    net_.sendRegisterResult(ev.source, ev.streamid, 1, ev.filename);
+
+    actors_.push_back(std::move(a));
+    rebuildPairCaches();
+    return true;
+}
+
+void Game::syncLocalNetStreams()
+{
+    if (net_.state() != rornet::NetClient::ST_CONNECTED) return;
+    for (Actor& a : actors_)
+    {
+        if (a.isRemote) continue;
+        if (a.netStreamId == 0)
+        {
+            size_t sl = a.entry.source.find_last_of("/\\");
+            std::string bname = (sl == std::string::npos) ? a.entry.source : a.entry.source.substr(sl + 1);
+            std::string inn = a.entry.inner;
+            size_t isl = inn.find_last_of("/\\");
+            if (isl != std::string::npos) inn = inn.substr(isl + 1);
+            std::string bq = inn.empty() ? bname : (bname + ":" + inn);
+            a.netStreamId = net_.registerActorStream(bq, a.model.section_config);
+        }
+        if (a.netStreamId != 0 && (netClockSec_ - a.lastNetSendSec) >= 0.08)
+        {
+            a.lastNetSendSec = netClockSec_;
+            net_.sendActorState(a.netStreamId, a.sim, a.model.net_anim_key_count);
+        }
+    }
+}
+
+void Game::pollNetwork()
+{
+    net_.pollServerList();
+    std::vector<rornet::NetEvent> evs;
+    net_.popEvents(evs);
+    for (const auto& ev : evs)
+    {
+        if (ev.kind == rornet::NetEvent::EV_CHAT)
+        {
+            chatLog_.push_back(ev.text);
+            if (chatLog_.size() > 8) chatLog_.erase(chatLog_.begin());
+            chatTimer_ = 8.0f;
+        }
+        else if (ev.kind == rornet::NetEvent::EV_STREAM_REG) spawnRemoteActor(ev);
+        else if (ev.kind == rornet::NetEvent::EV_STREAM_UNREG || ev.kind == rornet::NetEvent::EV_USER_LEAVE)
+        {
+            for (int i = (int)actors_.size() - 1; i >= 0; i--)
+            {
+                bool match = (ev.kind == rornet::NetEvent::EV_USER_LEAVE)
+                    ? (actors_[i].isRemote && actors_[i].netSourceId == ev.source)
+                    : (actors_[i].isRemote && actors_[i].netSourceId == ev.source && actors_[i].netStreamId == ev.streamid);
+                if (match) { clearActorAssets(actors_[i]); actors_.erase(actors_.begin() + i); }
+            }
+            activeActor_ = std::max(0, std::min(activeActor_, (int)actors_.size() - 1));
+            rebuildPairCaches();
+            if (!ev.text.empty()) { chatLog_.push_back(ev.text); if (chatLog_.size() > 8) chatLog_.erase(chatLog_.begin()); chatTimer_ = 6.0f; }
+        }
+        else if (ev.kind == rornet::NetEvent::EV_DISCONNECTED)
+        {
+            for (int i = (int)actors_.size() - 1; i >= 0; i--)
+            {
+                if (actors_[i].isRemote) { clearActorAssets(actors_[i]); actors_.erase(actors_.begin() + i); }
+                else actors_[i].netStreamId = 0;
+            }
+            activeActor_ = std::max(0, std::min(activeActor_, (int)actors_.size() - 1));
+            rebuildPairCaches();
+            chatLog_.push_back("MP: " + ev.text);
+            if (chatLog_.size() > 8) chatLog_.erase(chatLog_.begin());
+            chatTimer_ = 8.0f;
+        }
+    }
+
+    if (net_.state() == rornet::NetClient::ST_CONNECTED)
+    {
+        syncLocalNetStreams();
+        auto mpUsers = net_.usersSnapshot();
+        for (Actor& a : actors_)
+        {
+            if (!a.isRemote) continue;
+            if (a.netUsername.empty() || a.netUsername == "Player")
+            {
+                for (const auto& u : mpUsers)
+                    if ((int)u.uniqueid == a.netSourceId) { a.netUsername = u.username; a.netColor = u.colournum; break; }
+            }
+            uint64_t key = rornet::NetClient::StreamKey(a.netSourceId, a.netStreamId);
+            rornet::RemoteStreamData rd;
+            if (!net_.copyStreamData(key, rd)) continue;
+            auto& nds = a.sim.nodesMut();
+            int fw = std::min((int)nds.size(), a.sim.netFirstWheelNode());
+            if (fw > 0)
+            {
+                nds[0].pos = {rd.refX, rd.refY, rd.refZ};
+                for (int i = 1; i < fw && (size_t)(i - 1) * 3 + 2 < rd.curRel.size(); i++)
+                    nds[i].pos = {rd.refX + rd.curRel[(i - 1) * 3 + 0], rd.refY + rd.curRel[(i - 1) * 3 + 1], rd.refZ + rd.curRel[(i - 1) * 3 + 2]};
+            }
+            a.sim.reconstructNetWheels(rd.curWheels);
+            a.sim.applyNetworkState(rd.st.engine_speed, rd.st.engine_force, rd.st.engine_clutch,
+                                    rd.st.engine_gear, rd.st.hydrodirstate, rd.st.brake,
+                                    rd.st.wheelspeed, rd.st.flagmask, rd.st.lightmask);
+        }
+    }
+}
+
+void Game::drawScene(double dt)
+{
+    if (actors_.empty()) return;
+    if (terrainDirty_ && selectedMapIdx_ >= 0 && !mapLoading_.load()) startMapLoadAsync(selectedMapIdx_);
+    for (Actor& a : actors_) if (a.assetsDirty) loadActorAssets(a);
+    if (actors_[activeActor_].usesRenderdash) updateRenderdashFBO(actors_[activeActor_]);
+    if (!actors_[activeActor_].model.videocameras.empty()) updateVideoCamerasFBO(actors_[activeActor_]);
+
+    Actor& cur = actors_[activeActor_];
+    mini::Stats s = cur.sim.stats();
+    bool curOk = s.finite && std::isfinite(s.com_x) && std::isfinite(s.com_y) && std::isfinite(s.com_z);
+    if (curOk)
+    {
+        tgtX_ = s.com_x; tgtY_ = s.com_y; tgtZ_ = s.com_z;
+        speedKmh_ = std::sqrt(s.vel_x * s.vel_x + s.vel_z * s.vel_z) * 3.6f;
+    }
+    float ox = tgtX_, oy = tgtY_, oz = tgtZ_, fx = 1, fy = 0, fz = 0, ux = 0, uy = 1, uz = 0, rx = 0, ry = 0, rz = 1;
+    if (curOk) cur.sim.chassisFrame(ox, oy, oz, fx, fy, fz, ux, uy, uz, rx, ry, rz);
+
+    float heading = std::atan2(fz, fx);
+    chaseYaw_ += wrapPi(heading - chaseYaw_) * (float)std::min(1.0, dt * 3.0);
+
+    float eye[3] = {0, 2, 0}, ctr[3] = {tgtX_, tgtY_ + 0.3f, tgtZ_}, upVec[3] = {0, 1, 0};
+    float nearClip = (camMode_ == CAM_CINE) ? 0.15f : 0.45f;
+    float fovRad = cfg_.fov3rdDeg * 3.14159265f / 180.0f;
+
+    if (camMode_ == CAM_CHASE)
+    {
+        if (cfg_.originalCam)
+        {
+            // Точный порт RoR CameraManager::UpdateCameraBehaviorVehicle + CameraBehaviorOrbitUpdate
+            float targetDir = -std::atan2(fx, -fz);
+            float targetPitch = (cur.sim.extcamMode() == 1) ? -std::asin(std::max(-1.0f, std::min(1.0f, fy))) : 0.0f;
+            float ratio = 1.0f / (std::max(0.001f, (float)dt) * 4.0f);
+            float bRad = std::max(2.0f, 0.5f * std::sqrt(
+                (s.max_x - s.min_x) * (s.max_x - s.min_x) +
+                (s.max_y - s.min_y) * (s.max_y - s.min_y) +
+                (s.max_z - s.min_z) * (s.max_z - s.min_z)));
+            float distMin = std::min(bRad * 2.0f, 33.0f);
+            if (!camSmoothInit_) rorCamDist_ = distMin * 1.5f + 2.0f;
+            float effDist = std::max(distMin, rorCamDist_);
+
+            float ang = targetDir + camYaw_;
+            float pit = std::max(-1.39f, std::min(1.53f, targetPitch + camPitch_));
+            float cp = std::cos(pit), sp = std::sin(pit);
+            float lookAt[3] = {tgtX_, tgtY_, tgtZ_};
+            if (cur.sim.extcamMode() == 2 && cur.sim.extcamNode() >= 0 && cur.sim.extcamNode() < (int)cur.sim.nodeCount())
+            {
+                const auto& en = cur.sim.nodes()[cur.sim.extcamNode()].pos;
+                lookAt[0] = en.x; lookAt[1] = en.y; lookAt[2] = en.z;
+            }
+            float desPos[3] = {
+                lookAt[0] + effDist * 0.5f * std::sin(ang) * cp,
+                lookAt[1] + effDist * 0.5f * sp,
+                lookAt[2] + effDist * 0.5f * std::cos(ang) * cp
+            };
+            if (terrain_.loaded)
+            {
+                float gy = 0; mini::V3 gn;
+                terrain_.field.sample(desPos[0], desPos[2], gy, gn);
+                desPos[1] = std::max(gy + 1.0f, desPos[1]);
+            }
+            else desPos[1] = std::max(0.8f, desPos[1]);
+
+            if (!camSmoothInit_)
+            {
+                std::memcpy(rorCamPos_, desPos, sizeof(desPos));
+                std::memcpy(rorLookLast_, lookAt, sizeof(lookAt));
+                std::memcpy(rorLookSmooth_, lookAt, sizeof(lookAt));
+                std::memcpy(rorLookSmoothLast_, lookAt, sizeof(lookAt));
+                camSmoothInit_ = true;
+            }
+            else
+            {
+                float wCur = 1.0f / (ratio + 1.0f);
+                float wOld = ratio / (ratio + 1.0f);
+                for (int k = 0; k < 3; k++)
+                {
+                    float disp = lookAt[k] - rorLookLast_[k];
+                    float precLook = rorLookSmoothLast_[k] + disp;
+                    float precPos  = rorCamPos_[k] + disp;
+                    rorCamPos_[k] = wCur * desPos[k] + wOld * precPos;
+                    rorLookSmooth_[k] = wCur * lookAt[k] + wOld * precLook;
+                    rorLookLast_[k] = lookAt[k];
+                    rorLookSmoothLast_[k] = rorLookSmooth_[k];
+                }
+            }
+            std::memcpy(eye, rorCamPos_, sizeof(eye));
+            std::memcpy(ctr, rorLookSmooth_, sizeof(ctr));
+        }
+        else
+        {
+            float a = chaseYaw_ + camYaw_;
+            float pitch = std::max(0.03f, camPitch_);
+            float cp = std::cos(pitch), sp = std::sin(pitch);
+            eye[0] = tgtX_ - std::cos(a) * camDist_ * cp;
+            eye[1] = tgtY_ + 0.6f + sp * camDist_;
+            eye[2] = tgtZ_ - std::sin(a) * camDist_ * cp;
+            if (terrain_.loaded)
+            {
+                float gy = 0; mini::V3 gn;
+                terrain_.field.sample(eye[0], eye[2], gy, gn);
+                if (eye[1] < gy + 0.5f) eye[1] = gy + 0.5f;
+            }
+            else if (eye[1] < 0.3f) eye[1] = 0.3f;
+        }
+    }
+    else if (camMode_ == CAM_CINE)
+    {
+        nearClip = 0.05f;
+        fovRad = cfg_.fov1stDeg * 3.14159265f / 180.0f;
+        float cfx = fx, cfy = fy, cfz = fz, cux = ux, cuy = uy, cuz = uz, crx = rx, cry = ry, crz = rz;
+        if (cur.sim.hasCinecam())
+            cur.sim.cinecamFrameAt(cineIdx_, eye[0], eye[1], eye[2], cfx, cfy, cfz, cux, cuy, cuz, crx, cry, crz);
+        else
+        {
+            eye[0] = ox + fx * 0.65f + ux * 0.85f;
+            eye[1] = oy + fy * 0.65f + uy * 0.85f;
+            eye[2] = oz + fz * 0.65f + uz * 0.85f;
+        }
+        float cy = std::cos(camYaw_), sy = std::sin(camYaw_);
+        float cp = std::cos(camPitch_), sp = std::sin(camPitch_);
+        float hx = (cfx * cy + crx * sy) * cp + cux * sp;
+        float hy = (cfy * cy + cry * sy) * cp + cuy * sp;
+        float hz = (cfz * cy + crz * sy) * cp + cuz * sp;
+        ctr[0] = eye[0] + hx * 10.0f;
+        ctr[1] = eye[1] + hy * 10.0f;
+        ctr[2] = eye[2] + hz * 10.0f;
+        upVec[0] = cux; upVec[1] = cuy; upVec[2] = cuz;
+    }
+    else if (camMode_ == CAM_WHEEL && !cur.sim.wheels().empty())
+    {
+        const auto& w = cur.sim.wheels()[0];
+        const auto& nodes = cur.sim.nodes();
+        float wx = (nodes[w.a1].pos.x + nodes[w.a2].pos.x) * 0.5f;
+        float wy = (nodes[w.a1].pos.y + nodes[w.a2].pos.y) * 0.5f;
+        float wz = (nodes[w.a1].pos.z + nodes[w.a2].pos.z) * 0.5f;
+        float side = ((wx - ox) * rx + (wz - oz) * rz) >= 0.0f ? 1.0f : -1.0f;
+        eye[0] = wx + rx * side * 1.45f - fx * 2.1f;
+        eye[1] = wy + 0.45f;
+        eye[2] = wz + rz * side * 1.45f - fz * 2.1f;
+        ctr[0] = wx + fx * 0.9f; ctr[1] = wy; ctr[2] = wz + fz * 0.9f;
+    }
+    else
+    {
+        float a = chaseYaw_ + camYaw_;
+        eye[0] = tgtX_ - std::cos(a) * camDist_ * 0.55f;
+        eye[1] = tgtY_ + camDist_ * 1.65f;
+        eye[2] = tgtZ_ - std::sin(a) * camDist_ * 0.55f;
+    }
+
+    float P[16], V[16];
+    perspective(fovRad, (float)W_ / (float)H_, nearClip, 2500.0f, P);
+    lookAt(eye, ctr, upVec, V);
+    mul4(P, V, mvp_);
+    camEye_[0] = eye[0]; camEye_[1] = eye[1]; camEye_[2] = eye[2];
+    camRight_[0] = V[0]; camRight_[1] = V[4]; camRight_[2] = V[8];
+    camUp_[0]    = V[1]; camUp_[1]    = V[5]; camUp_[2]    = V[9];
+    camFwd_[0]   = -V[2]; camFwd_[1]  = -V[6]; camFwd_[2]  = -V[10];
+
+    if (grabMode_ && grabNode_ < 0)
+        hoverNode_ = pickNode(cur, cursorX_, cursorY_, 55.0f * sc_, hoverSX_, hoverSY_, hoverDist_);
+    else if (!grabMode_)
+        hoverNode_ = -1;
+
+    float amb = (cfg_.timeOfDay == 0) ? 1.0f : (cfg_.timeOfDay == 1 ? 0.52f : 0.20f);
+    float hPos[3] = {0, 0, 0}, hDir[3] = {0, 0, -1}, hRange = 80.0f, hPow = 0.0f;
+    cur.sim.computeHeadlightBeam(hPos, hDir, hRange, hPow);
+    if (hPow > 0.01f && cfg_.timeOfDay == 0) hPow *= 0.35f;
+
+    glUseProgram(progTex_);
+    glUniform1f(locTexAmb_, amb);
+    glUniform1f(locTexEmissive_, 0.0f);
+    glUniform3fv(locTexHeadPos_, 1, hPos);
+    glUniform3fv(locTexHeadDir_, 1, hDir);
+    glUniform1f(locTexHeadRange_, hRange);
+    glUniform1f(locTexHeadPow_, hPow);
+
+    glUseProgram(prog3d_);
+    glUniform1f(loc3Amb_, amb);
+    glUniform3fv(loc3HeadPos_, 1, hPos);
+    glUniform3fv(loc3HeadDir_, 1, hDir);
+    glUniform1f(loc3HeadRange_, hRange);
+    glUniform1f(loc3HeadPow_, hPow);
+
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LEQUAL);
+
+    if (terrain_.loaded)
+    {
+        drawTerrain();
+    }
+    else
+    {
+        float R = 1200.0f;
+        float g[6][6] = {
+            {-R, 0, -R, 0.30f, 0.46f, 0.28f}, {R, 0, -R, 0.30f, 0.46f, 0.28f}, {R, 0, R, 0.30f, 0.46f, 0.28f},
+            {-R, 0, -R, 0.30f, 0.46f, 0.28f}, {R, 0, R, 0.30f, 0.46f, 0.28f}, {-R, 0, R, 0.30f, 0.46f, 0.28f}};
+        glUseProgram(prog3d_);
+        glUniformMatrix4fv(loc3Mvp_, 1, GL_FALSE, mvp_);
+        if (dynVbo_)
+        {
+            uploadDynVBO(&g[0][0], sizeof(g));
+            glEnableVertexAttribArray(loc3Pos_); glEnableVertexAttribArray(loc3Col_);
+            glVertexAttribPointer(loc3Pos_, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (const void*)0);
+            glVertexAttribPointer(loc3Col_, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (const void*)(3 * sizeof(float)));
+            glEnable(GL_POLYGON_OFFSET_FILL); glPolygonOffset(2.0f, 2.0f);
+            glDrawArrays(GL_TRIANGLES, 0, 6);
+            glDisable(GL_POLYGON_OFFSET_FILL);
+            glDisableVertexAttribArray(loc3Pos_); glDisableVertexAttribArray(loc3Col_);
+            glBindBuffer(GL_ARRAY_BUFFER, 0);
+        }
+
+        const float cell = 5.0f; const int N = 24;
+        float cx = std::floor(tgtX_ / cell) * cell, cz = std::floor(tgtZ_ / cell) * cell;
+        for (int i = -N; i <= N; i++)
+        {
+            float k = (std::fabs((cx / cell + i) / 5.0f - std::round((cx / cell + i) / 5.0f)) < 0.01f) ? 0.30f : 0.22f;
+            float kz = (std::fabs((cz / cell + i) / 5.0f - std::round((cz / cell + i) / 5.0f)) < 0.01f) ? 0.30f : 0.22f;
+            line3(cx + i * cell, 0.02f, cz - N * cell, cx + i * cell, 0.02f, cz + N * cell, k, k + 0.12f, k);
+            line3(cx - N * cell, 0.02f, cz + i * cell, cx + N * cell, 0.02f, cz + i * cell, kz, kz + 0.12f, kz);
+        }
+        if (!actors_.empty()) drawObstacles(actors_[0]);
+    }
+
+    for (Actor& a : actors_) if (!a.unstable) drawWheels3D(a);
+    flushTris();
+
+    // Обновляем и рисуем все непрозрачные текстурированные детали у всех машин
+    for (Actor& a : actors_)
+    {
+        if (a.unstable) continue;
+        const auto& nodes = a.sim.nodes();
+        for (auto& fl : a.flexes)
+        {
+            fl.update(nodes);
+            for (auto& fs : fl.subs) syncDynMeshGPU(fs.dynVerts, fs.indices, fs.vbo, fs.ibo, fs.gpuInited);
+        }
+        for (auto& pr : a.props) pr.update(a.sim, (float)dt);
+        for (size_t wi = 0; wi < a.wheelMeshes.size() && wi < a.sim.wheels().size(); wi++)
+        {
+            if (!a.wheelHasMesh[wi]) continue;
+            auto& wm = a.wheelMeshes[wi];
+            wm.update(a.sim.wheels()[wi], nodes);
+            if (wm.hasProcTire && !wm.tireIndices.empty())
+                syncDynMeshGPU(wm.tireVerts, wm.tireIndices, wm.tireVbo, wm.tireIbo, wm.tireGpuInited);
+        }
+
+        auto drawMatSub = [&](unsigned vbo, unsigned ibo, int idxCnt, const ogremesh::SubMatInfo& m, const float* matMvp, const float* modM, float alphaOv) {
+            if (m.ca <= 0.01f) return;
+            bool flOn = (m.flareIdx >= 0) && isFlareActive(a.sim, m.flareIdx);
+            unsigned tid = m.isRenderdash ? (a.renderdashFboTex ? a.renderdashFboTex : renderdashTex_) : ((m.vcamIdx >= 0 && (size_t)m.vcamIdx < a.vcamTex.size() && a.vcamTex[m.vcamIdx]) ? a.vcamTex[m.vcamIdx] : ((flOn && m.texIdOn) ? m.texIdOn : m.texId));
+            bool em = flOn || (m.flareIdx < 0 && m.hasEmissive);
+            glUseProgram(progTex_);
+            glUniform1f(locTexEmissive_, em ? 1.0f : 0.0f);
+            drawStaticSub(vbo, ibo, idxCnt, tid, matMvp, m.cr, m.cg, m.cb, alphaOv < 1.0f ? std::min(m.ca, alphaOv) : m.ca, m.alphaTest, modM);
+            if (em) glUniform1f(locTexEmissive_, 0.0f);
+        };
+
+        drawSubmesh3D(a);
+        for (size_t wi = 0; wi < a.wheelMeshes.size(); wi++)
+        {
+            if (!a.wheelHasMesh[wi]) continue;
+            const auto& wm = a.wheelMeshes[wi];
+            float rimMvp[16];
+            mul4(mvp_, wm.rimModelMat, rimMvp);
+            for (const auto& rs : wm.rimSubs)
+                if (!rs.mat.transparent) drawMatSub(rs.vbo, rs.ibo, rs.idxCount, rs.mat, rimMvp, wm.rimModelMat, 1.0f);
+            if (wm.hasProcTire && !wm.tireIndices.empty() && !wm.tireMat.transparent && wm.tireMat.ca > 0.01f)
+                drawStaticSub(wm.tireVbo, wm.tireIbo, (int)wm.tireIndices.size(), wm.tireMat.texId, mvp_,
+                              wm.tireMat.cr, wm.tireMat.cg, wm.tireMat.cb, wm.tireMat.ca, wm.tireMat.alphaTest);
+        }
+        auto isCamVis = [&](int cm) -> bool {
+            if (cm == -3) return false;
+            if (cm == -1) return (camMode_ != CAM_CINE);
+            if (cm >= 0)  return (camMode_ == CAM_CINE && (int)cineIdx_ == cm);
+            return true;
+        };
+        for (const auto& fl : a.flexes)
+        if (isCamVis(fl.camMode))
+            for (const auto& fs : fl.subs)
+                if (!fs.mat.transparent)
+                    drawMatSub(fs.vbo, fs.ibo, (int)fs.indices.size(), fs.mat, mvp_, nullptr, 1.0f);
+        for (const auto& pr : a.props)
+        if (isCamVis(pr.def.cam_mode))
+        {
+            float pMvp[16]; mul4(mvp_, pr.modelMat, pMvp);
+            for (const auto& ps : pr.subs)
+                if (!ps.mat.transparent)
+                    drawMatSub(ps.vbo, ps.ibo, ps.idxCount, ps.mat, pMvp, pr.modelMat, 1.0f);
+            if (pr.isWheel)
+            {
+                float wMvp[16]; mul4(mvp_, pr.wheelModelMat, wMvp);
+                for (const auto& ws : pr.wheelSubs)
+                    if (!ws.mat.transparent)
+                        drawMatSub(ws.vbo, ws.ibo, ws.idxCount, ws.mat, wMvp, pr.wheelModelMat, 1.0f);
+            }
+        }
+    }
+
+    // Прозрачные стёкла, линзы и фары у всех машин
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glDepthMask(GL_FALSE);
+    for (const Actor& a : actors_)
+    {
+        if (a.unstable) continue;
+        auto drawMatSubT = [&](unsigned vbo, unsigned ibo, int idxCnt, const ogremesh::SubMatInfo& m, const float* matMvp, const float* modM) {
+            if (m.ca <= 0.01f) return;
+            bool flOn = (m.flareIdx >= 0) && isFlareActive(a.sim, m.flareIdx);
+            unsigned tid = m.isRenderdash ? (a.renderdashFboTex ? a.renderdashFboTex : renderdashTex_) : ((m.vcamIdx >= 0 && (size_t)m.vcamIdx < a.vcamTex.size() && a.vcamTex[m.vcamIdx]) ? a.vcamTex[m.vcamIdx] : ((flOn && m.texIdOn) ? m.texIdOn : m.texId));
+            bool em = flOn || (m.flareIdx < 0 && m.hasEmissive);
+            glUseProgram(progTex_);
+            glUniform1f(locTexEmissive_, em ? 1.0f : 0.0f);
+            drawStaticSub(vbo, ibo, idxCnt, tid, matMvp, m.cr, m.cg, m.cb, std::min(m.ca, 0.94f), m.alphaTest, modM);
+            if (em) glUniform1f(locTexEmissive_, 0.0f);
+        };
+        for (const auto& wm : a.wheelMeshes)
+        {
+            float rimMvp[16]; mul4(mvp_, wm.rimModelMat, rimMvp);
+            for (const auto& rs : wm.rimSubs)
+                if (rs.mat.transparent) drawMatSubT(rs.vbo, rs.ibo, rs.idxCount, rs.mat, rimMvp, wm.rimModelMat);
+            if (wm.hasProcTire && !wm.tireIndices.empty() && wm.tireMat.transparent && wm.tireMat.ca > 0.01f)
+                drawStaticSub(wm.tireVbo, wm.tireIbo, (int)wm.tireIndices.size(), wm.tireMat.texId, mvp_,
+                              wm.tireMat.cr, wm.tireMat.cg, wm.tireMat.cb, std::min(wm.tireMat.ca, 0.94f), wm.tireMat.alphaTest);
+        }
+        auto isCamVis = [&](int cm) -> bool {
+            if (cm == -3) return false;
+            if (cm == -1) return (camMode_ != CAM_CINE);
+            if (cm >= 0)  return (camMode_ == CAM_CINE && (int)cineIdx_ == cm);
+            return true;
+        };
+        for (const auto& fl : a.flexes)
+        if (isCamVis(fl.camMode))
+            for (const auto& fs : fl.subs)
+                if (fs.mat.transparent)
+                    drawMatSubT(fs.vbo, fs.ibo, (int)fs.indices.size(), fs.mat, mvp_, nullptr);
+        for (const auto& pr : a.props)
+        if (isCamVis(pr.def.cam_mode))
+        {
+            float pMvp[16]; mul4(mvp_, pr.modelMat, pMvp);
+            for (const auto& ps : pr.subs)
+                if (ps.mat.transparent)
+                    drawMatSubT(ps.vbo, ps.ibo, ps.idxCount, ps.mat, pMvp, pr.modelMat);
+            if (pr.isWheel)
+            {
+                float wMvp[16]; mul4(mvp_, pr.wheelModelMat, wMvp);
+                for (const auto& ws : pr.wheelSubs)
+                    if (ws.mat.transparent)
+                        drawMatSubT(ws.vbo, ws.ibo, ws.idxCount, ws.mat, wMvp, pr.wheelModelMat);
+            }
+        }
+    }
+    for (const Actor& a : actors_) if (!a.unstable) drawFlares3D(a);
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
+    stepAndDrawParticles(dt);
+
+    if (showWire_ || grabMode_)
+    {
+        for (const Actor& a : actors_)
+        {
+            const auto& nodes = a.sim.nodes();
+            for (const auto& b : a.sim.beams())
+            {
+                if (b.broken || b.disabled) continue;
+                bool tyre = nodes[b.n1].tyre || nodes[b.n2].tyre;
+                if (!showWire_ && tyre) continue;
+                const auto& p = nodes[b.n1].pos; const auto& q = nodes[b.n2].pos;
+                float cr = 0.92f, cg = 0.92f, cb = 0.95f;
+                if (tyre) { cr = 1.0f; cg = 0.62f; cb = 0.12f; }
+                else if (b.hydro) { cr = 0.2f; cg = 0.9f; cb = 1.0f; }
+                if (b.L > 1e-4f)
+                {
+                    float dx = p.x - q.x, dy = p.y - q.y, dz = p.z - q.z;
+                    float len = std::sqrt(dx * dx + dy * dy + dz * dz);
+                    float st = (len - b.L) / b.L;
+                    float k = std::min(1.0f, std::fabs(st) * 25.0f);
+                    if (st > 0) { cr += (1.0f - cr) * k; cg *= (1 - k); cb *= (1 - k); }
+                    else { cr *= (1 - k); cg *= (1 - k * 0.3f); cb += (1.0f - cb) * k; }
+                }
+                line3(p.x, p.y, p.z, q.x, q.y, q.z, cr, cg, cb);
+            }
+        }
+    }
+    for (size_t ai = 0; ai < actors_.size(); ai++)
+    {
+        const auto& nA = actors_[ai].sim.nodes();
+        for (const auto& h : actors_[ai].sim.hooks())
+        {
+            if (h.state != 0 && h.target_actor >= 0 && h.target_actor < (int)actors_.size())
+            {
+                const auto& nB = actors_[h.target_actor].sim.nodes();
+                if (h.def.node >= 0 && h.def.node < (int)nA.size() && h.target_node >= 0 && h.target_node < (int)nB.size())
+                    line3(nA[h.def.node].pos.x, nA[h.def.node].pos.y, nA[h.def.node].pos.z,
+                          nB[h.target_node].pos.x, nB[h.target_node].pos.y, nB[h.target_node].pos.z, 1.0f, 0.85f, 0.1f);
+            }
+        }
+        for (const auto& t : actors_[ai].sim.ties())
+        {
+            if (t.tied && t.target_actor >= 0 && t.target_actor < (int)actors_.size())
+            {
+                const auto& rps = actors_[t.target_actor].sim.ropables();
+                const auto& nB = actors_[t.target_actor].sim.nodes();
+                if (t.def.root_node >= 0 && t.def.root_node < (int)nA.size() && t.target_ropable >= 0 && t.target_ropable < (int)rps.size())
+                {
+                    int tn = rps[t.target_ropable].node;
+                    if (tn >= 0 && tn < (int)nB.size())
+                        line3(nA[t.def.root_node].pos.x, nA[t.def.root_node].pos.y, nA[t.def.root_node].pos.z,
+                              nB[tn].pos.x, nB[tn].pos.y, nB[tn].pos.z, 0.25f, 0.95f, 0.45f);
+                }
+            }
+        }
+    }
+    if (!waypoints_.empty() && (recWaypoints_ || showWire_))
+    {
+        for (size_t wi = 0; wi < waypoints_.size(); wi++)
+        {
+            const auto& wp = waypoints_[wi];
+            float wy = wp.y;
+            if (terrain_.loaded) { mini::V3 gn; terrain_.field.sample(wp.x, wp.z, wy, gn); wy += 0.6f; }
+            else wy = 0.6f;
+            diamond3(wp.x, wy, wp.z, 0.45f, 0.2f, 0.95f, 0.45f);
+            if (wi + 1 < waypoints_.size())
+            {
+                const auto& wn = waypoints_[wi + 1];
+                float wny = wn.y;
+                if (terrain_.loaded) { mini::V3 gn; terrain_.field.sample(wn.x, wn.z, wny, gn); wny += 0.6f; }
+                else wny = 0.6f;
+                line3(wp.x, wy, wp.z, wn.x, wny, wn.z, 0.2f, 0.85f, 0.95f);
+            }
+        }
+    }
+    drawGrab3D(cur);
+    glUseProgram(prog3d_);
+    glUniform1f(loc3Amb_, 1.0f);
+    glUniform1f(loc3HeadPow_, 0.0f);
+    flushLines();
+    glDisable(GL_DEPTH_TEST);
+}
+
+void Game::drawFlares3D(const Actor& a)
+{
+    if (!glowTex_) return;
+    const auto& nodes = a.sim.nodes();
+    if (nodes.empty()) return;
+    int hl = a.sim.headlightMode(), bl = a.sim.blinkMode();
+    bool brk = (a.sim.brakeInput() > 0.05f || a.sim.controls.brake > 0.05f);
+    bool rev = (a.sim.hasEngine() && a.sim.gear() < 0 && a.sim.engineRunning());
+    bool fog = a.sim.foglights(), bcn = a.sim.beacons();
+
+    struct Glow { float x, y, z, sz, r, g, b, alpha; };
+    std::vector<Glow> glows;
+    for (const auto& fl : a.sim.flares())
+    {
+        if (fl.ref < 0 || fl.nx < 0 || fl.ny < 0 ||
+            fl.ref >= (int)nodes.size() || fl.nx >= (int)nodes.size() || fl.ny >= (int)nodes.size()) continue;
+        bool on = false;
+        switch (fl.type)
+        {
+        case mini::SimFlare::HEADLIGHT:     on = (hl >= 1); break;
+        case mini::SimFlare::HIGH_BEAM:     on = (hl >= 2); break;
+        case mini::SimFlare::FOG_LIGHT:     on = fog; break;
+        case mini::SimFlare::SIDELIGHT:     on = (hl >= 1); break;
+        case mini::SimFlare::TAIL_LIGHT:    on = (hl >= 1); break;
+        case mini::SimFlare::BRAKE_LIGHT:   on = brk; break;
+        case mini::SimFlare::REVERSE_LIGHT: on = rev; break;
+        case mini::SimFlare::BLINKER_LEFT:  on = (bl == 1 || bl == 3); break;
+        case mini::SimFlare::BLINKER_RIGHT: on = (bl == 2 || bl == 3); break;
+        case mini::SimFlare::USER:          on = (hl >= 1); break;
+        case mini::SimFlare::DASHBOARD:     on = (hl >= 1); break;
+        }
+        if (!on) continue;
+        if (fl.blink_delay > 0.01f && std::fmod(lightAnimSec_, (double)fl.blink_delay * 2.0) >= (double)fl.blink_delay) continue;
+        mini::V3 dx = nodes[fl.nx].pos - nodes[fl.ref].pos, dy = nodes[fl.ny].pos - nodes[fl.ref].pos;
+        mini::V3 nm = mini::norm(mini::cross(dy, dx));
+        float ozEff = (std::fabs(fl.oz - 1.0f) < 1e-4f) ? 0.03f : std::fmax(-0.25f, std::fmin(0.25f, fl.oz));
+        mini::V3 wp = nodes[fl.ref].pos + dx * fl.ox + dy * fl.oy + nm * ozEff;
+        glows.push_back({wp.x, wp.y, wp.z, std::max(0.18f, fl.size * 0.68f), fl.cr, fl.cg, fl.cb, 0.92f});
+    }
+    if (bcn)
+    {
+        for (const auto& pr : a.props)
+        {
+            if (pr.def.beacon_type == 0) continue;
+            float px = pr.modelMat[12], py = pr.modelMat[13] + 0.14f, pz = pr.modelMat[14];
+            if (pr.def.beacon_type == 'p')
+            {
+                bool leftOn = std::fmod(lightAnimSec_, 0.36) < 0.18;
+                float rx = pr.modelMat[0], rz = pr.modelMat[2];
+                glows.push_back({px - rx * 0.35f, py, pz - rz * 0.35f, 0.80f, 0.15f, 0.45f, 1.0f, leftOn ? 0.95f : 0.15f});
+                glows.push_back({px + rx * 0.35f, py, pz + rz * 0.35f, 0.80f, 1.0f, 0.10f, 0.10f, leftOn ? 0.15f : 0.95f});
+            }
+            else
+            {
+                float pulse = 0.55f + 0.45f * (float)std::sin(lightAnimSec_ * 12.0);
+                glows.push_back({px, py, pz, 0.72f, pr.def.br, pr.def.bg, pr.def.bb, pulse});
+            }
+        }
+    }
+    if (glows.empty()) return;
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+    glUseProgram(progTex_);
+    glUniform1f(locTexEmissive_, 1.0f);
+    for (const Glow& g : glows)
+    {
+        float hs = g.sz * 0.5f;
+        float rx = camRight_[0]*hs, ry = camRight_[1]*hs, rz = camRight_[2]*hs;
+        float ux = camUp_[0]*hs, uy = camUp_[1]*hs, uz = camUp_[2]*hs;
+        float v[32] = {
+            g.x-rx-ux, g.y-ry-uy, g.z-rz-uz, 0,1,0, 0,0,  g.x+rx-ux, g.y+ry-uy, g.z+rz-uz, 0,1,0, 1,0,
+            g.x+rx+ux, g.y+ry+uy, g.z+rz+uz, 0,1,0, 1,1,  g.x-rx+ux, g.y-ry+uy, g.z-rz+uz, 0,1,0, 0,1
+        };
+        uint16_t idx[6] = {0, 1, 2, 0, 2, 3};
+        drawTexturedBatch(v, idx, 6, glowTex_, g.r, g.g, g.b, g.alpha, false, 4);
+    }
+    glUniform1f(locTexEmissive_, 0.0f);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+}
+
+void Game::updateAudio(double dt)
+{
+    bool active = (state_ == DRIVE && cfg_.enableSound && !actors_.empty());
+    sound_.setDriveActive(active);
+    if (!active) return;
+
+    bool hornHeld = (cfg_.enableKeyboard && keys_[cfg_.keyBinds[KA_HORN]]);
+    for (const auto& kv : touches_)
+        for (const Btn& b : btns_)
+            if (b.id == B_HORN && b.r.hit(kv.second.x, kv.second.y)) hornHeld = true;
+
+    for (size_t i = 0; i < actors_.size(); i++)
+    {
+        Actor& a = actors_[i];
+        if (a.audioId < 0) continue;
+
+        mini::Stats st = a.sim.stats();
+        float dx = st.com_x - camEye_[0], dy = st.com_y - camEye_[1], dz = st.com_z - camEye_[2];
+        float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+        float pan = (dist > 0.5f) ? ((dx * camRight_[0] + dy * camRight_[1] + dz * camRight_[2]) / dist) : 0.0f;
+
+        sound::SoundEngine::FrameAudioCmd c;
+        c.dist = (i == (size_t)activeActor_) ? 0.0f : dist;
+        c.pan = pan;
+        if (a.starterTimer > 0.0f) a.starterTimer -= (float)dt;
+        c.starter = (a.starterTimer > 0.0f) || a.sim.engineStarter();
+        c.engine = a.sim.engineRunning();
+        c.ignition = a.sim.engineContact();
+        c.hasEng = a.sim.hasEngine();
+        if (c.hasEng)
+        {
+            c.rpm = a.sim.engineRpm();
+            c.inj = a.sim.injectorRatio();
+            c.torque = std::fabs(a.sim.engineTorque());
+            float tRpm = a.sim.engineTurboRpm();
+            c.turbo = (tRpm > 1.0f) ? tRpm : (c.rpm * (0.4f + 0.6f * c.inj) * 15.0f);
+            c.bovOnce = a.sim.consumeBovSound();
+            c.wgOnce = a.sim.consumeWgSound();
+            c.backfireOnce = a.sim.consumeBackfireSound();
+            int g = a.sim.gear();
+            if (g != a.prevGear) { c.shiftOnce = true; a.prevGear = g; }
+            if (a.sim.consumeShiftSound()) c.shiftOnce = true;
+            c.gearSlideOnce = a.sim.consumeGearSlideSound();
+            c.airPurgeOnce = a.sim.consumeAirPurgeSound();
+            c.rev = (g < 0 && c.engine);
+        }
+        float pw = a.sim.commandPumpWork();
+        if (pw > 0.0f) c.pumpVal = std::max(1.0f, 660.0f * (1.0f - pw * 0.01f));
+        c.airKts = std::hypot(st.vel_x, st.vel_z) * 1.94384f;
+        c.wheelKmh = std::fabs(a.sim.wheelSpeed()) * 3.6f;
+
+        bool hb = a.sim.controls.handbrake;
+        if (hb != a.prevHandbrake) { c.hasParkEvt = true; c.park = hb; a.prevHandbrake = hb; }
+        bool brkIn = (a.sim.controls.brake > 0.1f);
+        if (brkIn != a.prevBrake) { c.hasBrakeEvt = true; c.brake = brkIn; a.prevBrake = brkIn; }
+
+        c.alb = a.sim.albActive();
+        c.tc = a.sim.tcActive();
+        c.horn = a.isRemote ? a.sim.netRemoteHorn() : (i == (size_t)activeActor_ && hornHeld);
+        c.turnSignal = (a.sim.blinkMode() != 0);
+        float sc = a.sim.tyreSlipAvg() - 4.2f;
+        if (sc > 0.0f) c.screechVal = sc / 4.2f;
+        a.sim.consumeDamageAudio(c.creakVal, c.breakVal);
+
+        sound_.applyActorFrame(a.audioId, c);
+    }
+}
+
+
+void Game::triggerRadialItem(int menuId, int sec)
+{
+    if (menuId == 1)
+    {
+        static const int ids[8] = {B_CAM, B_CAM_CTR, B_WIRE, B_MAP_TOG, B_GRAB, B_SLOWMO_TOG, B_RESET_POS, B_RESET};
+        if (sec >= 0 && sec < 8) buttonPressed(ids[sec]);
+    }
+    else if (menuId == 2)
+    {
+        if (actors_.empty()) return;
+        Actor& act = actors_[activeActor_];
+        switch (sec)
+        {
+        case 0:
+            if (act.sim.hasEngine() && act.sim.engineContact() && !act.sim.engineRunning()) act.sim.quickStartEngine();
+            else buttonPressed(B_ENG_IGN);
+            break;
+        case 1: buttonPressed(B_LIGHTS); break;
+        case 2: buttonPressed(B_BLINK); break;
+        case 3: buttonPressed(B_BEACON); break;
+        case 4: buttonPressed(B_GB_MODE); break;
+        case 5: buttonPressed(B_DIFF_TOG); break;
+        case 6: buttonPressed(B_CMD_TOG); break;
+        case 7: buttonPressed(actors_.size() > 1 ? B_NEXT_CAR : B_ADD_CAR); break;
+        default: break;
+        }
+    }
+}
+
+void Game::drawRadialMenu()
+{
+    if (radialOpen_ <= 0) return;
+    bool ru = cfg_.langRu;
+    float R_out = 126.0f * sc_, R_in = 32.0f * sc_;
+    float cx = radialCX_, cy = radialCY_;
+
+    const char* actEn[8] = {"CAM", "CTR", "WIRE", "MAP", "GRAB", "SLOW", "R.POS", "RESET"};
+    const char* actRu[8] = {"КАМЕРА", "ЦЕНТР", "КАРКАС", "КАРТА", "ЗАХВАТ", "СЛОУМО", "СБР.ТУТ", "СБРОС"};
+    const char* carEn[8] = {"IGN/ST", "LIGHTS", "BLINK", "BEACON", "GBOX", "DIFF", "CMD", actors_.size() > 1 ? "NEXT" : "+CAR"};
+    const char* carRu[8] = {"МОТОР", "СВЕТ", "ПОВОРОТ", "МАЯК", "КПП", "БЛОК.", "КОМАНД.", actors_.size() > 1 ? "СЛЕД." : "+АВТО"};
+    const char** lbls = (radialOpen_ == 1) ? (ru ? actRu : actEn) : (ru ? carRu : carEn);
+
+    rect(0, 0, (float)W_, (float)H_, 0.02f, 0.03f, 0.05f, 0.42f);
+
+    for (int s = 0; s < 8; s++)
+    {
+        bool sel = (radialSel_ == s);
+        float a0 = (float)s * 0.7853982f - 0.3926991f + 0.025f;
+        float a1 = (float)(s + 1) * 0.7853982f - 0.3926991f - 0.025f;
+        float r = sel ? 0.16f : 0.07f, g = sel ? 0.56f : 0.11f, b = sel ? 0.85f : 0.17f, a = sel ? 0.96f : 0.88f;
+        const int STEPS = 4;
+        for (int k = 0; k < STEPS; k++)
+        {
+            float t0 = a0 + (a1 - a0) * ((float)k / STEPS);
+            float t1 = a0 + (a1 - a0) * ((float)(k + 1) / STEPS);
+            float c0 = std::cos(t0), s0 = std::sin(t0), c1 = std::cos(t1), s1 = std::sin(t1);
+            float q[6][6] = {
+                {cx + c0 * R_in,  cy + s0 * R_in,  r, g, b, a},
+                {cx + c0 * R_out, cy + s0 * R_out, r, g, b, a},
+                {cx + c1 * R_out, cy + s1 * R_out, r, g, b, a},
+                {cx + c0 * R_in,  cy + s0 * R_in,  r, g, b, a},
+                {cx + c1 * R_out, cy + s1 * R_out, r, g, b, a},
+                {cx + c1 * R_in,  cy + s1 * R_in,  r, g, b, a}
+            };
+            uiVerts_.insert(uiVerts_.end(), &q[0][0], &q[0][0] + 36);
+        }
+        float mid = (a0 + a1) * 0.5f;
+        float lr = (R_in + R_out) * 0.52f;
+        float lx = cx + std::cos(mid) * lr;
+        float ly = cy + std::sin(mid) * lr;
+        float ts = 1.25f * sc_;
+        float tw = textWidth(lbls[s], ts);
+        text(lx - tw * 0.5f, ly - 5.0f * ts, lbls[s], ts, sel ? 1.0f : 0.90f, sel ? 1.0f : 0.94f, 1.0f);
+    }
+
+    const char* ctrTxt = (radialSel_ >= 0 && radialSel_ < 8) ? lbls[radialSel_] : (ru ? "ОТМЕНА" : "CANCEL");
+    float cts = 1.15f * sc_;
+    float ctw = textWidth(ctrTxt, cts);
+    text(cx - ctw * 0.5f, cy - 5.0f * cts, ctrTxt, cts, radialSel_ >= 0 ? 0.35f : 0.95f, radialSel_ >= 0 ? 0.96f : 0.45f, radialSel_ >= 0 ? 0.55f : 0.45f);
+}
+
+void Game::drawDrive(double dt)
+{
+    if (actors_.empty()) { state_ = MENU; sound_.setDriveActive(false); return; }
+    updateControls();
+    stepPhysics(dt);
+    drawScene(dt);
+    updateAudio(dt);
+
+    const Actor& cur = actors_[activeActor_];
+    float m = 12 * sc_;
+    char b[128];
+    if (!cfg_.rorDashboard)
+    {
+        std::snprintf(b, sizeof(b), "%.0f km/h", speedKmh_);
+        float ts = 3.8f * sc_;
+        text((W_ - textWidth(b, ts)) * 0.5f, m, b, ts, 1, 1, 1);
+
+        if (cur.sim.hasEngine())
+        {
+            int g = cur.sim.gear();
+            std::string gs = g < 0 ? "R" : (g == 0 ? "N" : std::to_string(g));
+            float bw = 210 * sc_, bh = 11 * sc_, bx = (W_ - bw) * 0.5f, by = m + 56 * sc_;
+            float frac = std::min(1.0f, cur.sim.engineRpm() / std::max(1.0f, cur.sim.engineMaxRpm()));
+            rect(bx, by, bw, bh, 0.05f, 0.07f, 0.1f, 0.72f);
+            rect(bx, by, bw * frac, bh, frac > 0.9f ? 0.96f : 0.24f, frac > 0.9f ? 0.28f : 0.86f, frac > 0.9f ? 0.28f : 0.48f, 0.95f);
+            drawOutlineRect(bx, by, bw, bh, 1.2f * sc_, 0.35f, 0.45f, 0.58f, 0.7f);
+            std::snprintf(b, sizeof(b), "%.0f rpm", cur.sim.engineRpm());
+            text(bx, by + bh + 3 * sc_, b, 1.25f * sc_, 0.9f, 0.94f, 0.98f);
+            if (!cur.sim.engineContact())
+                text(bx + 90 * sc_, by + bh + 3 * sc_, "IGN OFF", 1.25f * sc_, 1.0f, 0.35f, 0.35f);
+            else if (!cur.sim.engineRunning())
+                text(bx + 90 * sc_, by + bh + 3 * sc_, cur.sim.engineStarter() ? "CRANK..." : "STALL", 1.25f * sc_, 1.0f, 0.72f, 0.25f);
+            else if (cur.sim.gearboxMode() != 0)
+                text(bx + 90 * sc_, by + bh + 3 * sc_, cur.sim.gearboxMode() == 1 ? "SEMI" : "MAN", 1.25f * sc_, 0.38f, 0.88f, 0.96f);
+            text(bx + bw + 8 * sc_, by - 8 * sc_, gs, 3.8f * sc_, 1, 0.85f, 0.3f);
+        }
+    }
+    else
+    {
+        drawRorDashboard();
+    }
+    float rightEdge = W_ - m - 92 * sc_;
+    {
+        float rxOff = rightEdge;
+        if (camMode_ == CAM_CINE)
+        {
+            std::snprintf(b, sizeof(b), "FOV %.0f", cfg_.fov1stDeg);
+            float fw = textWidth(b, 1.25f * sc_);
+            rxOff -= fw + 8 * sc_;
+            text(rxOff + 8 * sc_, m + 9 * sc_, b, 1.25f * sc_, 0.65f, 0.88f, 0.96f);
+        }
+        if (curFps_ > 0.5f)
+        {
+            if (cfg_.fpsLimit > 0) std::snprintf(b, sizeof(b), "%.0f/%d FPS", curFps_, cfg_.fpsLimit);
+            else std::snprintf(b, sizeof(b), "%.0f FPS", curFps_);
+            float fpsW = textWidth(b, 1.20f * sc_);
+            rxOff -= fpsW + 8 * sc_;
+            text(rxOff + 8 * sc_, m + 9 * sc_, b, 1.20f * sc_, 0.72f, 0.86f, 0.95f);
+        }
+        rightEdge = rxOff;
+    }
+    if (cur.sim.brokenBeams() > 0)
+    {
+        std::snprintf(b, sizeof(b), "damage: %d beams broken", cur.sim.brokenBeams());
+        float dw = textWidth(b, 1.15f * sc_);
+        text((W_ - dw) * 0.5f, m + 28 * sc_, b, 1.15f * sc_, 1.0f, 0.48f, 0.30f);
+    }
+    {
+        float topW = std::max(58.0f * sc_, 76.0f * sc_ * std::min(1.1f, cfg_.btnScale));
+        float leftEdge = m + topW * 2.88f + 22.0f * sc_;
+        float availW = cfg_.rorDashboard ? std::max(60.0f * sc_, rightEdge - leftEdge - 8.0f * sc_) : (W_ * 0.46f);
+        std::string nm = fit(cur.name, availW, 1.20f * sc_);
+        float nw = textWidth(nm, 1.20f * sc_);
+        float nx = cfg_.rorDashboard ? (leftEdge + std::max(0.0f, (availW - nw) * 0.5f)) : ((W_ - nw) * 0.5f);
+        text(nx, cfg_.rorDashboard ? (m + 9 * sc_) : (m + 35 * sc_), nm, 1.20f * sc_, 0.85f, 0.92f, 0.98f);
+    }
+
+    if (rtFactor_ < 0.95)
+    {
+        std::snprintf(b, sizeof(b), "slow motion x%.2f", rtFactor_);
+        text((W_ - textWidth(b, 1.25f * sc_)) * 0.5f, m + 90 * sc_, b, 1.25f * sc_, 1, 0.8f, 0.3f);
+    }
+    if (cur.unstable) text((W_ - textWidth("SIMULATION BLEW UP - press RESET", 2.0f * sc_)) * 0.5f, H_ * 0.4f, "SIMULATION BLEW UP - press RESET", 2.0f * sc_, 1, 0.3f, 0.3f);
+
+    if (!showMap_)
+    {
+        for (size_t i = 0; i < actors_.size(); i++)
+        {
+            const Actor& a = actors_[i];
+            if (!a.isRemote) continue;
+            mini::Stats st = a.sim.stats();
+            float dx = st.com_x - camEye_[0], dy = st.com_y - camEye_[1], dz = st.com_z - camEye_[2];
+            float dist0 = std::sqrt(dx * dx + dy * dy + dz * dz);
+            float yOff = st.max_y + 0.65f + dist0 * 0.014f;
+            float sx = 0, sy = 0, dist = 0;
+            if (projectWorld(st.com_x, yOff, st.com_z, sx, sy, dist) && dist < 3500.0f)
+            {
+                float cr, cg, cb;
+                MpColorRGB(a.netColor, cr, cg, cb);
+                std::string lbl = a.netUsername.empty() ? "Player" : a.netUsername;
+                float nts = 1.45f * sc_, nw = textWidth(lbl, nts);
+                rect(sx - nw * 0.5f - 5 * sc_, sy - 3 * sc_, nw + 10 * sc_, 18 * sc_, 0.04f, 0.06f, 0.10f, 0.78f);
+                drawOutlineRect(sx - nw * 0.5f - 5 * sc_, sy - 3 * sc_, nw + 10 * sc_, 18 * sc_, 1.0f * sc_, cr, cg, cb, 0.85f);
+                text(sx - nw * 0.5f, sy, lbl, nts, cr, cg, cb);
+            }
+        }
+    }
+    if (net_.state() == rornet::NetClient::ST_CONNECTED && !chatLog_.empty() && chatTimer_ > 0.0f)
+    {
+        chatTimer_ -= (float)dt;
+        float cy = m + 115 * sc_, cw = std::min(W_ * 0.45f, 360.0f * sc_);
+        rect(m, cy, cw, (float)chatLog_.size() * 16 * sc_ + 6 * sc_, 0.04f, 0.06f, 0.10f, 0.70f);
+        for (size_t ci = 0; ci < chatLog_.size(); ci++)
+            text(m + 6 * sc_, cy + 4 * sc_ + (float)ci * 16 * sc_, fit(chatLog_[ci], cw - 12 * sc_, 1.25f * sc_), 1.25f * sc_, 0.92f, 0.96f, 1.0f);
+    }
+    drawGrabCursorUI(cur);
+
+    if (showCmdPanel_ && !cur.sim.commandPairs().empty())
+    {
+        const auto& pairs = cur.sim.commandPairs();
+        const int perPage = 4;
+        int totalPages = ((int)pairs.size() + perPage - 1) / perPage;
+        int pIdx = std::min(cmdPage_, std::max(0, totalPages - 1));
+        int start = pIdx * perPage, end = std::min((int)pairs.size(), start + perPage);
+
+        float bs = cfg_.btnScale, pad = 10 * sc_;
+        float topH = std::max(26.0f * sc_, 34.0f * sc_ * std::min(1.1f, bs));
+        float row3y = m + (topH + pad * 0.55f) * 2.0f;
+        float cw = std::min(W_ * 0.40f, 225.0f * sc_), ch = topH * 0.88f, bsq = ch * 1.15f;
+        float cx = W_ - m - cw, cy = row3y + (grabMode_ ? (topH * 1.85f) : 0.0f);
+        float panelH = (float)(end - start) * (ch + pad * 0.45f) + (totalPages > 1 ? ch * 0.95f : 0.0f) + 6 * sc_;
+        rect(cx - 6 * sc_, cy - 4 * sc_, cw + 12 * sc_, panelH, 0.05f, 0.08f, 0.13f, 0.80f);
+        drawOutlineRect(cx - 6 * sc_, cy - 4 * sc_, cw + 12 * sc_, panelH, 1.2f * sc_, 0.3f, 0.7f, 0.95f, 0.7f);
+        for (int pi = start; pi < end; pi++)
+        {
+            const auto& cp = pairs[pi];
+            char lbl[48];
+            if (!cp.description.empty()) std::snprintf(lbl, sizeof(lbl), "%s", cp.description.c_str());
+            else std::snprintf(lbl, sizeof(lbl), "CMD %d/%d", cp.key1, cp.key2);
+            text(cx, cy + (ch - 12 * sc_) * 0.5f, fit(lbl, cw - bsq * 2 - pad * 0.8f, 1.35f * sc_), 1.35f * sc_, 0.92f, 0.95f, 1.0f);
+            cy += ch + pad * 0.45f;
+        }
+    }
+
+    if (mapToastTimer_ > 0.0f)
+    {
+        mapToastTimer_ -= (float)dt;
+        float tw = textWidth(mapToastMsg_, 1.5f * sc_);
+        rect((W_ - tw) * 0.5f - 10 * sc_, H_ * 0.16f - 4 * sc_, tw + 20 * sc_, 22 * sc_, 0.05f, 0.15f, 0.10f, 0.85f);
+        text((W_ - tw) * 0.5f, H_ * 0.16f, mapToastMsg_, 1.5f * sc_, 0.35f, 0.96f, 0.55f);
+    }
+    if (showMap_) drawSurveyMap();
+    for (const Btn& bt : btns_)
+    {
+        bool pressed = false;
+        for (auto& kv : touches_) if (bt.r.hit(kv.second.x, kv.second.y)) pressed = true;
+        bool active = (bt.id == B_GEAR && cur.gearMode != 1) ||
+                      (bt.id == B_CAM && camMode_ != CAM_CHASE) ||
+                      (bt.id == B_WIRE && showWire_) ||
+                      (bt.id == B_CTRL_TOG && showCtrlPanel_) ||
+                      (bt.id == B_CMD_TOG && showCmdPanel_) ||
+                      (bt.id == B_GRAB && grabMode_) ||
+                      (bt.id == B_GRAB_HOLD && holdGrab_) ||
+                      (bt.id == B_GRAB_PWR && grabPwrIdx_ > 0) ||
+                      (bt.id == B_SLOWMO_TOG && manualSlowMo_);
+        drawButton(bt, pressed, active);
+    }
+    if (radialOpen_ > 0) drawRadialMenu();
+}
+
+
+Game::Rect Game::surveyMapRect() const
+{
+    float s = std::max(180.0f * sc_, std::min((float)W_ - 250.0f * sc_, (float)H_ - 64.0f * sc_));
+    return {(W_ - s) * 0.5f, (H_ - s) * 0.5f + 12.0f * sc_, s, s};
+}
+
+void Game::getSurveyBounds(float& x0, float& z0, float& x1, float& z1) const
+{
+    if (terrain_.loaded)
+    {
+        float wx = std::max(10.0f, terrain_.field.worldX);
+        float wz = std::max(10.0f, terrain_.field.worldZ);
+        if (mapZoom_ <= 1.05f)
+        {
+            x0 = 0.0f; z0 = 0.0f; x1 = wx; z1 = wz;
+            return;
+        }
+        float sx = wx / mapZoom_, sz = wz / mapZoom_;
+        float cx = std::max(sx * 0.5f, std::min(wx - sx * 0.5f, mapCenterX_));
+        float cz = std::max(sz * 0.5f, std::min(wz - sz * 0.5f, mapCenterZ_));
+        x0 = cx - sx * 0.5f; x1 = cx + sx * 0.5f;
+        z0 = cz - sz * 0.5f; z1 = cz + sz * 0.5f;
+    }
+    else
+    {
+        float half = 200.0f / std::max(1.0f, mapZoom_);
+        x0 = mapCenterX_ - half; x1 = mapCenterX_ + half;
+        z0 = mapCenterZ_ - half; z1 = mapCenterZ_ + half;
+    }
+}
+
+void Game::drawSurveyMap()
+{
+    Rect mr = surveyMapRect();
+    float pad = 8.0f * sc_;
+    rect(0, 0, (float)W_, (float)H_, 0.02f, 0.03f, 0.05f, 0.55f);
+    rect(mr.x - pad, mr.y - 26 * sc_, mr.w + 2 * pad, mr.h + 26 * sc_ + pad, 0.06f, 0.09f, 0.14f, 0.96f);
+    drawOutlineRect(mr.x - pad, mr.y - 26 * sc_, mr.w + 2 * pad, mr.h + 26 * sc_ + pad, 1.5f * sc_, 0.25f, 0.72f, 0.95f, 0.9f);
+    std::string hdr = (terrain_.loaded ? ("MAP: " + terrain_.name) : "MAP: Flat Test Arena") + "  |  Tap anywhere to TELEPORT";
+    text(mr.x, mr.y - 20 * sc_, fit(hdr, mr.w, 1.35f * sc_), 1.35f * sc_, 0.85f, 0.95f, 1.0f);
+
+    float x0, z0, x1, z1;
+    getSurveyBounds(x0, z0, x1, z1);
+
+    // Рисуем фон карты (текстуру террейна или сетку плоской арены)
+    if (terrain_.loaded && terrain_.surveyTex)
+    {
+        flushUI();
+        float wx = std::max(10.0f, terrain_.field.worldX), wz = std::max(10.0f, terrain_.field.worldZ);
+        float u0 = x0 / wx, u1 = x1 / wx, v0 = z0 / wz, v1 = z1 / wz;
+        float quad[4 * 8] = {
+            mr.x,        mr.y,        0, 0,0,1, u0, v0,
+            mr.x + mr.w, mr.y,        0, 0,0,1, u1, v0,
+            mr.x + mr.w, mr.y + mr.h, 0, 0,0,1, u1, v1,
+            mr.x,        mr.y + mr.h, 0, 0,0,1, u0, v1
+        };
+        uint16_t idx[6] = {0, 1, 2, 0, 2, 3};
+        float savedMvp[16];
+        std::memcpy(savedMvp, mvp_, sizeof(mvp_));
+        std::memset(mvp_, 0, sizeof(mvp_));
+        mvp_[0] = 2.0f / (float)W_; mvp_[5] = -2.0f / (float)H_; mvp_[10] = -1.0f;
+        mvp_[12] = -1.0f; mvp_[13] = 1.0f; mvp_[15] = 1.0f;
+        glDisable(GL_DEPTH_TEST);
+        glUseProgram(progTex_);
+        glUniform1f(locTexEmissive_, 1.0f);
+        drawTexturedBatch(quad, idx, 6, terrain_.surveyTex, 1.0f, 1.0f, 1.0f, 1.0f, false, 4);
+        glUniform1f(locTexEmissive_, 0.0f);
+        std::memcpy(mvp_, savedMvp, sizeof(mvp_));
+    }
+    else
+    {
+        rect(mr.x, mr.y, mr.w, mr.h, 0.14f, 0.22f, 0.15f, 1.0f);
+        for (int g = 1; g < 8; g++)
+        {
+            float gx = mr.x + mr.w * ((float)g / 8.0f), gy = mr.y + mr.h * ((float)g / 8.0f);
+            rect(gx, mr.y, 1.0f, mr.h, 0.24f, 0.34f, 0.25f, 0.6f);
+            rect(mr.x, gy, mr.w, 1.0f, 0.24f, 0.34f, 0.25f, 0.6f);
+        }
+    }
+    drawOutlineRect(mr.x, mr.y, mr.w, mr.h, 1.2f * sc_, 0.35f, 0.55f, 0.72f, 0.85f);
+
+    auto toMap = [&](float wx, float wz, float& sx, float& sy) {
+        sx = mr.x + ((wx - x0) / std::max(1.0f, x1 - x0)) * mr.w;
+        sy = mr.y + ((wz - z0) / std::max(1.0f, z1 - z0)) * mr.h;
+    };
+
+    // Маркеры телепортов из .terrn2 [Teleport]
+    if (terrain_.loaded)
+    {
+        for (const auto& tp : terrain_.telepoints)
+        {
+            float sx = 0, sy = 0;
+            toMap(tp.x, tp.z, sx, sy);
+            if (!mr.hit(sx, sy)) continue;
+            float d = 4.5f * sc_;
+            rect(sx - d, sy - d, d * 2, d * 2, 0.20f, 0.88f, 0.98f, 0.95f);
+            drawOutlineRect(sx - d, sy - d, d * 2, d * 2, 1.0f * sc_, 0.05f, 0.10f, 0.16f, 0.9f);
+            if (!tp.name.empty())
+            {
+                float lw = textWidth(tp.name, 1.1f * sc_);
+                float lx = std::min(mr.x + mr.w - lw - 4 * sc_, std::max(mr.x + 2 * sc_, sx + 7 * sc_));
+                float ly = std::min(mr.y + mr.h - 14 * sc_, std::max(mr.y + 2 * sc_, sy - 5 * sc_));
+                rect(lx - 2 * sc_, ly - 1 * sc_, lw + 4 * sc_, 12 * sc_, 0.04f, 0.06f, 0.10f, 0.72f);
+                text(lx, ly, tp.name, 1.1f * sc_, 0.45f, 0.95f, 1.0f);
+            }
+        }
+    }
+
+    // Локальные и заспавненные удалённые машины
+    std::vector<int> drawnRemoteSources;
+    for (size_t i = 0; i < actors_.size(); i++)
+    {
+        const Actor& a = actors_[i];
+        mini::Stats st = a.sim.stats();
+        float sx = 0, sy = 0;
+        toMap(st.com_x, st.com_z, sx, sy);
+        if (!mr.hit(sx, sy)) continue;
+
+        float cr = 1.0f, cg = 0.72f, cb = 0.18f;
+        std::string lbl;
+        if ((int)i == activeActor_ && !a.isRemote)
+        {
+            cr = 0.22f; cg = 0.98f; cb = 0.48f;
+            lbl = "YOU";
+        }
+        else if (a.isRemote)
+        {
+            MpColorRGB(a.netColor, cr, cg, cb);
+            lbl = a.netUsername.empty() ? "Player" : a.netUsername;
+            drawnRemoteSources.push_back(a.netSourceId);
+        }
+        else
+        {
+            lbl = (a.ai.mode != rorai::AI_OFF) ? "AI" : fit(a.name, 70 * sc_, 1.15f * sc_);
+        }
+
+        float fx = 1, fz = 0; a.sim.forward(fx, fz);
+        float rx = -fz, rz = fx;
+        float sz = ((int)i == activeActor_) ? 7.0f * sc_ : 5.5f * sc_;
+        float tipX = sx + fx * sz * 1.4f, tipY = sy + fz * sz * 1.4f;
+        float p1x = sx - fx * sz + rx * sz * 0.8f, p1y = sy - fz * sz + rz * sz * 0.8f;
+        float p2x = sx - fx * sz - rx * sz * 0.8f, p2y = sy - fz * sz - rz * sz * 0.8f;
+        float tv[18] = {
+            tipX, tipY, cr, cg, cb, 1.0f,
+            p1x,  p1y,  cr, cg, cb, 1.0f,
+            p2x,  p2y,  cr, cg, cb, 1.0f
+        };
+        uiVerts_.insert(uiVerts_.end(), tv, tv + 18);
+
+        if (!lbl.empty())
+        {
+            float lw = textWidth(lbl, 1.2f * sc_);
+            float lx = std::min(mr.x + mr.w - lw - 4 * sc_, std::max(mr.x + 2 * sc_, sx + 9 * sc_));
+            float ly = std::min(mr.y + mr.h - 15 * sc_, std::max(mr.y + 2 * sc_, sy - 6 * sc_));
+            rect(lx - 2 * sc_, ly - 2 * sc_, lw + 4 * sc_, 14 * sc_, 0.04f, 0.06f, 0.10f, 0.78f);
+            text(lx, ly, lbl, 1.2f * sc_, cr, cg, cb);
+        }
+    }
+
+    // Удалённые MP-игроки, чьи моды не установлены у нас (по сырым позициям VehicleState)
+    if (net_.state() == rornet::NetClient::ST_CONNECTED)
+    {
+        auto mpUsers = net_.usersSnapshot();
+        auto streams = net_.streamsSnapshot();
+        for (const auto& kv : streams)
+        {
+            const auto& rd = kv.second;
+            bool already = false;
+            for (int sid : drawnRemoteSources) if (sid == rd.source) { already = true; break; }
+            if (already) continue;
+            float sx = 0, sy = 0;
+            toMap(rd.refX, rd.refZ, sx, sy);
+            if (!mr.hit(sx, sy)) continue;
+            std::string uname = "Player"; int ucol = 0;
+            for (const auto& u : mpUsers)
+                if ((int)u.uniqueid == rd.source) { uname = u.username; ucol = u.colournum; break; }
+            float cr, cg, cb; MpColorRGB(ucol, cr, cg, cb);
+            float d = 5.0f * sc_;
+            rect(sx - d, sy - d, d * 2, d * 2, cr, cg, cb, 1.0f);
+            float lw = textWidth(uname, 1.2f * sc_);
+            float lx = std::min(mr.x + mr.w - lw - 4 * sc_, std::max(mr.x + 2 * sc_, sx + 8 * sc_));
+            float ly = std::min(mr.y + mr.h - 15 * sc_, std::max(mr.y + 2 * sc_, sy - 6 * sc_));
+            rect(lx - 2 * sc_, ly - 2 * sc_, lw + 4 * sc_, 14 * sc_, 0.04f, 0.06f, 0.10f, 0.78f);
+            text(lx, ly, uname, 1.2f * sc_, cr, cg, cb);
+        }
+    }
+}
+
+void Game::frame(double dt)
+{
+    if (!gfxReady_)
+    {
+        glClearColor(0.3f, 0.0f, 0.0f, 1);
+        glClear(GL_COLOR_BUFFER_BIT);
+        return;
+    }
+    if (dt > 0.0 && dt < 1.0)
+    {
+        fpsAccum_ += dt;
+        fpsFrames_++;
+        if (fpsAccum_ >= 0.35)
+        {
+            curFps_ = (float)((double)fpsFrames_ / fpsAccum_);
+            fpsAccum_ = 0.0;
+            fpsFrames_ = 0;
+        }
+    }
+    dt = std::min(dt, 0.05);
+    {
+        std::vector<TextEvt> ins;
+        {
+            std::lock_guard<std::mutex> lk(textInputMtx_);
+            ins.swap(pendingTextInputs_);
+        }
+        for (const auto& ev : ins)
+        {
+            int rid = ev.reqId;
+            std::string val = ev.text;
+            while (!val.empty() && (val.back() == '\r' || val.back() == '\n')) val.pop_back();
+            if (rid == 0)      { activeInputReq_ = 0; }
+            else if (rid == 1) { cfg_.mpHost = val.substr(0, 64); saveSettings(); if (ev.submit) activeInputReq_ = 0; }
+            else if (rid == 2) { int p = std::atoi(val.c_str()); cfg_.mpPort = (p > 0 && p <= 65535) ? p : 12000; mpPortStr_ = std::to_string(cfg_.mpPort); saveSettings(); if (ev.submit) activeInputReq_ = 0; }
+            else if (rid == 3) { cfg_.mpPass = val.substr(0, 40); saveSettings(); if (ev.submit) activeInputReq_ = 0; }
+            else if (rid == 4) { cfg_.mpUser = val.substr(0, 32); saveSettings(); if (ev.submit) activeInputReq_ = 0; }
+            else if (rid == 5) { cfg_.mpToken = val.substr(0, 64); saveSettings(); if (ev.submit) activeInputReq_ = 0; }
+            else if (rid == 6) { repo_.search_ = val.substr(0, 48); repo_.applyFilterAndSort(); scroll_ = 0; if (ev.submit) activeInputReq_ = 0; }
+            else if (rid == 7) { if (!val.empty()) { net_.sendChat(val.substr(0, 200)); chatTimer_ = 8.0f; } if (ev.submit) activeInputReq_ = 0; }
+        }
+    }
+    netClockSec_ += dt;
+    pollNetwork();
+    if (pendingClearCars_ && !mapLoading_.load() && !mapUploading_)
+    {
+        pendingClearCars_ = false;
+        for (int i = (int)actors_.size() - 1; i >= 0; i--)
+        {
+            if (actors_[i].isRemote) continue;
+            if (actors_[i].netStreamId) net_.unregisterStream(actors_[i].netStreamId);
+            clearActorAssets(actors_[i]);
+            actors_.erase(actors_.begin() + i);
+        }
+        rebuildPairCaches(); activeActor_ = 0;
+        status_ = "Local vehicles cleared";
+    }
+    if (pendingMapIdx_ != -999 && !mapLoading_.load() && !mapUploading_)
+    {
+        int mIdx = pendingMapIdx_;
+        pendingMapIdx_ = -999;
+        selectMap(mIdx);
+    }
+    pollMapLoad();
+    {
+        bool installedNew = false;
+        if (repo_.poll(installedNew) && installedNew) rescan();
+    }
+    if (!updStartupChecked_ && gfxReady_) { updStartupChecked_ = true; if (cfg_.autoUpdate) updater_.checkNow(); }
+    updater_.poll();
+    if (updater_.state() == upd::AppUpdater::ST_DOWNLOADING)
+    {
+        long long cb = 0, tb = 0; PlatformHttpProgress(cb, tb);
+        if (tb > 0) status_ = "Update downloading: " + std::to_string((cb * 100) / tb) + "%";
+    }
+    else if (!updater_.msg().empty() && (updater_.state() == upd::AppUpdater::ST_AVAILABLE || updater_.state() == upd::AppUpdater::ST_READY))
+    {
+        if (menuTab_ == TAB_SETTINGS) status_ = updater_.msg();
+    }
+    if (pendingSpawnIdx_ >= 0 && !mapLoading_.load() && !mapUploading_)
+    {
+        if (pendingSpawnWait_ > 0) pendingSpawnWait_--;
+        else
+        {
+            int idx = pendingSpawnIdx_;
+            bool add = pendingSpawnAdd_;
+            pendingSpawnIdx_ = -1;
+            rorai::AIMode am = (spawnMode_ == SP_AI_LOOP) ? rorai::AI_LOOP : ((spawnMode_ == SP_AI_CHASE) ? rorai::AI_CHASE : rorai::AI_OFF);
+            int sIdx = (idx >= 0 && (size_t)idx < selSkinPerEntry_.size()) ? selSkinPerEntry_[idx] : -1;
+            std::string scStr;
+            std::vector<int> adVec;
+            int tuIdx = -1;
+            if (idx >= 0 && (size_t)idx < vehTuneCfg_.size()) {
+                const auto& tc = vehTuneCfg_[idx];
+                if (tc.secIdx >= 0 && tc.secIdx < (int)scan_.entries[idx].sectionConfigs.size()) scStr = scan_.entries[idx].sectionConfigs[tc.secIdx];
+                adVec = tc.addonIdxs; tuIdx = tc.tuneIdx;
+            }
+            spawnVehicle((size_t)idx, add, am, sIdx, scStr, adVec, tuIdx);
+        }
+    }
+    glViewport(0, 0, W_, H_);
+    layout();
+    lightAnimSec_ += dt;
+    if (state_ == DRIVE)
+    {
+        if (cfg_.timeOfDay == 0) glClearColor(0.55f, 0.74f, 0.92f, 1);
+        else if (cfg_.timeOfDay == 1) glClearColor(0.42f, 0.28f, 0.36f, 1);
+        else glClearColor(0.03f, 0.04f, 0.08f, 1);
+    }
+    else glClearColor(0.06f, 0.09f, 0.14f, 1);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    if (editHudMode_)
+    {
+        if (state_ == DRIVE && !actors_.empty()) drawScene(dt);
+        rect(0, 0, (float)W_, (float)H_, 0.03f, 0.05f, 0.08f, actors_.empty() ? 0.96f : 0.45f);
+        static const char* slNames[HS_COUNT] = {
+            "LEFT", "RIGHT", "GAS", "BRAKE", "GEAR", "HANDBRAKE", "HORN", "CLUTCH",
+            "MENU", "RESET", "RESET POS", "SLOW-MO", "CAMERA", "CENTER CAM", "WIRE", "GRAB", "MAP", "CTRL", "CMD"
+        };
+        float scVal = 1.0f;
+        if (cfg_.hudPreset > 0 && editHudSel_ >= 0 && editHudSel_ < HS_COUNT && cfg_.hudPresets[cfg_.hudPreset][editHudSel_].custom)
+            scVal = cfg_.hudPresets[cfg_.hudPreset][editHudSel_].scale;
+        char tip[128];
+        std::snprintf(tip, sizeof(tip), "Drag buttons to move | Selected: %s (%.1fx)",
+                      (editHudSel_ >= 0 && editHudSel_ < HS_COUNT) ? slNames[editHudSel_] : "?", scVal);
+        float tw = textWidth(tip, 1.35f * sc_);
+        rect((W_ - tw) * 0.5f - 8 * sc_, 46 * sc_, tw + 16 * sc_, 18 * sc_, 0.04f, 0.06f, 0.10f, 0.85f);
+        text((W_ - tw) * 0.5f, 48 * sc_, tip, 1.35f * sc_, 0.95f, 0.92f, 0.45f);
+        for (const Btn& bt : btns_)
+        {
+            drawButton(bt, false, false);
+            if (btnIdToHudSlot(bt.id) == editHudSel_)
+                drawOutlineRect(bt.r.x - 2 * sc_, bt.r.y - 2 * sc_, bt.r.w + 4 * sc_, bt.r.h + 4 * sc_, 2.5f * sc_, 1.0f, 0.92f, 0.2f, 1.0f);
+        }
+    }
+    else if (state_ == DRIVE) drawDrive(dt); else { sound_.setDriveActive(false); drawMenu(); }
+    flushUI();
+}
