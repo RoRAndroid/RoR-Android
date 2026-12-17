@@ -306,7 +306,7 @@ public:
                     {
                         if (r.type != JsonVal::J_OBJ) continue;
                         int catId = (int)r.i64("resource_category_id");
-                        if (catId >= 8 && catId <= 13) continue;
+                        if (catId == 11 || catId == 12 || catId == 13 || catId == 17 || catId == 19) continue;
                         RepoItem it;
                         it.id = (int)r.i64("resource_id");
                         it.title = r.str("title");

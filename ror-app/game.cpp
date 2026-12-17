@@ -410,6 +410,7 @@ void Game::loadSettings()
             else if (k == "gfxLights") cfg_.gfxLights = (std::atoi(v.c_str()) != 0);
             else if (k == "gfxParticles") cfg_.gfxParticles = (std::atoi(v.c_str()) != 0);
             else if (k == "gfxMirrors") cfg_.gfxMirrors = (std::atoi(v.c_str()) != 0);
+            else if (k == "autoUpd") cfg_.autoUpdate = (std::atoi(v.c_str()) != 0);
             else if (k == "spawnEngineOn") cfg_.spawnEngineOn = (std::atoi(v.c_str()) != 0);
             else if (k == "enableKeyboard") cfg_.enableKeyboard = (std::atoi(v.c_str()) != 0);
             else if (k == "mpHost") cfg_.mpHost = v;
@@ -460,6 +461,7 @@ void Game::saveSettings() const
           << "gfxLights=" << (cfg_.gfxLights ? 1 : 0) << "\n"
           << "gfxParticles=" << (cfg_.gfxParticles ? 1 : 0) << "\n"
           << "gfxMirrors=" << (cfg_.gfxMirrors ? 1 : 0) << "\n"
+          << "autoUpd=" << (cfg_.autoUpdate ? 1 : 0) << "\n"
           << "spawnEngineOn=" << (cfg_.spawnEngineOn ? 1 : 0) << "\n"
           << "enableKeyboard=" << (cfg_.enableKeyboard ? 1 : 0) << "\n"
           << "mpHost=" << cfg_.mpHost << "\n"
@@ -3036,6 +3038,17 @@ void Game::layout()
         float langW = 54 * sc_;
         btns_.push_back({{W_ - m - rescanW, 8 * sc_, rescanW, 34 * sc_}, TrStr(ru, "RESCAN", "ОБНОВИТЬ"), B_RESCAN, ST_DEFAULT});
         btns_.push_back({{W_ - m - rescanW - 6 * sc_ - langW, 8 * sc_, langW, 34 * sc_}, ru ? "RU" : "EN", B_SET_LANG, ST_GEAR});
+        {
+            auto ust = updater_.state();
+            if (ust == upd::AppUpdater::ST_AVAILABLE || ust == upd::AppUpdater::ST_DOWNLOADING || ust == upd::AppUpdater::ST_READY)
+            {
+                std::string ul = (ust == upd::AppUpdater::ST_READY) ? TrStr(ru, "INSTALL", "УСТАН.")
+                    : ((ust == upd::AppUpdater::ST_DOWNLOADING) ? TrStr(ru, "DL...", "КАЧ...") : (TrStr(ru, "UPD ", "ОБН ") + updater_.remoteVer()));
+                float uw = 120 * sc_;
+                float ux = W_ - m - rescanW - 6 * sc_ - langW - 6 * sc_ - uw;
+                btns_.push_back({{ux, 8 * sc_, uw, 34 * sc_}, fit(ul, uw - 8 * sc_, 1.2f * sc_), B_UPD_ACTION, ust == upd::AppUpdater::ST_READY ? ST_GAS : ST_HAND});
+            }
+        }
 
         if (!storageOk)
             btns_.push_back({{W_ - m - 180 * sc_, listBottom + 15 * sc_, 180 * sc_, 38 * sc_}, TrStr(ru, "MODS FOLDER", "ПАПКА МОДОВ"), B_PERM, ST_HAND});
@@ -3251,7 +3264,7 @@ void Game::layout()
             }
             else
             {
-                float maxScroll = std::max(0.0f, (20 * rowH + 64 * sc_) - (listBottom - listTop));
+                float maxScroll = std::max(0.0f, (22 * rowH + 64 * sc_) - (listBottom - listTop));
                 scroll_ = std::min(std::max(scroll_, 0.0f), maxScroll);
                 float bw = 44 * sc_, bh2 = 25 * sc_, rx = W_ - m - bw * 2 - 12 * sc_;
                 auto addPair = [&](int idx, int idM, int idP) {
@@ -3283,8 +3296,10 @@ void Game::layout()
                 addToggle(15, B_SET_LANG, ru ? "РУССКИЙ" : "ENGLISH");
                 addToggle(16, B_SET_DASH, cfg_.rorDashboard ? (ru ? "ПРИБОРКА" : "ANALOG") : (ru ? "ТЕКСТ" : "COMPACT"));
                 addToggle(17, B_SET_RADIAL, cfg_.radialHud ? (ru ? "РАДИАЛ" : "RADIAL") : (ru ? "КЛАССИКА" : "CLASSIC"));
-                addToggle(18, B_SET_BINDS, ru ? "НАСТРОИТЬ" : "VIEW / EDIT");
-                addToggle(19, B_SET_HUD_EDIT, ru ? "ИЗМЕНИТЬ" : "CUSTOMIZE");
+                addToggle(18, B_SET_AUTOUPD, cfg_.autoUpdate ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
+                addToggle(19, B_SET_UPD_NOW, updater_.state() == upd::AppUpdater::ST_AVAILABLE ? (ru ? "СКАЧАТЬ" : "DOWNLOAD") : (ru ? "ПРОВЕРИТЬ" : "CHECK"));
+                addToggle(20, B_SET_BINDS, ru ? "НАСТРОИТЬ" : "VIEW / EDIT");
+                addToggle(21, B_SET_HUD_EDIT, ru ? "ИЗМЕНИТЬ" : "CUSTOMIZE");
             }
         }
     }
@@ -3541,6 +3556,13 @@ void Game::buttonPressed(int id)
     case B_SET_MENUMUSIC: cfg_.menuMusic = !cfg_.menuMusic; sound_.setMenuMusicEnabled(cfg_.menuMusic); saveSettings(); break;
     case B_SET_LANG: cfg_.langRu = !cfg_.langRu; saveSettings(); break;
     case B_SET_DASH: cfg_.rorDashboard = !cfg_.rorDashboard; saveSettings(); break;
+    case B_SET_AUTOUPD: cfg_.autoUpdate = !cfg_.autoUpdate; saveSettings(); break;
+    case B_SET_UPD_NOW:
+    case B_UPD_ACTION:
+        if (updater_.state() == upd::AppUpdater::ST_AVAILABLE) { updater_.startDownload(); status_ = "Downloading APK update..."; }
+        else if (updater_.state() == upd::AppUpdater::ST_READY) updater_.installReady();
+        else { updater_.checkNow(); status_ = "Checking GitHub Releases..."; }
+        break;
     case B_SET_RADIAL: cfg_.radialHud = !cfg_.radialHud; radialOpen_ = 0; showCtrlPanel_ = false; saveSettings(); break;
     case B_SET_GFX: showGfxMenu_ = true; showBindsMenu_ = false; scroll_ = 0; break;
     case B_GFX_BACK: showGfxMenu_ = false; scroll_ = 0; break;
@@ -3655,11 +3677,9 @@ void Game::buttonPressed(int id)
         {
             int fi = id - B_REPO_DL_BASE;
             bool isMap = repo_.isSelectedTerrain();
-            std::string dstDir;
-            if (storageOk || dirs_.size() < 3)
-                dstDir = (isMap && dirs_.size() >= 2) ? dirs_[1] : (dirs_.empty() ? "/sdcard/RoR-Android/mods" : dirs_[0]);
-            else
-                dstDir = (isMap && dirs_.size() >= 4) ? dirs_[3] : dirs_[2];
+            std::string dstDir = isMap ? writableTerrainsDir_ : writableModsDir_;
+            if (dstDir.empty()) dstDir = dirs_.empty() ? "." : dirs_.back();
+            MakeDirs(dstDir);
             repo_.startDownload(fi, dstDir);
         }
         else if (id >= B_BIND_ROW_BASE && id < B_BIND_ROW_BASE + KA_COUNT)
@@ -4374,7 +4394,7 @@ void Game::drawSettingsTab(float listTop, float listBottom, float m)
         return;
     }
 
-    float contentH = 20 * rowH + 64 * sc_, viewH = std::max(1.0f, listBottom - listTop);
+    float contentH = 22 * rowH + 64 * sc_, viewH = std::max(1.0f, listBottom - listTop);
     float maxScroll = std::max(0.0f, contentH - viewH);
     scroll_ = std::min(std::max(scroll_, 0.0f), maxScroll);
 
@@ -4401,11 +4421,14 @@ void Game::drawSettingsTab(float listTop, float listBottom, float m)
     drawRow(listTop, 15, ru ? "Язык / Language" : "Language / Язык", ru ? "Русский (RU)" : "English (EN)");
     drawRow(listTop, 16, ru ? "Приборная панель" : "HUD Dashboard", cfg_.rorDashboard ? (ru ? "Аналоговая RoR" : "RoR Analog") : (ru ? "Текст" : "Compact"));
     drawRow(listTop, 17, ru ? "Стиль кнопок HUD" : "HUD Buttons Style", cfg_.radialHud ? (ru ? "Радиальное" : "Radial Wheel") : (ru ? "Классика" : "Classic"));
-    drawRow(listTop, 18, ru ? "Клавиши управления" : "Key Bindings", ru ? "Настроить" : "Customize");
+    drawRow(listTop, 18, ru ? "Автопроверка обновлений" : "Auto-Check Updates", cfg_.autoUpdate ? (ru ? "При запуске" : "On Startup") : (ru ? "Откл" : "Off"));
+    std::string uVal = updater_.msg().empty() ? (std::string("v") + APP_VER_NAME) : updater_.msg();
+    drawRow(listTop, 19, ru ? "Обновление (GitHub)" : "App Update (GitHub)", uVal.c_str());
+    drawRow(listTop, 20, ru ? "Клавиши управления" : "Key Bindings", ru ? "Настроить" : "Customize");
     static const char* pLbls[4] = {"Preset: Default", "Preset: 1", "Preset: 2", "Preset: 3"};
-    drawRow(listTop, 19, ru ? "Раскладка кнопок HUD" : "Touch Control Layout", pLbls[cfg_.hudPreset % 4]);
+    drawRow(listTop, 21, ru ? "Раскладка кнопок HUD" : "Touch Control Layout", pLbls[cfg_.hudPreset % 4]);
 
-    float py = listTop + 20 * rowH + 6 * sc_ - scroll_;
+    float py = listTop + 22 * rowH + 6 * sc_ - scroll_;
     if (py >= listTop && py + 50 * sc_ <= listBottom)
     {
         text(m, py, TrStr(ru, "Button Preview:", "Предпросмотр кнопки:"), 1.35f * sc_, 0.75f, 0.85f, 0.95f);
@@ -4468,10 +4491,15 @@ void Game::drawMenu()
     rect(0, 0, (float)W_, 92 * sc_, 0.04f, 0.07f, 0.12f, 0.90f);
     rect(0, 90 * sc_, (float)W_, 2.0f * sc_, 0.22f, 0.72f, 0.92f, 0.90f);
 
-    float titleTs = 2.4f * sc_;
+    float titleTs = 2.25f * sc_;
     text(m, 11 * sc_, "RoR Android", titleTs, 1, 1, 1);
-    float titleEnd = m + textWidth("RoR Android", titleTs) + 14 * sc_;
-    float rightLimit = W_ - m - 112 * sc_ - 6 * sc_ - 54 * sc_ - 12 * sc_;
+    float verX = m + textWidth("RoR Android", titleTs) + 8 * sc_;
+    std::string verS = std::string("v") + APP_VER_NAME;
+    text(verX, 17 * sc_, verS, 1.1f * sc_, 0.65f, 0.78f, 0.90f);
+    float titleEnd = verX + textWidth(verS, 1.1f * sc_) + 12 * sc_;
+    auto ust = updater_.state();
+    bool hasUpdBtn = (ust == upd::AppUpdater::ST_AVAILABLE || ust == upd::AppUpdater::ST_DOWNLOADING || ust == upd::AppUpdater::ST_READY);
+    float rightLimit = W_ - m - 112 * sc_ - 6 * sc_ - 54 * sc_ - 12 * sc_ - (hasUpdBtn ? 126 * sc_ : 0.0f);
     if (rightLimit > titleEnd + 40 * sc_)
     {
         std::string sub = terrain_.loaded
@@ -5997,6 +6025,17 @@ void Game::frame(double dt)
     {
         bool installedNew = false;
         if (repo_.poll(installedNew) && installedNew) rescan();
+    }
+    if (!updStartupChecked_ && gfxReady_) { updStartupChecked_ = true; if (cfg_.autoUpdate) updater_.checkNow(); }
+    updater_.poll();
+    if (updater_.state() == upd::AppUpdater::ST_DOWNLOADING)
+    {
+        long long cb = 0, tb = 0; PlatformHttpProgress(cb, tb);
+        if (tb > 0) status_ = "Update downloading: " + std::to_string((cb * 100) / tb) + "%";
+    }
+    else if (!updater_.msg().empty() && (updater_.state() == upd::AppUpdater::ST_AVAILABLE || updater_.state() == upd::AppUpdater::ST_READY))
+    {
+        if (menuTab_ == TAB_SETTINGS) status_ = updater_.msg();
     }
     if (pendingSpawnIdx_ >= 0 && !mapLoading_.load() && !mapUploading_)
     {

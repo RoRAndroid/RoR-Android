@@ -27,7 +27,7 @@ struct App
     JNIEnv* env = nullptr;
     jclass netCls = nullptr;
     jmethodID mHttpGet = nullptr, mDlFile = nullptr, mCurBytes = nullptr, mTotBytes = nullptr, mShowInput = nullptr, mPollText = nullptr;
-    jmethodID mOpenSaf = nullptr, mHasSaf = nullptr, mGetSafDir = nullptr, mSyncSaf = nullptr, mPollSaf = nullptr;
+    jmethodID mOpenSaf = nullptr, mHasSaf = nullptr, mGetSafDir = nullptr, mSyncSaf = nullptr, mPollSaf = nullptr, mInstallApk = nullptr, mUpdDir = nullptr;
     EGLDisplay dpy = EGL_NO_DISPLAY;
     EGLSurface surf = EGL_NO_SURFACE;
     EGLContext ctx = EGL_NO_CONTEXT;
@@ -79,6 +79,8 @@ void initNetHelper()
             g.mGetSafDir = env->GetStaticMethodID(g.netCls, "getSafDirPath", "(Landroid/app/Activity;)Ljava/lang/String;");
             g.mSyncSaf   = env->GetStaticMethodID(g.netCls, "syncSafFolderAsync", "(Landroid/app/Activity;)V");
             g.mPollSaf   = env->GetStaticMethodID(g.netCls, "consumeSafChanged", "()Z");
+            g.mInstallApk = env->GetStaticMethodID(g.netCls, "installApk", "(Landroid/app/Activity;Ljava/lang/String;)Ljava/lang/String;");
+            g.mUpdDir     = env->GetStaticMethodID(g.netCls, "getUpdateCacheDir", "(Landroid/app/Activity;)Ljava/lang/String;");
             clearEx();
         }
         if (cname) env->DeleteLocalRef(cname);
@@ -368,6 +370,33 @@ void PlatformSyncTextBar(const TextBarSpec& sp)
 }
 
 
+
+std::string PlatformUpdateCacheDir()
+{
+    if (!g.env || !g.netCls || !g.mUpdDir || !g.app) return "";
+    jstring js = (jstring)g.env->CallStaticObjectMethod(g.netCls, g.mUpdDir, g.app->activity->clazz);
+    if (clearEx() || !js) return "";
+    const char* utf = g.env->GetStringUTFChars(js, nullptr);
+    std::string out = utf ? utf : "";
+    if (utf) g.env->ReleaseStringUTFChars(js, utf);
+    g.env->DeleteLocalRef(js);
+    return out;
+}
+
+std::string PlatformInstallApk(const std::string& path)
+{
+    if (!g.env || !g.netCls || !g.mInstallApk || !g.app) return "ERR:JNI not ready";
+    jstring jp = g.env->NewStringUTF(path.c_str());
+    jstring jres = (jstring)g.env->CallStaticObjectMethod(g.netCls, g.mInstallApk, g.app->activity->clazz, jp);
+    g.env->DeleteLocalRef(jp);
+    if (clearEx() || !jres) return "ERR:JNI exception";
+    const char* utf = g.env->GetStringUTFChars(jres, nullptr);
+    std::string out = utf ? utf : "ERR:Empty";
+    if (utf) g.env->ReleaseStringUTFChars(jres, utf);
+    g.env->DeleteLocalRef(jres);
+    return out;
+}
+
 void PlatformHttpProgress(long long& outCur, long long& outTotal)
 {
     outCur = 0; outTotal = 0;
@@ -393,6 +422,8 @@ void android_main(android_app* app)
     if (!safDir.empty()) g.dirs.push_back(safDir);
     if (app->activity->externalDataPath) { g.dirs.push_back(std::string(app->activity->externalDataPath) + "/mods"); g.dirs.push_back(std::string(app->activity->externalDataPath) + "/terrains"); }
     g.game.setAssetManager(app->activity->assetManager);
+    std::string wrBase = app->activity->externalDataPath ? std::string(app->activity->externalDataPath) : safDir;
+    if (!wrBase.empty()) g.game.setWritableDirs(wrBase + "/mods", wrBase + "/terrains");
     g.game.setModDirs(g.dirs);
     g.game.requestStorage = requestStorage;
     refreshFolders(true);

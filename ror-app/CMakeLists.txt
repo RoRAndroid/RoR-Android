@@ -36,7 +36,9 @@ target_include_directories(ror_drive PRIVATE
   ${PARSER_DIR}/shim ${ROR_INCLUDES} ${ROR_SRC}/external/header_only
   ${STAGE_INC} ${STAGE_INC}/OGRE ${STAGE_INC}/OIS
   ${PARSER_DIR} ${CMAKE_SOURCE_DIR})
-target_compile_definitions(ror_drive PRIVATE FMT_HEADER_ONLY=1)
+set(APP_VER_CODE 1001 CACHE STRING "Version code")
+set(APP_VER_NAME "0.1001" CACHE STRING "Version name")
+target_compile_definitions(ror_drive PRIVATE FMT_HEADER_ONLY=1 APP_VER_CODE=${APP_VER_CODE} APP_VER_NAME="${APP_VER_NAME}")
 target_compile_options(ror_drive PRIVATE -w -O2)
 # android_native_app_glue ждёт, что ANativeActivity_onCreate не выбросят при линковке
 set_target_properties(ror_drive PROPERTIES LINK_FLAGS "-u ANativeActivity_onCreate")

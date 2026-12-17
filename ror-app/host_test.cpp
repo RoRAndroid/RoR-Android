@@ -68,3 +68,6 @@ int main(int argc, char** argv)
     std::fprintf(stderr, "after: x=%.1f z=%.1f vx=%.1f vz=%.1f finite=%d\n", s.com_x, s.com_z, s.vel_x, s.vel_z, s.finite);
     return 0;
 }
+
+std::string PlatformUpdateCacheDir() { return "/tmp"; }
+std::string PlatformInstallApk(const std::string&) { return "ERR:host"; }

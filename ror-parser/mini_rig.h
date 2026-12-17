@@ -2217,7 +2217,7 @@ public:
         for (const SimAeroProp& ap : aeroprops_)
         {
             if (ap.ref < 0 || ap.axis < 0) continue;
-            V3 ax = norm(nodes_[ap.axis].pos - nodes_[ap.ref].pos);
+            V3 ax = norm(nodes_[ap.ref].pos - nodes_[ap.axis].pos);
             if (dot(ax, ax) < 0.5f) continue;
             float sp = std::fmax(12.0f, std::fabs(dot(nodes_[ap.ref].vel, ax)));
             float alt = std::fmax(0.0f, nodes_[ap.ref].pos.y);

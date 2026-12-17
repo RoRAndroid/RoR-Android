@@ -51,7 +51,8 @@ for ABI in $ABIS; do
     -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK/build/cmake/android.toolchain.cmake" \
     -DANDROID_ABI="$ABI" -DANDROID_PLATFORM="android-$API" -DANDROID_STL=c++_static \
     -DCMAKE_BUILD_TYPE=Release \
-    -DROR_SRC="$ROR_SRC" -DSTAGE_INC="$WORK/inc" -DKEYWORD_CPP="$WORK/keyword_str.cpp"
+    -DROR_SRC="$ROR_SRC" -DSTAGE_INC="$WORK/inc" -DKEYWORD_CPP="$WORK/keyword_str.cpp" \
+    -DAPP_VER_CODE="$VER_CODE" -DAPP_VER_NAME="$VER_NAME"
   cmake --build "$WORK/build-$ABI" --parallel
   SO="$WORK/build-$ABI/libror_drive.so"
   [ -f "$SO" ] || die "libror_drive.so не собралась для $ABI"
@@ -119,7 +120,7 @@ JAR="$(ls "$ANDROID_HOME"/platforms/android-*/android.jar | sort -V | tail -n 1)
 command -v javac >/dev/null || die "нет javac (нужен JDK для NetHelper.java)"
 [ -x "$BT/d8" ] || die "нет d8 в $BT"
 mkdir -p "$WORK/java" "$WORK/dex"
-javac -Xlint:-options -source 1.8 -target 1.8 -classpath "$JAR" -d "$WORK/java" "$HERE/NetHelper.java" "$HERE/MainActivity.java"
+javac -Xlint:-options -source 1.8 -target 1.8 -classpath "$JAR" -d "$WORK/java" "$HERE/NetHelper.java" "$HERE/MainActivity.java" "$HERE/ApkProvider.java"
 "$BT/d8" --min-api "$API" --lib "$JAR" --output "$WORK/dex" $(find "$WORK/java" -name '*.class')
 [ -f "$WORK/dex/classes.dex" ] || die "classes.dex не собрался"
 cp "$WORK/dex/classes.dex" "$WORK/stage/classes.dex"
@@ -131,7 +132,8 @@ cat > "$WORK/AndroidManifest.xml" <<'XML'
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
-    <application android:label="RoR Android" android:hasCode="true"
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <application android:label="RoR Android" android:icon="@mipmap/ic_launcher" android:hasCode="true"
         android:extractNativeLibs="true" android:requestLegacyExternalStorage="true" android:usesCleartextTraffic="true">
         <activity android:name="org.rorandroid.drive.MainActivity" android:label="RoR Android"
             android:exported="true" android:screenOrientation="sensorLandscape"
@@ -143,10 +145,78 @@ cat > "$WORK/AndroidManifest.xml" <<'XML'
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <provider android:name="org.rorandroid.drive.ApkProvider"
+            android:authorities="org.rorandroid.drive.apkprovider"
+            android:exported="false" android:grantUriPermissions="true" />
     </application>
 </manifest>
 XML
-"$BT/aapt2" link -o "$WORK/base.apk" -I "$JAR" --manifest "$WORK/AndroidManifest.xml" -A "$WORK/assets" \
+
+# Иконка приложения из ресурсов оригинала RoR (или генерация логотипа в PNG)
+mkdir -p "$WORK/res/mipmap-xxhdpi" "$WORK/res_flat"
+python3 - "$ROR_SRC" "$WORK/res/mipmap-xxhdpi/ic_launcher.png" <<'ICO_PY'
+import glob, os, shutil, struct, sys, zlib
+ror_src, out_png = sys.argv[1], sys.argv[2]
+picked = False
+for pat in ("**/ror.png", "**/RoR.png", "**/ror_icon*.png", "**/appicon*.png", "**/logo*.png"):
+    cands = [p for p in glob.glob(os.path.join(ror_src, pat), recursive=True) if os.path.isfile(p)]
+    if cands:
+        cands.sort(key=lambda x: os.path.getsize(x), reverse=True)
+        shutil.copyfile(cands[0], out_png)
+        print("Icon PNG from:", cands[0])
+        picked = True
+        break
+if not picked:
+    for pat in ("**/ror.ico", "**/RoR.ico", "**/*.ico"):
+        cands = [p for p in glob.glob(os.path.join(ror_src, pat), recursive=True) if os.path.isfile(p)]
+        for ico in cands:
+            b = open(ico, "rb").read()
+            # В .ico ищем встроенный PNG наибольшего размера
+            best = b""
+            pos = 0
+            sig = b"\x89PNG\r\n\x1a\n"
+            while True:
+                i = b.find(sig, pos)
+                if i < 0: break
+                end = b.find(b"IEND", i)
+                if end > i:
+                    chunk = b[i:end+8]
+                    if len(chunk) > len(best): best = chunk
+                pos = i + 8
+            if best:
+                open(out_png, "wb").write(best)
+                print("Icon PNG extracted from ICO:", ico)
+                picked = True
+                break
+        if picked: break
+if not picked:
+    # Фоллбэк: генерируем чёткую иконку 128x128 в стиле RoR (синий щит + шестерёнка/колесо)
+    S = 128
+    raw = bytearray()
+    import math
+    for y in range(S):
+        raw.append(0)
+        for x in range(S):
+            dx, dy = x - S*0.5, y - S*0.5
+            r = math.hypot(dx, dy)
+            ang = math.atan2(dy, dx)
+            if r > 60: cr,cg,cb,ca = 0,0,0,0
+            elif r > 55: cr,cg,cb,ca = 56,182,255,255
+            elif 34 <= r <= 47 or (28 <= r < 34 and (int((ang+3.14159)*6/3.14159) % 2 == 0)):
+                cr,cg,cb,ca = 235,240,245,255
+            elif 14 <= r <= 20:
+                cr,cg,cb,ca = 255,155,40,255
+            else:
+                cr,cg,cb,ca = 18,34,58,255
+            raw.extend((cr,cg,cb,ca))
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
+    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", S, S, 8, 6, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(bytes(raw), 9)) + chunk(b"IEND", b"")
+    open(out_png, "wb").write(png)
+    print("Icon PNG generated fallback")
+ICO_PY
+"$BT/aapt2" compile --dir "$WORK/res" -o "$WORK/res_flat"
+"$BT/aapt2" link -o "$WORK/base.apk" "$WORK/res_flat/"*.flat -I "$JAR" --manifest "$WORK/AndroidManifest.xml" -A "$WORK/assets" \
   --min-sdk-version "$API" --target-sdk-version "$TARGET_SDK" --version-code "$VER_CODE" --version-name "$VER_NAME"
 ( cd "$WORK/stage" && zip -q -r "$WORK/base.apk" lib classes.dex )
 "$BT/zipalign" -f -p 4 "$WORK/base.apk" "$WORK/aligned.apk"

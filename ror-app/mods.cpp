@@ -270,6 +270,23 @@ bool ReadBuiltinAssetByName(const std::string& assetName, std::string& outData)
         if (ReadBuiltinFile(std::string(p) + bn, outData)) return true;
         if (lbn != bn && ReadBuiltinFile(std::string(p) + lbn, outData)) return true;
     }
+#ifdef __ANDROID__
+    if (g_assetMgr && (EndsWith(lbn, ".afl") || lbn.find('.') == std::string::npos))
+    {
+        AAssetDir* ad = AAssetManager_openDir(g_assetMgr, "ror_res/airfoils");
+        if (ad)
+        {
+            std::string target = EndsWith(lbn, ".afl") ? lbn : (lbn + ".afl");
+            std::string matched;
+            while (const char* fn = AAssetDir_getNextFileName(ad))
+            {
+                if (Lower(fn) == target) { matched = fn; break; }
+            }
+            AAssetDir_close(ad);
+            if (!matched.empty() && ReadBuiltinFile("ror_res/airfoils/" + matched, outData)) return true;
+        }
+    }
+#endif
     return false;
 }
 
@@ -969,7 +986,7 @@ void CollectDirEntries(const std::string& dir, int depth, bool onlyIndexZips,
             continue;
         }
         std::string l = Lower(n);
-        bool isZip = EndsWith(l, ".zip");
+        bool isZip = EndsWith(l, ".zip") || EndsWith(l, ".skinzip");
         if (isZip)
         {
             std::string lbase = Lower(n);
@@ -1167,7 +1184,7 @@ bool ReadModAsset(const ModEntry& e, const std::string& assetName, std::string& 
 
     for (const std::string& pack : e.assetPacks)
     {
-        if (EndsWith(Lower(pack), ".zip")) { if (ReadZipMember(pack, assetName, true, outData)) return true; }
+        if (EndsWith(Lower(pack), ".zip") || EndsWith(Lower(pack), ".skinzip")) { if (ReadZipMember(pack, assetName, true, outData)) return true; }
         else if (ReadFromDiskDir(pack, assetName, outData)) return true;
     }
     return ReadBuiltinAssetByName(assetName, outData);
@@ -1185,7 +1202,7 @@ void ReadModMaterials(const ModEntry& e, std::vector<std::string>& outScripts)
     else CollectZipFilesByExt(e.source, ".material", outScripts);
     for (const std::string& pack : e.assetPacks)
     {
-        if (EndsWith(Lower(pack), ".zip")) CollectZipFilesByExt(pack, ".material", outScripts);
+        if (EndsWith(Lower(pack), ".zip") || EndsWith(Lower(pack), ".skinzip")) CollectZipFilesByExt(pack, ".material", outScripts);
         else CollectDirFilesByExt(pack, ".material", outScripts);
     }
 }
@@ -1197,7 +1214,7 @@ void ReadModSoundScripts(const ModEntry& e, std::vector<std::string>& outScripts
     else CollectZipFilesByExt(e.source, ".soundscript", outScripts);
     for (const std::string& pack : e.assetPacks)
     {
-        if (EndsWith(Lower(pack), ".zip")) CollectZipFilesByExt(pack, ".soundscript", outScripts);
+        if (EndsWith(Lower(pack), ".zip") || EndsWith(Lower(pack), ".skinzip")) CollectZipFilesByExt(pack, ".soundscript", outScripts);
         else CollectDirFilesByExt(pack, ".soundscript", outScripts);
     }
 }

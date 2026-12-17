@@ -11,6 +11,7 @@
 #include "net_client.h"
 #include "ttf_font.h"
 #include "i18n.h"
+#include "updater.h"
 #include <atomic>
 #include <functional>
 #include <map>
@@ -49,6 +50,7 @@ public:
     };
 
     void setModDirs(const std::vector<std::string>& dirs);
+    void setWritableDirs(const std::string& modsDir, const std::string& terrainsDir) { writableModsDir_ = modsDir; writableTerrainsDir_ = terrainsDir; }
     void setAssetManager(AAssetManager* mgr);
     void setAudioPaused(bool p);
     std::function<void()> requestStorage;
@@ -110,7 +112,7 @@ private:
         B_LIGHTS, B_BLINK, B_BEACON,
         B_DIFF_TOG, B_TCASE_4WD, B_TCASE_LO, B_LINK_HOOK, B_LINK_TIE, B_LINK_ROPE,
         B_MAP_TOG, B_MAP_ZOOM, B_CAM_CTR,
-        B_SET_INV_X, B_SET_INV_Y, B_SET_STEER, B_SET_SLOWMO, B_SET_CAM_MODE, B_SET_LANG, B_SET_MENUMUSIC, B_SET_DASH, B_SET_GFX, B_GFX_BACK, B_GFX_SCALE, B_GFX_DIST, B_GFX_SPLAT, B_GFX_LIGHTS, B_GFX_PART, B_GFX_MIRROR, B_SET_RADIAL, B_RAD_ACT, B_RAD_CAR, B_SET_HUD_EDIT, B_ELEV_UP, B_ELEV_DN, B_FLAPS, B_AIRBRAKE, B_REVERSER,
+        B_SET_INV_X, B_SET_INV_Y, B_SET_STEER, B_SET_SLOWMO, B_SET_CAM_MODE, B_SET_LANG, B_SET_MENUMUSIC, B_SET_DASH, B_SET_GFX, B_GFX_BACK, B_GFX_SCALE, B_GFX_DIST, B_GFX_SPLAT, B_GFX_LIGHTS, B_GFX_PART, B_GFX_MIRROR, B_SET_AUTOUPD, B_SET_UPD_NOW, B_UPD_ACTION, B_SET_RADIAL, B_RAD_ACT, B_RAD_CAR, B_SET_HUD_EDIT, B_ELEV_UP, B_ELEV_DN, B_FLAPS, B_AIRBRAKE, B_REVERSER,
         B_HUD_PRESET, B_HUD_SZ_M, B_HUD_SZ_P, B_HUD_RESET, B_HUD_DONE,
         B_REPO_DL_BASE = 1500,
         B_CMD_HOLD_BASE = 2000,
@@ -150,6 +152,7 @@ private:
         bool langRu = false;
         bool rorDashboard = true;
         bool radialHud = false;
+        bool autoUpdate = true;
         int renderScalePct = 100;
         int gfxDistMode = 2; // 0=180m, 1=350m, 2=550m, 3=900m
         bool gfxSplat = true, gfxLights = true, gfxParticles = true, gfxMirrors = true;
@@ -306,6 +309,9 @@ private:
     MenuTab menuTab_ = TAB_VEHICLES;
     int spawnMode_ = SP_REPLACE;
     repo::RepoClient repo_;
+    upd::AppUpdater updater_;
+    bool updStartupChecked_ = false;
+    std::string writableModsDir_, writableTerrainsDir_;
     bool showBindsMenu_ = false;
     bool showGfxMenu_ = false;
     int captureBindIdx_ = -1;

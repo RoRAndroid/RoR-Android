@@ -6,7 +6,9 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.net.Uri;
+import android.os.Build;
 import android.provider.DocumentsContract;
+import android.provider.Settings;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
@@ -30,7 +32,9 @@ import android.widget.TextView;
 import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.OutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -340,6 +344,7 @@ public class NetHelper {
             in.close();
             if (dst.exists()) dst.delete();
             if (!part.renameTo(dst)) throw new Exception("Rename failed");
+            mirrorToSafIfPicked(dst);
             return "OK";
         } catch (Throwable e) {
             if (part.exists()) part.delete();
@@ -355,6 +360,7 @@ public class NetHelper {
     private static final String KEY_TREE_URI = "saf_tree_uri";
     private static volatile boolean sSafChanged = false;
     private static volatile boolean sSafSyncing = false;
+    private static volatile Activity sAct = null;
 
     public static void openSafFolder(final Activity act) {
         if (act == null) return;
@@ -374,6 +380,7 @@ public class NetHelper {
 
     public static boolean hasSafFolder(Activity act) {
         if (act == null) return false;
+        sAct = act;
         SharedPreferences sp = act.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         String u = sp.getString(KEY_TREE_URI, "");
         return u != null && !u.isEmpty();
@@ -381,6 +388,7 @@ public class NetHelper {
 
     public static String getSafDirPath(Activity act) {
         if (act == null) return "";
+        sAct = act;
         File base = act.getExternalFilesDir(null);
         if (base == null) base = act.getFilesDir();
         File d = new File(base, "saf_mods");
@@ -429,7 +437,7 @@ public class NetHelper {
 
     private static boolean isSupportedSafFile(String name) {
         String l = name.toLowerCase();
-        return l.endsWith(".zip") || l.endsWith(".truck") || l.endsWith(".car") ||
+        return l.endsWith(".zip") || l.endsWith(".skinzip") || l.endsWith(".truck") || l.endsWith(".car") ||
                l.endsWith(".boat") || l.endsWith(".airplane") || l.endsWith(".trailer") ||
                l.endsWith(".load") || l.endsWith(".train") || l.endsWith(".terrn2") ||
                l.endsWith(".skin") || l.endsWith(".addonpart") || l.endsWith(".tuneup") ||
@@ -505,6 +513,66 @@ public class NetHelper {
         for (File f : list) {
             if (f.isDirectory()) pruneExtraFiles(f, seen);
             else if (!seen.contains(f.getAbsolutePath())) f.delete();
+        }
+    }
+
+
+    private static void mirrorToSafIfPicked(File src) {
+        Activity act = sAct;
+        if (act == null || src == null || !src.exists()) return;
+        String name = src.getName();
+        if (!isSupportedSafFile(name) || name.endsWith(".apk")) return;
+        String uriStr = act.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getString(KEY_TREE_URI, "");
+        if (uriStr == null || uriStr.isEmpty()) return;
+        try {
+            Uri treeUri = Uri.parse(uriStr);
+            Uri parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, DocumentsContract.getTreeDocumentId(treeUri));
+            Uri dstUri = DocumentsContract.createDocument(act.getContentResolver(), parentUri, "application/octet-stream", name);
+            if (dstUri != null) {
+                OutputStream os = act.getContentResolver().openOutputStream(dstUri);
+                FileInputStream fis = new FileInputStream(src);
+                if (os != null) {
+                    byte[] buf = new byte[32768];
+                    int n;
+                    while ((n = fis.read(buf)) >= 0) if (n > 0) os.write(buf, 0, n);
+                    os.flush(); os.close();
+                }
+                fis.close();
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    public static String getUpdateCacheDir(Activity act) {
+        if (act == null) return "";
+        File d = act.getExternalCacheDir();
+        if (d == null) d = act.getCacheDir();
+        return d != null ? d.getAbsolutePath() : "";
+    }
+
+    public static String installApk(final Activity act, final String path) {
+        if (act == null || path == null || path.isEmpty()) return "ERR:No path";
+        try {
+            File src = new File(path);
+            if (!src.exists()) return "ERR:File missing";
+            if (Build.VERSION.SDK_INT >= 26) {
+                if (!act.getPackageManager().canRequestPackageInstalls()) {
+                    Intent p = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            Uri.parse("package:" + act.getPackageName()));
+                    p.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    act.startActivity(p);
+                    return "PERM";
+                }
+            }
+            Uri apkUri = (Build.VERSION.SDK_INT >= 24)
+                ? Uri.parse("content://" + act.getPackageName() + ".apkprovider/" + src.getName())
+                : Uri.fromFile(src);
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setDataAndType(apkUri, "application/vnd.android.package-archive");
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            act.startActivity(intent);
+            return "OK";
+        } catch (Throwable e) {
+            return "ERR:" + e.toString();
         }
     }
 
