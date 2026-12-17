@@ -2042,8 +2042,7 @@ void Game::layout()
                 btns_.push_back({{x0, rowY, srtW, 34 * sc_}, repo_.sortLabel(), B_REPO_SORT, ST_DEFAULT});
                 x0 += srtW + 6 * sc_;
                 float srchW = std::max(100 * sc_, W_ - m - refW - 6 * sc_ - x0 - (repo_.search_.empty() ? 0.0f : 38 * sc_));
-                std::string srLbl = repo_.search_.empty() ? "SEARCH..." : ("Q: " + repo_.search_);
-                btns_.push_back({{x0, rowY, srchW, 34 * sc_}, fit(srLbl, srchW - 10 * sc_, 1.3f * sc_), B_REPO_SRCH, repo_.search_.empty() ? ST_DEFAULT : ST_ACCENT});
+                repoSearchRect_ = {x0, rowY, srchW, 34 * sc_};
                 x0 += srchW + 6 * sc_;
                 if (!repo_.search_.empty())
                 {
@@ -2242,7 +2241,7 @@ void Game::buttonPressed(int id)
     case B_GRAB_PWR:
         grabPwrIdx_ = (grabPwrIdx_ + 1) % 3;
         break;
-    case B_MENU:
+    case B_MENU: activeInputReq_ = 0;
         scroll_ = 0; grabNode_ = -1; grabTouchId_ = -1; holdGrab_ = false;
         if (!actors_.empty()) actors_[activeActor_].sim.active_grab.node = -1;
         state_ = MENU;
@@ -2282,9 +2281,9 @@ void Game::buttonPressed(int id)
     case B_RESCAN: rescan(); break;
     case B_PERM: if (requestStorage) requestStorage(); break;
 
-    case B_TAB_VEH:  menuTab_ = TAB_VEHICLES; showBindsMenu_ = false; captureBindIdx_ = -1; scroll_ = 0; break;
-    case B_TAB_MAPS: menuTab_ = TAB_MAPS; showBindsMenu_ = false; captureBindIdx_ = -1; scroll_ = 0; break;
-    case B_TAB_MULTI:
+    case B_TAB_VEH:   activeInputReq_ = 0; menuTab_ = TAB_VEHICLES; showBindsMenu_ = false; captureBindIdx_ = -1; scroll_ = 0; break;
+    case B_TAB_MAPS:  activeInputReq_ = 0; menuTab_ = TAB_MAPS; showBindsMenu_ = false; captureBindIdx_ = -1; scroll_ = 0; break;
+    case B_TAB_MULTI: activeInputReq_ = 0; 
         menuTab_ = TAB_MULTI; showBindsMenu_ = false; captureBindIdx_ = -1; scroll_ = 0;
         if (net_.servers_.empty() && !net_.listBusy()) net_.refreshServers();
         break;
@@ -2292,13 +2291,13 @@ void Game::buttonPressed(int id)
         menuTab_ = TAB_REPO; showBindsMenu_ = false; captureBindIdx_ = -1; scroll_ = 0;
         if (!repo_.loaded() && !repo_.busy()) repo_.refreshList();
         break;
-    case B_TAB_SET:  menuTab_ = TAB_SETTINGS; captureBindIdx_ = -1; scroll_ = 0; break;
+    case B_TAB_SET:   activeInputReq_ = 0; menuTab_ = TAB_SETTINGS; captureBindIdx_ = -1; scroll_ = 0; break;
     case B_MP_SUB_SRV: mpSubTab_ = 0; scroll_ = 0; break;
     case B_MP_SUB_DIR: mpSubTab_ = 1; scroll_ = 0; break;
     case B_MP_SUB_PROF: mpSubTab_ = 2; scroll_ = 0; break;
     case B_MP_REF: net_.refreshServers(); scroll_ = 0; break;
     case B_MP_JOIN:
-        saveSettings();
+        activeInputReq_ = 0; saveSettings();
         net_.connectTo(cfg_.mpHost, cfg_.mpPort, cfg_.mpUser, cfg_.mpPass, cfg_.mpToken);
         break;
     case B_MP_DISC:
@@ -2311,19 +2310,18 @@ void Game::buttonPressed(int id)
         activeActor_ = std::max(0, std::min(activeActor_, (int)actors_.size() - 1));
         rebuildPairCaches();
         break;
-    case B_MP_ED_HOST: PlatformShowTextInput(1, "Server Host / IP", cfg_.mpHost, false, false); break;
-    case B_MP_ED_PORT: PlatformShowTextInput(2, "Server Port", mpPortStr_, false, true); break;
-    case B_MP_ED_PASS: PlatformShowTextInput(3, "Server Password", cfg_.mpPass, true, false); break;
-    case B_MP_ED_USER: PlatformShowTextInput(4, "Player Nickname", cfg_.mpUser, false, false); break;
-    case B_MP_ED_TOK:  PlatformShowTextInput(5, "RoR User Token", cfg_.mpToken, true, false); break;
+    case B_MP_ED_HOST: activeInputReq_ = 1; inputFocusNonce_++; break;
+    case B_MP_ED_PORT: activeInputReq_ = 2; inputFocusNonce_++; break;
+    case B_MP_ED_PASS: activeInputReq_ = 3; inputFocusNonce_++; break;
+    case B_MP_ED_USER: activeInputReq_ = 4; inputFocusNonce_++; break;
+    case B_MP_ED_TOK:  activeInputReq_ = 5; inputFocusNonce_++; break;
     case B_MP_COL: cfg_.mpCollisions = !cfg_.mpCollisions; saveSettings(); break;
-    case B_CHAT_TOG: chatTimer_ = 8.0f; PlatformShowTextInput(7, "Multiplayer Chat", "", false, false); break;
+    case B_CHAT_TOG: chatTimer_ = 8.0f; activeInputReq_ = 7; inputFocusNonce_++; break;
     case B_SPAWN_MODE: spawnMode_ = (spawnMode_ + 1) % 4; break;
     case B_REPO_REF: repo_.closeDetail(); repo_.refreshList(); scroll_ = 0; break;
     case B_REPO_CAT: repo_.cycleCategory(); scroll_ = 0; break;
     case B_REPO_SORT: repo_.cycleSort(); scroll_ = 0; break;
-    case B_REPO_SRCH: PlatformShowTextInput(6, "Search Repository", repo_.search_, false, false); break;
-    case B_REPO_CLR: repo_.search_.clear(); repo_.applyFilterAndSort(); scroll_ = 0; break;
+    case B_REPO_CLR: repo_.search_.clear(); repo_.applyFilterAndSort(); scroll_ = 0; repoSearchRev_++; break;
     case B_REPO_BACK: repo_.closeDetail(); scroll_ = 0; break;
     case B_AI_TOG:
         if (!actors_.empty())
@@ -2498,12 +2496,55 @@ void Game::buttonPressed(int id)
 
 
 
-void Game::enqueueTextInput(int reqId, const std::string& text)
+void Game::enqueueTextInput(int reqId, bool submit, const std::string& text)
 {
     std::lock_guard<std::mutex> lk(textInputMtx_);
-    pendingTextInputs_.emplace_back(reqId, text);
+    pendingTextInputs_.push_back({reqId, submit, text});
 }
 
+TextBarSpec Game::textBarSpec() const
+{
+    TextBarSpec sp;
+    if (editHudMode_ || mapLoading_.load() || mapUploading_) return sp;
+
+    if (activeInputReq_ >= 1 && activeInputReq_ <= 7 && activeInputReq_ != 6)
+    {
+        float m = 12 * sc_;
+        sp.visible = true;
+        sp.x = (int)m;
+        sp.y = (int)m;
+        sp.w = std::max(220, (int)(W_ - 2 * m));
+        sp.h = std::max(44, (int)(40 * sc_));
+        sp.reqId = activeInputReq_;
+        sp.textRev = inputFocusNonce_;
+        sp.focusNow = (inputFocusNonce_ != 0);
+        sp.showButtons = true;
+        if (activeInputReq_ == 1)      { sp.hint = "Server Host / IP"; sp.text = cfg_.mpHost; }
+        else if (activeInputReq_ == 2) { sp.hint = "Server Port"; sp.text = mpPortStr_; sp.numeric = true; }
+        else if (activeInputReq_ == 3) { sp.hint = "Server Password"; sp.text = cfg_.mpPass; sp.isPassword = true; }
+        else if (activeInputReq_ == 4) { sp.hint = "Player Nickname"; sp.text = cfg_.mpUser; }
+        else if (activeInputReq_ == 5) { sp.hint = "RoR User Token"; sp.text = cfg_.mpToken; sp.isPassword = true; }
+        else if (activeInputReq_ == 7) { sp.hint = "Type chat message..."; sp.text = ""; }
+        return sp;
+    }
+
+    if (state_ == MENU && menuTab_ == TAB_REPO && !repo_.inDetail() && repoSearchRect_.w > 40.0f)
+    {
+        sp.visible = true;
+        sp.x = (int)repoSearchRect_.x;
+        sp.y = (int)repoSearchRect_.y;
+        sp.w = (int)repoSearchRect_.w;
+        sp.h = std::max(38, (int)repoSearchRect_.h);
+        sp.reqId = 6;
+        sp.hint = "Search mods (type here)...";
+        sp.text = repo_.search_;
+        sp.textRev = repoSearchRev_;
+        sp.focusNow = false;
+        sp.showButtons = false;
+        return sp;
+    }
+    return sp;
+}
 
 void Game::keyEvent(int kc, bool down)
 {
@@ -2763,6 +2804,7 @@ bool Game::back()
     if (editHudMode_) { buttonPressed(B_HUD_DONE); return true; }
     if (state_ == DRIVE)
     {
+        if (activeInputReq_ > 0) { activeInputReq_ = 0; return true; }
         if (showMap_) { showMap_ = false; return true; }
         grabNode_ = -1; grabTouchId_ = -1; holdGrab_ = false;
         if (!actors_.empty()) actors_[activeActor_].sim.active_grab.node = -1;
@@ -2774,6 +2816,7 @@ bool Game::back()
         if (captureBindIdx_ >= 0) { captureBindIdx_ = -1; return true; }
         showBindsMenu_ = false; scroll_ = 0; return true;
     }
+    if (state_ == MENU && activeInputReq_ > 0) { activeInputReq_ = 0; return true; }
     if (state_ == MENU && menuTab_ != TAB_VEHICLES) { menuTab_ = TAB_VEHICLES; return true; }
     return false;
 }
@@ -4261,6 +4304,27 @@ void Game::frame(double dt)
         }
     }
     dt = std::min(dt, 0.05);
+    {
+        std::vector<TextEvt> ins;
+        {
+            std::lock_guard<std::mutex> lk(textInputMtx_);
+            ins.swap(pendingTextInputs_);
+        }
+        for (const auto& ev : ins)
+        {
+            int rid = ev.reqId;
+            std::string val = ev.text;
+            while (!val.empty() && (val.back() == '\r' || val.back() == '\n')) val.pop_back();
+            if (rid == 0)      { activeInputReq_ = 0; }
+            else if (rid == 1) { cfg_.mpHost = val.substr(0, 64); saveSettings(); if (ev.submit) activeInputReq_ = 0; }
+            else if (rid == 2) { int p = std::atoi(val.c_str()); cfg_.mpPort = (p > 0 && p <= 65535) ? p : 12000; mpPortStr_ = std::to_string(cfg_.mpPort); saveSettings(); if (ev.submit) activeInputReq_ = 0; }
+            else if (rid == 3) { cfg_.mpPass = val.substr(0, 40); saveSettings(); if (ev.submit) activeInputReq_ = 0; }
+            else if (rid == 4) { cfg_.mpUser = val.substr(0, 32); saveSettings(); if (ev.submit) activeInputReq_ = 0; }
+            else if (rid == 5) { cfg_.mpToken = val.substr(0, 64); saveSettings(); if (ev.submit) activeInputReq_ = 0; }
+            else if (rid == 6) { repo_.search_ = val.substr(0, 48); repo_.applyFilterAndSort(); scroll_ = 0; }
+            else if (rid == 7) { if (!val.empty()) { net_.sendChat(val.substr(0, 200)); chatTimer_ = 8.0f; } if (ev.submit) activeInputReq_ = 0; }
+        }
+    }
     netClockSec_ += dt;
     pollNetwork();
     if (pendingClearCars_ && !mapLoading_.load() && !mapUploading_)

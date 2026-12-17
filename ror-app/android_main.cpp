@@ -70,19 +70,21 @@ void initNetHelper()
             g.mDlFile   = env->GetStaticMethodID(g.netCls, "downloadFile", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;");
             g.mCurBytes = env->GetStaticMethodID(g.netCls, "getCurBytes", "()J");
             g.mTotBytes = env->GetStaticMethodID(g.netCls, "getTotalBytes", "()J");
-            g.mShowInput = env->GetStaticMethodID(g.netCls, "showTextInput", "(Landroid/app/Activity;ILjava/lang/String;Ljava/lang/String;ZZ)V");
+            g.mShowInput = env->GetStaticMethodID(g.netCls, "syncTextBar",
+                "(Landroid/app/Activity;ZIIIIILjava/lang/String;Ljava/lang/String;ZZZZZ)V");
             clearEx();
-            auto cb = +[](JNIEnv* e, jclass, jint reqId, jstring jtxt) {
-                if (!jtxt) return;
-                const char* utf = e->GetStringUTFChars(jtxt, nullptr);
-                if (utf)
+            static auto cb = +[](JNIEnv* e, jclass, jint reqId, jboolean submit, jstring jtxt) {
+                std::string s;
+                if (jtxt)
                 {
-                    g.game.enqueueTextInput((int)reqId, std::string(utf));
-                    e->ReleaseStringUTFChars(jtxt, utf);
+                    const char* utf = e->GetStringUTFChars(jtxt, nullptr);
+                    if (utf) { s = utf; e->ReleaseStringUTFChars(jtxt, utf); }
                 }
+                g.game.enqueueTextInput((int)reqId, submit == JNI_TRUE, s);
             };
-            JNINativeMethod nm[] = {{"nativeOnTextInput", "(ILjava/lang/String;)V", (void*)(void(*)(JNIEnv*, jclass, jint, jstring))cb}};
-            env->RegisterNatives(g.netCls, nm, 1);
+            JNINativeMethod nm[] = {{"nativeOnTextInput", "(IZLjava/lang/String;)V",
+                (void*)(void(*)(JNIEnv*, jclass, jint, jboolean, jstring))cb}};
+            if (env->RegisterNatives(g.netCls, nm, 1) != 0) PlatformLog("RegisterNatives failed");
             clearEx();
         }
         if (cname) env->DeleteLocalRef(cname);
@@ -181,6 +183,7 @@ void refreshFolders(bool forceRescan = false)
 // ---------------------------------------------------------------- EGL
 void termEgl()
 {
+    PlatformSyncTextBar(TextBarSpec{});
     g.game.gfxLost();
     if (g.dpy != EGL_NO_DISPLAY)
     {
@@ -358,23 +361,35 @@ bool PlatformHttpDownload(const std::string& url, const std::string& destPath, s
     return ok;
 }
 
-void PlatformShowTextInput(int reqId, const std::string& title, const std::string& initial, bool isPassword, bool numeric)
+void PlatformSyncTextBar(const TextBarSpec& sp)
 {
-    if (!g.vm || !g.netCls || !g.mShowInput || !g.app) return;
-    JNIEnv* env = nullptr; bool att = false;
-    if (g.vm->GetEnv((void**)&env, JNI_VERSION_1_6) == JNI_EDETACHED)
+    if (!g.env || !g.netCls || !g.mShowInput || !g.app) return;
+    static bool prevVis = false;
+    static int prevX = -1, prevY = -1, prevW = -1, prevH = -1, prevReq = -1, prevRev = -1;
+    bool changed = (sp.visible != prevVis);
+    if (sp.visible)
     {
-        if (g.vm->AttachCurrentThread(&env, nullptr) != 0) return;
-        att = true;
+        if (sp.x != prevX || sp.y != prevY || sp.w != prevW || sp.h != prevH ||
+            sp.reqId != prevReq || sp.textRev != prevRev)
+            changed = true;
     }
-    jstring jtitle = env->NewStringUTF(title.c_str());
-    jstring jinit  = env->NewStringUTF(initial.c_str());
-    env->CallStaticVoidMethod(g.netCls, g.mShowInput, g.app->activity->clazz,
-                              (jint)reqId, jtitle, jinit, (jboolean)isPassword, (jboolean)numeric);
-    env->DeleteLocalRef(jtitle);
-    env->DeleteLocalRef(jinit);
-    if (env->ExceptionCheck()) env->ExceptionClear();
-    if (att) g.vm->DetachCurrentThread();
+    if (!changed) return;
+
+    bool forceText = (sp.reqId != prevReq || sp.textRev != prevRev);
+    bool doFocus = sp.focusNow && (!prevVis || sp.reqId != prevReq || sp.textRev != prevRev);
+    prevVis = sp.visible; prevX = sp.x; prevY = sp.y; prevW = sp.w; prevH = sp.h;
+    prevReq = sp.reqId; prevRev = sp.textRev;
+
+    jstring jhint = g.env->NewStringUTF(sp.hint.c_str());
+    jstring jtxt  = g.env->NewStringUTF(sp.text.c_str());
+    g.env->CallStaticVoidMethod(g.netCls, g.mShowInput, g.app->activity->clazz,
+                                (jboolean)sp.visible, (jint)sp.x, (jint)sp.y, (jint)sp.w, (jint)sp.h,
+                                (jint)sp.reqId, jhint, jtxt,
+                                (jboolean)forceText, (jboolean)doFocus,
+                                (jboolean)sp.isPassword, (jboolean)sp.numeric, (jboolean)sp.showButtons);
+    g.env->DeleteLocalRef(jhint);
+    g.env->DeleteLocalRef(jtxt);
+    clearEx();
 }
 
 void PlatformHttpProgress(long long& outCur, long long& outTotal)
@@ -433,6 +448,7 @@ void android_main(android_app* app)
             eglQuerySurface(g.dpy, g.surf, EGL_WIDTH, &w); eglQuerySurface(g.dpy, g.surf, EGL_HEIGHT, &h);
             if (w != g.w || h != g.h) { g.w = w; g.h = h; g.game.resize(w, h); }
             g.game.frame(dt);
+            PlatformSyncTextBar(g.game.textBarSpec());
             if (!eglSwapBuffers(g.dpy, g.surf))
             {
                 EGLint err = eglGetError();

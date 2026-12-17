@@ -19,7 +19,19 @@
 #include <vector>
 
 void PlatformLog(const char* msg);
-void PlatformShowTextInput(int reqId, const std::string& title, const std::string& initial, bool isPassword, bool numeric);
+struct TextBarSpec
+{
+    bool visible = false;
+    int x = 0, y = 0, w = 0, h = 0;
+    int reqId = 0;
+    std::string hint, text;
+    int textRev = 0;
+    bool focusNow = false;
+    bool isPassword = false;
+    bool numeric = false;
+    bool showButtons = false;
+};
+void PlatformSyncTextBar(const TextBarSpec& spec);
 
 class Game
 {
@@ -46,7 +58,8 @@ public:
     void rescan();
     void touch(int id, int action, float x, float y);
     bool back();
-    void enqueueTextInput(int reqId, const std::string& text);
+    void enqueueTextInput(int reqId, bool submit, const std::string& text);
+    TextBarSpec textBarSpec() const;
     void keyEvent(int keyCode, bool down);
     void clearKeys() { std::memset(keys_, 0, sizeof(keys_)); }
     bool isCapturingKey() const { return captureBindIdx_ >= 0; }
@@ -264,8 +277,13 @@ private:
     rornet::NetClient net_;
     int mpSubTab_ = 0;
     std::string mpPortStr_ = "12000";
+    struct TextEvt { int reqId = 0; bool submit = false; std::string text; };
     std::mutex textInputMtx_;
-    std::vector<std::pair<int, std::string>> pendingTextInputs_;
+    std::vector<TextEvt> pendingTextInputs_;
+    int activeInputReq_ = 0;
+    int inputFocusNonce_ = 0;
+    int repoSearchRev_ = 0;
+    Rect repoSearchRect_{0, 0, 0, 0};
     std::vector<std::string> chatLog_;
     float chatTimer_ = 0.0f;
     double netClockSec_ = 0.0;

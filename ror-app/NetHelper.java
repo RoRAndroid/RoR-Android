@@ -1,21 +1,23 @@
 package org.rorandroid.drive;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.Context;
-import android.content.DialogInterface;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
+import android.text.Editable;
 import android.text.InputType;
+import android.text.TextWatcher;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.KeyEvent;
-import android.view.Window;
-import android.view.WindowManager;
+import android.view.View;
+import android.view.ViewGroup;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
+import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import java.io.BufferedInputStream;
@@ -30,98 +32,197 @@ public class NetHelper {
     public static volatile long dlCurBytes = 0;
     public static volatile long dlTotalBytes = 0;
 
-    public static native void nativeOnTextInput(int reqId, String text);
+    private static LinearLayout sBar = null;
+    private static EditText sEdit = null;
+    private static Button sBtnOk = null;
+    private static Button sBtnCancel = null;
+    private static int sCurReqId = 0;
+    private static boolean sSuppressWatch = false;
 
-    public static void showTextInput(final Activity act, final int reqId, final String title,
-                                     final String initial, final boolean isPassword, final boolean numeric) {
+    public static native void nativeOnTextInput(int reqId, boolean submit, String text);
+
+    private static void ensureInlineBar(final Activity act) {
+        if (sBar != null) return;
+        final float d = act.getResources().getDisplayMetrics().density;
+
+        sBar = new LinearLayout(act);
+        sBar.setOrientation(LinearLayout.HORIZONTAL);
+        sBar.setGravity(Gravity.CENTER_VERTICAL);
+        sBar.setVisibility(View.GONE);
+
+        GradientDrawable barBg = new GradientDrawable();
+        barBg.setColor(0xF0111A26);
+        barBg.setStroke((int) Math.max(2, 1.5f * d), 0xFF38B6FF);
+        barBg.setCornerRadius(4 * d);
+        sBar.setBackground(barBg);
+
+        sEdit = new EditText(act);
+        sEdit.setSingleLine(true);
+        sEdit.setBackgroundColor(Color.TRANSPARENT);
+        sEdit.setTextColor(Color.WHITE);
+        sEdit.setHintTextColor(0xFF88A0B8);
+        sEdit.setGravity(Gravity.CENTER_VERTICAL);
+        sEdit.setPadding((int) (10 * d), 0, (int) (8 * d), 0);
+
+        sEdit.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) {
+                if (!sSuppressWatch && sCurReqId == 6) {
+                    nativeOnTextInput(6, false, s.toString());
+                }
+            }
+        });
+
+        sEdit.setOnEditorActionListener(new TextView.OnEditorActionListener() {
+            @Override
+            public boolean onEditorAction(TextView v, int actionId, KeyEvent event) {
+                if (actionId == EditorInfo.IME_ACTION_DONE ||
+                    actionId == EditorInfo.IME_ACTION_SEARCH ||
+                    actionId == EditorInfo.IME_ACTION_SEND ||
+                    (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER && event.getAction() == KeyEvent.ACTION_DOWN)) {
+                    if (sCurReqId == 6) {
+                        nativeOnTextInput(6, false, sEdit.getText().toString());
+                        hideKeyboard(act);
+                    } else if (sCurReqId > 0) {
+                        nativeOnTextInput(sCurReqId, true, sEdit.getText().toString());
+                        hideKeyboard(act);
+                    }
+                    return true;
+                }
+                return false;
+            }
+        });
+
+        sBtnOk = new Button(act);
+        sBtnOk.setText("OK");
+        sBtnOk.setTextColor(Color.WHITE);
+        sBtnOk.setAllCaps(false);
+        sBtnOk.setPadding((int) (10 * d), 0, (int) (10 * d), 0);
+        GradientDrawable okBg = new GradientDrawable();
+        okBg.setColor(0xFF1F7A4C);
+        okBg.setCornerRadius(4 * d);
+        sBtnOk.setBackground(okBg);
+        sBtnOk.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (sCurReqId > 0) {
+                    nativeOnTextInput(sCurReqId, true, sEdit.getText().toString());
+                    hideKeyboard(act);
+                }
+            }
+        });
+
+        sBtnCancel = new Button(act);
+        sBtnCancel.setText("X");
+        sBtnCancel.setTextColor(Color.WHITE);
+        sBtnCancel.setPadding((int) (10 * d), 0, (int) (10 * d), 0);
+        GradientDrawable cBg = new GradientDrawable();
+        cBg.setColor(0xFF7A2828);
+        cBg.setCornerRadius(4 * d);
+        sBtnCancel.setBackground(cBg);
+        sBtnCancel.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                hideKeyboard(act);
+                nativeOnTextInput(0, true, "");
+            }
+        });
+
+        LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.0f);
+        sBar.addView(sEdit, elp);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        blp.leftMargin = (int) (4 * d);
+        sBar.addView(sBtnOk, blp);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        clp.leftMargin = (int) (4 * d);
+        sBar.addView(sBtnCancel, clp);
+
+        FrameLayout.LayoutParams flp = new FrameLayout.LayoutParams(100, 40);
+        flp.gravity = Gravity.TOP | Gravity.LEFT;
+        act.addContentView(sBar, flp);
+    }
+
+    private static void hideKeyboard(Activity act) {
+        if (sEdit != null) {
+            InputMethodManager imm = (InputMethodManager) act.getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null) imm.hideSoftInputFromWindow(sEdit.getWindowToken(), 0);
+            sEdit.clearFocus();
+        }
+        if (act.getWindow() != null && act.getWindow().getDecorView() != null) {
+            act.getWindow().getDecorView().requestFocus();
+        }
+    }
+
+    public static void syncTextBar(final Activity act, final boolean visible,
+                                   final int x, final int y, final int w, final int h,
+                                   final int reqId, final String hint, final String text,
+                                   final boolean forceSetText, final boolean focusNow,
+                                   final boolean isPassword, final boolean numeric, final boolean showButtons) {
         if (act == null) return;
         act.runOnUiThread(new Runnable() {
             @Override
             public void run() {
                 try {
-                    final float d = act.getResources().getDisplayMetrics().density;
-                    final EditText et = new EditText(act);
-                    et.setSingleLine(true);
-                    int itype = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
-                    if (numeric) itype = InputType.TYPE_CLASS_NUMBER;
-                    else if (isPassword) itype = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD;
-                    et.setInputType(itype);
-                    et.setTextColor(Color.WHITE);
-                    et.setHintTextColor(0xFF8899AA);
-                    et.setHint("Type here...");
-                    et.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-
-                    GradientDrawable bg = new GradientDrawable();
-                    bg.setColor(0xFF121B28);
-                    bg.setStroke((int) Math.max(2, 1.5f * d), 0xFF38B6FF);
-                    bg.setCornerRadius(6 * d);
-                    et.setBackground(bg);
-                    int ep = (int) (10 * d);
-                    et.setPadding(ep, ep, ep, ep);
-
-                    if (initial != null && !initial.isEmpty()) {
-                        et.setText(initial);
-                        et.setSelection(initial.length());
+                    ensureInlineBar(act);
+                    if (!visible) {
+                        if (sBar.getVisibility() == View.VISIBLE) {
+                            hideKeyboard(act);
+                            sBar.setVisibility(View.GONE);
+                        }
+                        sCurReqId = 0;
+                        return;
                     }
-                    et.setImeOptions(EditorInfo.IME_ACTION_DONE | EditorInfo.IME_FLAG_NO_FULLSCREEN | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
 
-                    FrameLayout box = new FrameLayout(act);
-                    int pad = (int) (14 * d);
-                    box.setPadding(pad, (int) (6 * d), pad, (int) (4 * d));
-                    box.addView(et);
+                    boolean reqChanged = (sCurReqId != reqId);
+                    sCurReqId = reqId;
 
-                    AlertDialog.Builder b = new AlertDialog.Builder(act, android.R.style.Theme_DeviceDefault_Dialog_Alert);
-                    b.setTitle(title != null ? title : "Input");
-                    b.setView(box);
-                    b.setPositiveButton("OK", new DialogInterface.OnClickListener() {
-                        @Override
-                        public void onClick(DialogInterface dlg, int w) {
-                            nativeOnTextInput(reqId, et.getText().toString());
-                        }
-                    });
-                    b.setNeutralButton("Clear", new DialogInterface.OnClickListener() {
-                        @Override
-                        public void onClick(DialogInterface dlg, int w) {
-                            nativeOnTextInput(reqId, "");
-                        }
-                    });
-                    b.setNegativeButton("Cancel", new DialogInterface.OnClickListener() {
-                        @Override
-                        public void onClick(DialogInterface dlg, int w) {
-                            dlg.dismiss();
-                        }
-                    });
-                    final AlertDialog dlg = b.create();
-                    et.setOnEditorActionListener(new TextView.OnEditorActionListener() {
-                        @Override
-                        public boolean onEditorAction(TextView v, int actionId, KeyEvent event) {
-                            if (actionId == EditorInfo.IME_ACTION_DONE ||
-                                (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER && event.getAction() == KeyEvent.ACTION_DOWN)) {
-                                nativeOnTextInput(reqId, et.getText().toString());
-                                dlg.dismiss();
-                                return true;
+                    FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) sBar.getLayoutParams();
+                    lp.leftMargin = x;
+                    lp.topMargin = y;
+                    lp.width = Math.max(80, w);
+                    lp.height = Math.max(36, h);
+                    lp.gravity = Gravity.TOP | Gravity.LEFT;
+                    sBar.setLayoutParams(lp);
+
+                    sEdit.setTextSize(TypedValue.COMPLEX_UNIT_PX, Math.max(18.0f, h * 0.44f));
+                    sBtnOk.setTextSize(TypedValue.COMPLEX_UNIT_PX, Math.max(16.0f, h * 0.36f));
+                    sBtnCancel.setTextSize(TypedValue.COMPLEX_UNIT_PX, Math.max(16.0f, h * 0.36f));
+                    sBtnOk.setText(reqId == 7 ? "SEND" : "OK");
+                    sBtnOk.setVisibility(showButtons ? View.VISIBLE : View.GONE);
+                    sBtnCancel.setVisibility(showButtons ? View.VISIBLE : View.GONE);
+
+                    if (reqChanged || forceSetText) {
+                        int itype = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
+                        if (numeric) itype = InputType.TYPE_CLASS_NUMBER;
+                        else if (isPassword) itype = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD;
+                        sEdit.setInputType(itype);
+                        sEdit.setImeOptions((reqId == 6 ? EditorInfo.IME_ACTION_SEARCH : EditorInfo.IME_ACTION_DONE)
+                                | EditorInfo.IME_FLAG_NO_FULLSCREEN | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+                        sEdit.setHint(hint != null ? hint : "");
+
+                        sSuppressWatch = true;
+                        String cur = text != null ? text : "";
+                        sEdit.setText(cur);
+                        sEdit.setSelection(cur.length());
+                        sSuppressWatch = false;
+                    }
+
+                    if (sBar.getVisibility() != View.VISIBLE) {
+                        sBar.setVisibility(View.VISIBLE);
+                    }
+                    sBar.bringToFront();
+
+                    if (focusNow) {
+                        sEdit.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                sEdit.requestFocus();
+                                InputMethodManager imm = (InputMethodManager) act.getSystemService(Context.INPUT_METHOD_SERVICE);
+                                if (imm != null) imm.showSoftInput(sEdit, InputMethodManager.SHOW_IMPLICIT);
                             }
-                            return false;
-                        }
-                    });
-                    Window win = dlg.getWindow();
-                    if (win != null) {
-                        win.setGravity(Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-                        WindowManager.LayoutParams lp = win.getAttributes();
-                        lp.y = (int) (6 * d);
-                        win.setAttributes(lp);
-                        win.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE |
-                                             WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN);
+                        });
                     }
-                    dlg.show();
-                    et.post(new Runnable() {
-                        @Override
-                        public void run() {
-                            et.requestFocus();
-                            InputMethodManager imm = (InputMethodManager) act.getSystemService(Context.INPUT_METHOD_SERVICE);
-                            if (imm != null) imm.showSoftInput(et, InputMethodManager.SHOW_IMPLICIT);
-                        }
-                    });
                 } catch (Throwable ignored) {}
             }
         });
