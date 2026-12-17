@@ -11,6 +11,7 @@
 #include <sstream>
 #include <string>
 #include <vector>
+#include <unordered_set>
 
 #ifdef ROR_TEX_IMPLEMENTATION
 #define STB_IMAGE_IMPLEMENTATION
@@ -31,6 +32,7 @@ struct MaterialInfo
     bool transparent = false;
     bool alphaTest = false;
     bool doubleSided = false;
+    int alphaRejVal = 0;
 };
 
 struct LoadedTex
@@ -421,6 +423,7 @@ inline void ParseOgreMaterialScript(const std::string& script, std::map<std::str
     std::string curUnit;
     int techIdx = -1, passIdx = -1;
     bool pendingTech = false, pendingPass = false;
+    std::unordered_set<std::string> seenInScript;
 
     while (std::getline(iss, rawLine))
     {
@@ -470,7 +473,7 @@ inline void ParseOgreMaterialScript(const std::string& script, std::map<std::str
                 else if (tk == "}" && inMat)
                 {
                     depth--;
-                    if (depth <= 0) { depth = 0; if (!cur.name.empty()) out[LowerStr(cur.name)] = cur; inMat = false; }
+                    if (depth <= 0) { depth = 0; if (!cur.name.empty()) { std::string lk = LowerStr(cur.name); if (seenInScript.insert(lk).second) out[lk] = cur; } inMat = false; }
                 }
             }
             continue;
@@ -496,7 +499,7 @@ inline void ParseOgreMaterialScript(const std::string& script, std::map<std::str
                 if (inMat && depth <= 0)
                 {
                     depth = 0;
-                    if (!cur.name.empty()) out[LowerStr(cur.name)] = cur;
+                    if (!cur.name.empty()) { std::string lk = LowerStr(cur.name); if (seenInScript.insert(lk).second) out[lk] = cur; }
                     inMat = false;
                 }
             }
@@ -596,11 +599,18 @@ inline void ParseOgreMaterialScript(const std::string& script, std::map<std::str
         else if (kw == "scene_blend" && toks.size() >= 2)
         {
             std::string b = LowerStr(toks[1]);
-            if (b == "alpha_blend" || b == "add" || b == "src_alpha") cur.transparent = true;
+            if ((b == "alpha_blend" || b == "add" || b == "src_alpha") && cur.alphaRejVal < 64)
+                cur.transparent = true;
         }
         else if (kw == "alpha_rejection")
         {
             cur.alphaTest = true;
+            for (size_t ti = 1; ti < toks.size(); ti++)
+            {
+                if (!toks[ti].empty() && std::isdigit((unsigned char)toks[ti][0]))
+                { cur.alphaRejVal = std::atoi(toks[ti].c_str()); break; }
+            }
+            if (cur.alphaRejVal >= 64) cur.transparent = false;
         }
         else if (kw == "cull_hardware" && toks.size() >= 2 && LowerStr(toks[1]) == "none")
         {

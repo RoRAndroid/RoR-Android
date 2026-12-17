@@ -13,6 +13,9 @@
 #include <sys/stat.h>
 #include <thread>
 #include <vector>
+#include <deque>
+#include <fstream>
+#include <sstream>
 
 bool PlatformHttpGet(const std::string& url, std::string& outBody, std::string& outErr);
 bool PlatformHttpDownload(const std::string& url, const std::string& destPath, std::string& outErr);
@@ -210,6 +213,7 @@ struct RepoItem
     std::string tagLine;
     std::string authors;
     std::string version;
+    std::string iconUrl;
     int categoryId = 0;
     int downloads = 0;
     long long lastUpdate = 0;
@@ -228,7 +232,43 @@ inline std::string Lower(std::string s)
 class RepoClient
 {
 public:
-    ~RepoClient() { joinAll(); }
+    ~RepoClient() { stopThumbs(); joinAll(); }
+
+    void setThumbCacheDir(const std::string& d) { thumbDir_ = d; }
+
+    void stopThumbs()
+    {
+        thumbStop_.store(true);
+        if (thumbThread_.joinable()) thumbThread_.join();
+    }
+
+    void requestThumb(int itemId, const std::string& url)
+    {
+        if (itemId <= 0 || url.empty()) return;
+        {
+            std::lock_guard<std::mutex> lk(thumbMtx_);
+            if (thumbDoneIds_.count(itemId)) return;
+            for (const auto& q : thumbQueue_) if (q.first == itemId) return;
+            if (thumbQueue_.size() > 24) thumbQueue_.pop_back();
+            thumbQueue_.push_front({itemId, url});
+        }
+        if (!thumbRunning_.exchange(true))
+        {
+            if (thumbThread_.joinable()) thumbThread_.join();
+            thumbStop_.store(false);
+            thumbThread_ = std::thread([this]() { thumbWorker(); });
+        }
+    }
+
+    bool popReadyThumb(int& outId, std::string& outBytes)
+    {
+        std::lock_guard<std::mutex> lk(thumbMtx_);
+        if (thumbReady_.empty()) return false;
+        outId = thumbReady_.front().first;
+        outBytes = std::move(thumbReady_.front().second);
+        thumbReady_.pop_front();
+        return true;
+    }
 
     void joinAll()
     {
@@ -272,6 +312,7 @@ public:
                         it.title = r.str("title");
                         it.tagLine = r.str("tag_line");
                         it.version = r.str("version");
+                        it.iconUrl = r.str("icon_url");
                         it.categoryId = catId;
                         it.downloads = (int)r.i64("download_count");
                         it.lastUpdate = r.i64("last_update");
@@ -516,6 +557,66 @@ public:
     SortMode sort_ = SORT_UPDATE;
 
 private:
+    void thumbWorker()
+    {
+        while (!thumbStop_.load())
+        {
+            std::pair<int, std::string> job{0, ""};
+            {
+                std::lock_guard<std::mutex> lk(thumbMtx_);
+                if (thumbQueue_.empty()) { thumbRunning_.store(false); return; }
+                job = std::move(thumbQueue_.front());
+                thumbQueue_.pop_front();
+                thumbDoneIds_[job.first] = true;
+            }
+            std::string cachePath;
+            if (!thumbDir_.empty())
+            {
+                mkdir(thumbDir_.c_str(), 0777);
+                cachePath = thumbDir_ + "/t_" + std::to_string(job.first) + ".bin";
+                std::ifstream cf(cachePath, std::ios::binary);
+                if (cf)
+                {
+                    std::stringstream ss; ss << cf.rdbuf();
+                    std::string b = ss.str();
+                    if (!b.empty())
+                    {
+                        std::lock_guard<std::mutex> lk(thumbMtx_);
+                        thumbReady_.push_back({job.first, std::move(b)});
+                        continue;
+                    }
+                }
+            }
+            if (cachePath.empty()) continue;
+            std::string tmpPath = cachePath + ".tmp";
+            std::string err;
+            if (PlatformHttpDownload(job.second, tmpPath, err))
+            {
+                std::rename(tmpPath.c_str(), cachePath.c_str());
+                std::ifstream cf(cachePath, std::ios::binary);
+                if (cf)
+                {
+                    std::stringstream ss; ss << cf.rdbuf();
+                    std::string b = ss.str();
+                    if (!b.empty())
+                    {
+                        std::lock_guard<std::mutex> lk(thumbMtx_);
+                        thumbReady_.push_back({job.first, std::move(b)});
+                    }
+                }
+            }
+        }
+        thumbRunning_.store(false);
+    }
+
+    std::string thumbDir_;
+    std::mutex thumbMtx_;
+    std::atomic<bool> thumbRunning_{false}, thumbStop_{false};
+    std::thread thumbThread_;
+    std::deque<std::pair<int, std::string>> thumbQueue_;
+    std::deque<std::pair<int, std::string>> thumbReady_;
+    std::map<int, bool> thumbDoneIds_;
+
     std::mutex mtx_;
     std::atomic<bool> busyList_{false}, listDone_{false};
     std::atomic<bool> busyDetail_{false}, detailDone_{false};

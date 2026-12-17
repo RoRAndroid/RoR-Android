@@ -14,6 +14,9 @@ TARGET_SDK="${TARGET_SDK:-33}"
 WORK="${WORK:-$ROOT/apk-work}"
 OUT_APK="${OUT_APK:-$ROOT/ror-android.apk}"
 ROR_SRC="${ROR_SRC:-$ROOT/ror-parser/rigs-of-rods}"
+COMMIT_CNT="$(git -C "$ROOT" rev-list --count HEAD 2>/dev/null || echo 1)"
+VER_CODE="${VER_CODE:-$((1000 + COMMIT_CNT))}"
+VER_NAME="${VER_NAME:-0.${VER_CODE}}"
 die() { echo "ОШИБКА: $*" >&2; exit 1; }
 
 rm -rf "$WORK"; mkdir -p "$WORK/inc" "$WORK/stage/lib"
@@ -59,24 +62,58 @@ done
 mkdir -p "$WORK/assets/sounds"
 cp "$ROR_SRC/resources/sounds/defaults.soundscript" "$WORK/assets/sounds/" 2>/dev/null || true
 for f in "$ROR_SRC/resources/sounds"/default_*.wav; do
+  [ -f "$f" ] || continue
   bn="$(basename "$f")"
   case "$bn" in
     default_GPWS*|default_chatter*|default_AOA*|default_pistonprop*|default_turbojet*) continue ;;
     *) cp "$f" "$WORK/assets/sounds/" ;;
   esac
 done
-# Базовые меши, текстуры и материалы RoR (dirwheel.mesh, ror.material, flare.dds и др.)
-mkdir -p "$WORK/assets/ror_res/materials" "$WORK/assets/ror_res/meshes" "$WORK/assets/ror_res/textures"
+for mt in "$ROR_SRC/resources/sounds/main_menu_tune.wav" "$ROR_SRC/resources/main_menu_tune.wav"; do
+  if [ -f "$mt" ]; then cp "$mt" "$WORK/assets/sounds/main_menu_tune.wav"; break; fi
+done
+
+mkdir -p "$WORK/assets/ror_res/materials" "$WORK/assets/ror_res/meshes" "$WORK/assets/ror_res/textures" \
+         "$WORK/assets/ror_res/wallpapers" "$WORK/assets/ror_res/dashboards" "$WORK/assets/ror_res/icons" \
+         "$WORK/assets/ror_res/paged" "$WORK/assets/ror_res/config" "$WORK/assets/ror_res/fonts" "$WORK/assets/ror_res/airfoils"
 cp "$ROR_SRC/resources/materials/"*.material "$WORK/assets/ror_res/materials/" 2>/dev/null || true
 cp "$ROR_SRC/resources/meshes/"*.mesh "$WORK/assets/ror_res/meshes/" 2>/dev/null || true
 cp "$ROR_SRC/resources/meshes/"*.odef "$WORK/assets/ror_res/meshes/" 2>/dev/null || true
 for f in "$ROR_SRC/resources/textures/"*; do
+  [ -f "$f" ] || continue
   bn="$(basename "$f")"
   case "$bn" in
     *.psd|*_bk.*|*_dn.*|*_fr.*|*_lf.*|*_rt.*|*_up.*|perlinvolume.dds|character.dds) continue ;;
     *) cp "$f" "$WORK/assets/ror_res/textures/" 2>/dev/null || true ;;
   esac
 done
+for f in "$ROR_SRC/resources/wallpapers/"*.jpg "$ROR_SRC/resources/wallpapers/"*.png; do
+  [ -f "$f" ] && cp "$f" "$WORK/assets/ror_res/wallpapers/" || true
+done
+for f in "$ROR_SRC/resources/dashboards/"*; do
+  [ -f "$f" ] || continue
+  case "$f" in *.psd) continue ;; *) cp "$f" "$WORK/assets/ror_res/dashboards/" ;; esac
+done
+for f in "$ROR_SRC/resources/icons/"*.png "$ROR_SRC/resources/icons/"*.imageset "$ROR_SRC/resources/icons/"*.xml; do
+  [ -f "$f" ] && cp "$f" "$WORK/assets/ror_res/icons/" || true
+done
+for f in "$ROR_SRC/resources/paged/"*; do
+  [ -f "$f" ] || continue
+  case "$f" in *.psd) continue ;; *) cp "$f" "$WORK/assets/ror_res/paged/" ;; esac
+done
+for f in "$ROR_SRC/resources/airfoils/"*.afl; do
+  [ -f "$f" ] && cp "$f" "$WORK/assets/ror_res/airfoils/" || true
+done
+for gmc in "$ROR_SRC/resources/skeleton/config/ground_models.cfg" "$ROR_SRC/resources/config/ground_models.cfg"; do
+  if [ -f "$gmc" ]; then cp "$gmc" "$WORK/assets/ror_res/config/ground_models.cfg"; break; fi
+done
+FONT_TTF="$(find "$ROR_SRC/resources" -maxdepth 4 -iname 'DejaVuSans.ttf' -print -quit || true)"
+if [ -z "$FONT_TTF" ] && [ -f /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf ]; then
+  FONT_TTF="/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+fi
+if [ -n "$FONT_TTF" ] && [ -f "$FONT_TTF" ]; then
+  cp "$FONT_TTF" "$WORK/assets/ror_res/fonts/DejaVuSans.ttf"
+fi
 BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
 JAR="$(ls "$ANDROID_HOME"/platforms/android-*/android.jar | sort -V | tail -n 1)"
 command -v javac >/dev/null || die "нет javac (нужен JDK для NetHelper.java)"
@@ -111,13 +148,17 @@ cat > "$WORK/AndroidManifest.xml" <<'XML'
 </manifest>
 XML
 "$BT/aapt2" link -o "$WORK/base.apk" -I "$JAR" --manifest "$WORK/AndroidManifest.xml" -A "$WORK/assets" \
-  --min-sdk-version "$API" --target-sdk-version "$TARGET_SDK" --version-code 1 --version-name 0.1
+  --min-sdk-version "$API" --target-sdk-version "$TARGET_SDK" --version-code "$VER_CODE" --version-name "$VER_NAME"
 ( cd "$WORK/stage" && zip -q -r "$WORK/base.apk" lib classes.dex )
 "$BT/zipalign" -f -p 4 "$WORK/base.apk" "$WORK/aligned.apk"
-keytool -genkeypair -keystore "$WORK/debug.keystore" -storepass android -keypass android \
-  -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
-  -dname "CN=Android Debug,O=Android,C=US" >/dev/null 2>&1
-"$BT/apksigner" sign --ks "$WORK/debug.keystore" --ks-pass pass:android --key-pass pass:android \
+KEYSTORE="${ROR_KEYSTORE:-$HOME/.ror-android-debug.keystore}"
+if [ ! -f "$KEYSTORE" ]; then
+  mkdir -p "$(dirname "$KEYSTORE")"
+  keytool -genkeypair -keystore "$KEYSTORE" -storepass android -keypass android \
+    -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
+    -dname "CN=RoR Android,O=RoRAndroid,C=US" >/dev/null 2>&1
+fi
+"$BT/apksigner" sign --ks "$KEYSTORE" --ks-pass pass:android --key-pass pass:android \
   --out "$OUT_APK" "$WORK/aligned.apk"
 "$BT/apksigner" verify "$OUT_APK"
-echo "Готово: $OUT_APK ($(du -h "$OUT_APK" | cut -f1))"
+echo "Готово: $OUT_APK v${VER_NAME} (code=$VER_CODE, $(du -h "$OUT_APK" | cut -f1))"

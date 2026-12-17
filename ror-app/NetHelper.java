@@ -343,6 +343,7 @@ public class NetHelper {
         }
     }
 
+
     public static long getCurBytes() { return dlCurBytes; }
     public static long getTotalBytes() { return dlTotalBytes; }
 }

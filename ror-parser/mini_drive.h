@@ -36,6 +36,11 @@ struct EngineDef
     float idle_rpm = -1, stall_rpm = -1, max_idle_mixture = -1, min_idle_mixture = -1, braking_torque = -1;
     // кривая момента: (обороты, доля от максимального момента), по возрастанию оборотов
     std::vector<std::pair<float, float>> curve;
+    // engturbo
+    bool has_turbo = false;
+    int turbo_ver = 1, num_turbos = 1;
+    float turbo_inertia = 1.0f;
+    float t_p1 = 0, t_p2 = 0, t_p3 = 0, t_p4 = 0, t_p5 = 0, t_p6 = 0, t_p7 = 0, t_p8 = 0, t_p9 = 0, t_p10 = 0, t_p11 = 0;
 };
 
 // Готовые кривые из resources/config/torque_models.cfg Rigs of Rods
@@ -155,6 +160,37 @@ public:
         tcase_ratio_ = 1.0f;
         air_pressure_ = 0.0f;
         has_air_ = (type_ == 't');
+        has_turbo_ = d.has_turbo || (type_ == 't');
+        turbo_new_ = d.has_turbo;
+        for (int i = 0; i < 4; i++) { turbo_rpm_[i] = 0; turbo_bov_rpm_[i] = 0; turbo_addi_tq_[i] = 0; }
+        bov_pending_ = wg_pending_ = backfire_pending_ = false;
+        turbo_flutters_ = false;
+        if (d.has_turbo)
+        {
+            turbo_ver_ = d.turbo_ver;
+            num_turbos_ = std::max(1, std::min(4, d.num_turbos));
+            turbo_inertia_ = std::max(0.05f, d.turbo_inertia);
+            turbo_op_rpm_ = (d.t_p2 != 9999.0f && d.t_p2 > 0.0f) ? d.t_p2 : 0.0f;
+            if (turbo_ver_ == 1)
+            {
+                max_turbo_rpm_ = 200000.0f;
+                for (int i = 0; i < num_turbos_; i++) turbo_addi_tq_[i] = d.t_p1 / (float)num_turbos_;
+            }
+            else
+            {
+                max_turbo_rpm_ = std::max(10000.0f, d.t_p1 * 10000.0f);
+                has_bov_ = (d.t_p3 == 1.0f);
+                min_bov_psi_ = (d.t_p3 != 9999.0f) ? d.t_p4 : 11.0f;
+                has_wg_ = (d.t_p5 == 1.0f);
+                min_wg_psi_ = (d.t_p6 != 9999.0f) ? (d.t_p6 * 10000.0f) : 200000.0f;
+                if (d.t_p7 != 9999.0f) { wg_thr_n_ = 1.0f - d.t_p7; wg_thr_p_ = 1.0f + d.t_p7; }
+                has_antilag_ = (d.t_p8 == 1.0f);
+                antilag_chance_ = (d.t_p9 != 9999.0f) ? d.t_p9 : 0.9975f;
+                antilag_min_rpm_ = (d.t_p10 != 9999.0f) ? d.t_p10 : 3000.0f;
+                antilag_pwr_ = (d.t_p11 != 9999.0f) ? d.t_p11 : 170.0f;
+            }
+        }
+        else { max_turbo_rpm_ = 200000.0f; num_turbos_ = 1; }
         gearbox_mode_ = GB_AUTO;
         shift_sound_pending_ = gearslide_pending_ = air_purge_pending_ = false;
         starter_ = false;
@@ -249,14 +285,25 @@ public:
     bool isShifting() const { return shifting_ != 0; }
     float crankFactor() const
     {
+        if (!running_ || !contact_) return 0.0f;
         float minW = idle_rpm_ * 1.1f;
         float den = max_rpm_ - minW;
         float r = (den > 1.0f) ? (cur_rpm_ - minW) / den : 1.0f;
-        return 5.0f * std::min(1.0f, std::max(0.0f, r));
+        return 1.0f + 4.0f * std::min(1.0f, std::max(0.0f, r));
     }
     bool consumeShiftSound() { bool v = shift_sound_pending_; shift_sound_pending_ = false; return v; }
     bool consumeGearSlideSound() { bool v = gearslide_pending_; gearslide_pending_ = false; return v; }
     bool consumeAirPurgeSound() { bool v = air_purge_pending_; air_purge_pending_ = false; return v; }
+    bool consumeBovSound() { bool v = bov_pending_; bov_pending_ = false; return v; }
+    bool consumeWgSound() { bool v = wg_pending_; wg_pending_ = false; return v; }
+    bool consumeBackfireSound() { bool v = backfire_pending_; backfire_pending_ = false; return v; }
+    float turboRpm() const { return has_turbo_ ? turbo_rpm_[0] : 0.0f; }
+    float turboPsi() const {
+        if (!has_turbo_) return 0.0f;
+        if (!turbo_new_) return turbo_rpm_[0] / 10000.0f;
+        float s = 0; for (int i = 0; i < num_turbos_; i++) s += (has_bov_ ? turbo_bov_rpm_[i] : turbo_rpm_[i]) / 10000.0f;
+        return s;
+    }
 
     // Один шаг двигателя (Engine::UpdateEngine). do_update — раз за кадр, как в RoR.
     void update(float dt, bool do_update)
@@ -268,6 +315,56 @@ public:
         {
             air_pressure_ += dt * cur_rpm_;
             if (air_pressure_ > 50000.0f) { air_purge_pending_ = true; air_pressure_ = 0.0f; }
+        }
+
+        if (has_turbo_)
+        {
+            if (!turbo_new_)
+            {
+                float ttq = -turbo_rpm_[0] / 200000.0f;
+                if (turbo_rpm_[0] < 200000.0f && running_ && cur_acc_ > 0.06f)
+                    ttq += 1.5f * cur_acc_ * (cur_rpm_ / std::max(1.0f, max_rpm_));
+                else
+                    ttq += 0.1f * (cur_rpm_ / std::max(1.0f, max_rpm_));
+                turbo_rpm_[0] = std::max(0.0f, turbo_rpm_[0] + dt * ttq / 0.000003f);
+            }
+            else
+            {
+                float tin = 0.000003f * turbo_inertia_;
+                for (int i = 0; i < num_turbos_; i++)
+                {
+                    float ttq = -turbo_rpm_[i] / max_turbo_rpm_;
+                    float tbov = -turbo_bov_rpm_[i] / max_turbo_rpm_;
+                    if (cur_rpm_ >= turbo_op_rpm_ && turbo_rpm_[i] <= max_turbo_rpm_ && running_ && acc > 0.06f)
+                    {
+                        if (has_wg_)
+                        {
+                            if (turbo_rpm_[i] < min_wg_psi_ * wg_thr_p_ && !turbo_flutters_)
+                                ttq += 1.5f * acc * (cur_rpm_ / std::max(1.0f, max_rpm_));
+                            else { turbo_flutters_ = true; wg_pending_ = true; }
+                            if (turbo_flutters_ && turbo_rpm_[i] < min_wg_psi_ * wg_thr_n_) turbo_flutters_ = false;
+                        }
+                        else ttq += 1.5f * acc * (cur_rpm_ / std::max(1.0f, max_rpm_));
+                    }
+                    else
+                    {
+                        if (has_antilag_ && cur_rpm_ > antilag_min_rpm_ && acc < 0.1f)
+                        {
+                            ttq += (antilag_pwr_ * 0.005f) * (cur_rpm_ / std::max(1.0f, max_rpm_));
+                            if ((step_al_++ % 97) == 0) backfire_pending_ = true;
+                        }
+                        else ttq += 0.1f * (cur_rpm_ / std::max(1.0f, max_rpm_));
+                        if (has_bov_ && (turbo_bov_rpm_[i] / 10000.0f) >= min_bov_psi_ && acc < 0.15f)
+                            bov_pending_ = true;
+                    }
+                    turbo_rpm_[i] = std::max(0.0f, turbo_rpm_[i] + dt * ttq / tin);
+                    if (has_bov_)
+                    {
+                        if (acc > 0.15f) turbo_bov_rpm_[i] = turbo_rpm_[i];
+                        else turbo_bov_rpm_[i] = std::max(0.0f, turbo_bov_rpm_[i] + dt * tbov / (tin * 0.35f));
+                    }
+                }
+            }
         }
 
         float totaltorque = 0.0f;
@@ -416,7 +513,13 @@ private:
                 }
             }
         }
-        return engine_torque_ * tq;
+        float at = 0.0f;
+        if (has_turbo_ && turbo_new_)
+        {
+            if (turbo_ver_ == 1) { for (int i = 0; i < num_turbos_; i++) at += turbo_addi_tq_[i] * (turbo_rpm_[i] / max_turbo_rpm_); }
+            else at = ((turboPsi() * 6.8f) * engine_torque_) / 100.0f;
+        }
+        return engine_torque_ * tq + at;
     }
     float idleMixture() const { return cur_rpm_ <= idle_rpm_ ? max_idle_mixture_ : min_idle_mixture_; }
 
@@ -556,6 +659,13 @@ private:
     float shift_clock_ = 0, post_shift_clock_ = 0, shift_behaviour_ = 0;
     int kickdown_delay_ = 0, upshift_delay_ = 0;
     std::deque<float> rpms_, accs_, brakes_;
+    bool has_turbo_ = false, turbo_new_ = false, has_bov_ = false, has_wg_ = false, turbo_flutters_ = false, has_antilag_ = false;
+    bool bov_pending_ = false, wg_pending_ = false, backfire_pending_ = false;
+    int turbo_ver_ = 1, num_turbos_ = 1, step_al_ = 0;
+    float turbo_inertia_ = 1.0f, max_turbo_rpm_ = 200000.0f, turbo_op_rpm_ = 0.0f;
+    float min_bov_psi_ = 11.0f, min_wg_psi_ = 200000.0f, wg_thr_n_ = 0.9f, wg_thr_p_ = 1.1f;
+    float antilag_chance_ = 0.9975f, antilag_min_rpm_ = 3000.0f, antilag_pwr_ = 170.0f;
+    float turbo_rpm_[4]{}, turbo_bov_rpm_[4]{}, turbo_addi_tq_[4]{};
 };
 
 } // namespace mini

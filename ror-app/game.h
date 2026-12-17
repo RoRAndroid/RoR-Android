@@ -9,6 +9,8 @@
 #include "repo_client.h"
 #include "vehicle_ai.h"
 #include "net_client.h"
+#include "ttf_font.h"
+#include "i18n.h"
 #include <atomic>
 #include <functional>
 #include <map>
@@ -55,7 +57,7 @@ public:
     void gfxInit();
     void gfxLost();
     void resize(int w, int h);
-    void rescan();
+    void rescan(bool force = false);
     void touch(int id, int action, float x, float y);
     bool back();
     void enqueueTextInput(int reqId, bool submit, const std::string& text);
@@ -89,7 +91,7 @@ private:
     struct Touch { float x, y, sx, sy; int owner; bool moved; int btn; };
 
     enum {
-        B_GAS = 1, B_BRAKE, B_LEFT, B_RIGHT, B_GEAR, B_MENU, B_RESET, B_ZOOMIN, B_ZOOMOUT,
+        B_GAS = 1, B_BRAKE, B_LEFT, B_RIGHT, B_GEAR, B_MENU, B_RESET, B_RESET_POS, B_SLOWMO_TOG, B_ZOOMIN, B_ZOOMOUT,
         B_RESCAN, B_PERM, B_HAND, B_CAM, B_WIRE,
         B_GRAB, B_GRAB_HOLD, B_GRAB_PIN, B_GRAB_CLR, B_GRAB_PWR,
         B_NEXT_CAR, B_ADD_CAR,
@@ -104,20 +106,24 @@ private:
         B_HORN, B_SET_FOV_M, B_SET_FOV_P, B_SET_FPS_M, B_SET_FPS_P, B_SET_TOD, B_SET_OBS, B_SET_DRAG, B_SET_THEME, B_SET_SOUND, B_SET_ENG_SPAWN, B_SET_KBD, B_SET_BINDS,
         B_BIND_BACK, B_BIND_DEF,
         B_CTRL_TOG, B_CMD_TOG, B_CMD_PREV, B_CMD_NEXT,
-        B_ENG_IGN, B_ENG_START, B_GB_MODE, B_SHIFT_UP, B_SHIFT_DN, B_CLUTCH,
+        B_ENG_IGN, B_ENG_START, B_CRUISE, B_GB_MODE, B_SHIFT_UP, B_SHIFT_DN, B_CLUTCH,
         B_LIGHTS, B_BLINK, B_BEACON,
         B_DIFF_TOG, B_TCASE_4WD, B_TCASE_LO, B_LINK_HOOK, B_LINK_TIE, B_LINK_ROPE,
         B_MAP_TOG, B_MAP_ZOOM, B_CAM_CTR,
-        B_SET_INV_X, B_SET_INV_Y, B_SET_STEER, B_SET_SLOWMO, B_SET_HUD_EDIT,
+        B_SET_INV_X, B_SET_INV_Y, B_SET_STEER, B_SET_SLOWMO, B_SET_CAM_MODE, B_SET_LANG, B_SET_MENUMUSIC, B_SET_DASH, B_SET_HUD_EDIT, B_ELEV_UP, B_ELEV_DN, B_FLAPS, B_AIRBRAKE, B_REVERSER,
         B_HUD_PRESET, B_HUD_SZ_M, B_HUD_SZ_P, B_HUD_RESET, B_HUD_DONE,
         B_REPO_DL_BASE = 1500,
         B_CMD_HOLD_BASE = 2000,
         B_BIND_ROW_BASE = 2200,
+        B_TUNE_CLOSE = 2400, B_TUNE_SPAWN, B_TUNE_SEC, B_TUNE_SKIN, B_TUNE_TU,
+        B_VEH_SKIN_BASE = 3000,
+        B_VEH_TUNE_BASE = 4000,
+        B_TUNE_ADDON_BASE = 5000,
     };
 
     enum HudSlot {
         HS_LEFT = 0, HS_RIGHT, HS_GAS, HS_BRAKE, HS_GEAR, HS_HAND, HS_HORN, HS_CLUTCH,
-        HS_MENU, HS_RESET, HS_CAM, HS_CAM_CTR, HS_WIRE, HS_GRAB, HS_MAP, HS_CTRL, HS_CMD,
+        HS_MENU, HS_RESET, HS_RESET_POS, HS_SLOWMO, HS_CAM, HS_CAM_CTR, HS_WIRE, HS_GRAB, HS_MAP, HS_CTRL, HS_CMD,
         HS_COUNT
     };
     struct HudSlotCfg { bool custom = false; float cx = 0.5f, cy = 0.5f, scale = 1.0f; };
@@ -135,10 +141,14 @@ private:
         bool autoSlowMo = true;
         int hudPreset = 0; // 0=DEFAULT, 1..3=CUSTOM PRESETS
         HudSlotCfg hudPresets[4][HS_COUNT];
+        bool originalCam = true;
         bool enableCourse = true;
         bool rorDrag = false;
         bool vividTheme = false;
         bool enableSound = true;
+        bool menuMusic = true;
+        bool langRu = false;
+        bool rorDashboard = true;
         bool spawnEngineOn = true;
         bool enableKeyboard = true;
         std::string mpHost = "127.0.0.1";
@@ -175,6 +185,10 @@ private:
         std::vector<bool> wheelHasMesh;
         bool drawSubmesh = false;
         unsigned submeshTex = 0;
+        bool usesRenderdash = false;
+        unsigned renderdashFboTex = 0, rdTachoBgTex = 0, rdSpeedoBgTex = 0;
+        std::vector<unsigned> vcamTex;
+        float exhaustAccum = 0.0f, particleAccum = 0.0f;
         bool submeshAlphaTest = false;
         unsigned submeshVbo = 0, submeshIbo = 0;
         bool submeshGpuInited = false;
@@ -188,10 +202,12 @@ private:
         bool prevHandbrake = false;
         bool prevBrake = false;
         float starterTimer = 0.0f;
+        float aeroThrottle = 0.0f, airbrakeState = 0.0f;
         rorai::VehicleAI ai;
         bool isRemote = false;
         int netSourceId = 0;
         uint32_t netStreamId = 0;
+        SkinInfo skin;
         std::string netUsername;
         int netColor = 0;
         double lastNetSendSec = 0.0;
@@ -216,6 +232,16 @@ private:
     float textWidth(const std::string& s, float scale);
     std::string fit(const std::string& s, float maxw, float scale);
     void flushUI();
+    void drawUiTex(unsigned texId, float x, float y, float w, float h, float r = 1, float g = 1, float b = 1, float a = 1, float u0 = 0, float v0 = 0, float u1 = 1, float v1 = 1);
+    void drawUiTexRot(unsigned texId, float cx, float cy, float w, float h, float angleDeg, float r = 1, float g = 1, float b = 1, float a = 1);
+    void ensureDashAssets();
+    void drawRorDashboard();
+    void updateRenderdashFBO(Actor& a);
+    void updateVideoCamerasFBO(Actor& a);
+    void stepAndDrawParticles(double dt);
+    void drawTuneOverlay();
+    unsigned getModThumb(const ModEntry& e);
+    unsigned getRepoThumb(int itemId, const std::string& url);
     void buttonPressed(int id);
     void updateControls();
     void updateAudio(double dt);
@@ -226,7 +252,8 @@ private:
     ogremesh::SubMatInfo resolveMaterial(Actor& a, const std::string& matName,
                                          const std::vector<std::pair<std::string, std::string>>& texAliases = {});
     bool isFlareActive(const mini::RigSim& sim, int flareIdx) const;
-    bool spawnVehicle(size_t index, bool addToScene, rorai::AIMode aiMode = rorai::AI_OFF);
+    bool spawnVehicle(size_t index, bool addToScene, rorai::AIMode aiMode = rorai::AI_OFF, int skinIdx = -1,
+                      const std::string& secCfg = "", const std::vector<int>& addonIdxs = {}, int tuneIdx = -1);
     std::string wpFilePath() const;
     void loadMapWaypoints();
     void saveMapWaypoints() const;
@@ -242,7 +269,9 @@ private:
     void drawFlares3D(const Actor& a);
     void uploadDynVBO(const void* data, size_t bytes);
     void uploadDynIBO(const void* data, size_t bytes);
+    void drawTerrainSurface(const float* matMvp, float amb, float headPow);
     void drawTerrain();
+    void renderSurveyMapFBO();
     void drawSurveyMap();
     int btnIdToHudSlot(int id) const;
     Rect applyHudSlot(int slot, Rect defRect) const;
@@ -316,6 +345,13 @@ private:
     float sc_ = 1.0f;
     std::vector<std::string> dirs_;
     ScanResult scan_;
+    std::vector<int> selSkinPerEntry_;
+    struct VehTuneCfg { int secIdx = -1, tuneIdx = -1; std::vector<int> addonIdxs; };
+    std::vector<VehTuneCfg> vehTuneCfg_;
+    int tuneVehIdx_ = -1;
+    struct FxPart { float x, y, z, vx, vy, vz, life, maxLife, sz, r, g, b, a; };
+    std::vector<FxPart> particles_;
+    int vcamFrameCtr_ = 0;
     std::string status_;
     std::string gfxError_;
     float scroll_ = 0;
@@ -325,14 +361,34 @@ private:
     bool handbrakeToggle_ = false;
 
     bool gfxReady_ = false;
-    unsigned prog3d_ = 0, progUI_ = 0, progTex_ = 0;
+    unsigned prog3d_ = 0, progUI_ = 0, progTexUI_ = 0, progTex_ = 0, progTerr_ = 0;
     int loc3Pos_ = 0, loc3Col_ = 0, loc3Mvp_ = 0, loc3Amb_ = 0, loc3HeadPos_ = 0, loc3HeadDir_ = 0, loc3HeadRange_ = 0, loc3HeadPow_ = 0;
     int locUIPos_ = 0, locUICol_ = 0, locUIScr_ = 0;
+    int locTUIPos_ = 0, locTUIUV_ = 0, locTUICol_ = 0, locTUIScr_ = 0, locTUITex_ = 0;
     int locTexPos_ = 0, locTexNorm_ = 0, locTexUV_ = 0, locTexMvp_ = 0, locTexModel_ = 0, locTexSamp_ = 0, locTexCol_ = 0, locTexAlpha_ = 0;
     int locTexAmb_ = 0, locTexEmissive_ = 0, locTexHeadPos_ = 0, locTexHeadDir_ = 0, locTexHeadRange_ = 0, locTexHeadPow_ = 0;
-    unsigned whiteTex_ = 0, renderdashTex_ = 0, glowTex_ = 0, dynVbo_ = 0, dynIbo_ = 0;
+    int locTerrPos_ = 0, locTerrNorm_ = 0, locTerrUV_ = 0, locTerrMvp_ = 0, locTerrWorld_ = 0;
+    int locTerrSplat_ = 0, locTerrLayers_[5] = {0,0,0,0,0}, locTerrScales012_ = 0, locTerrScales34_ = 0;
+    int locTerrHasSplat_ = 0, locTerrNumDet_ = 0, locTerrAmb_ = 0, locTerrHeadPos_ = 0, locTerrHeadDir_ = 0, locTerrHeadRange_ = 0, locTerrHeadPow_ = 0;
+    unsigned whiteTex_ = 0, renderdashTex_ = 0, glowTex_ = 0, menuBgTex_ = 0, dynVbo_ = 0, dynIbo_ = 0;
+    int menuBgW_ = 1280, menuBgH_ = 720;
+    bool menuBgTried_ = false;
+    TtfFont font_;
+    struct DashTexSet {
+        bool tried = false;
+        unsigned speedo = 0, tacho4k = 0, tacho8k = 0, needle = 0, needleCap = 0;
+        unsigned rddBg = 0, rddOriginal = 0, rddTacho4k = 0, rddTacho7k = 0, rddSpeedo = 0, rddNeedle = 0;
+        unsigned pbrakeOff = 0, pbrakeOn = 0, battOff = 0, battOn = 0, ignOff = 0, ignOn = 0;
+        unsigned hlOff = 0, hlOn = 0, hbOff = 0, hbOn = 0, fogOff = 0, fogOn = 0;
+        unsigned blLOff = 0, blLOn = 0, blROff = 0, blROn = 0;
+        unsigned absOff = 0, absOn = 0, tcOff = 0, tcOn = 0, lockOff = 0, lockOn = 0;
+    } dash_;
+    std::map<std::string, unsigned> localThumbs_;
+    std::map<int, unsigned> repoThumbs_;
+    int thumbLoadsThisFrame_ = 0;
     size_t dynVboCap_ = 0, dynIboCap_ = 0;
     std::vector<float> uiVerts_;
+    std::vector<float> fontVerts_;
     std::vector<float> lineVerts_;
     std::vector<float> triVerts_;
     std::vector<int> transpIdx_;
@@ -377,6 +433,10 @@ private:
     int fpsFrames_ = 0;
     float curFps_ = 0.0f;
     float chaseYaw_ = 0, camYaw_ = 0, camPitch_ = 0.35f, camDist_ = 8.0f;
+    bool manualSlowMo_ = false, camSmoothInit_ = false;
+    float camSmoothPos_[3] = {0, 0, 0}, camSmoothLook_[3] = {0, 0, 0};
+    float rorCamPos_[3] = {0,0,0}, rorLookLast_[3] = {0,0,0}, rorLookSmooth_[3] = {0,0,0}, rorLookSmoothLast_[3] = {0,0,0};
+    float rorCamDist_ = 11.0f;
     float tgtX_ = 0, tgtY_ = 0, tgtZ_ = 0;
     float speedKmh_ = 0;
 };

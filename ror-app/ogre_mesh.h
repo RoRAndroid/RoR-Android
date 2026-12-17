@@ -24,6 +24,7 @@ struct RawSubMesh
     std::string material;
     std::vector<std::pair<std::string, std::string>> texAliases;
     std::vector<MeshVert> verts;
+    std::vector<uint32_t> origVertIdx;
     std::vector<uint16_t> indices;
 };
 
@@ -237,6 +238,7 @@ inline bool ParseOgreMesh(const uint8_t* data, size_t size, RawMesh& out)
                             {
                                 remap[vi] = (int)sm.verts.size();
                                 sm.verts.push_back(srcV[vi]);
+                            sm.origVertIdx.push_back(vi);
                             }
                             sm.indices.push_back((uint16_t)remap[vi]);
                         }
@@ -313,6 +315,8 @@ struct SubMatInfo
     unsigned texIdOn = 0;
     float cr = 1.0f, cg = 1.0f, cb = 1.0f, ca = 1.0f;
     bool hasEmissive = false;
+    bool isRenderdash = false;
+    int vcamIdx = -1;
     bool alphaTest = false;
     bool transparent = false;
     bool doubleSided = false;
@@ -337,6 +341,17 @@ inline float EvalAnimValue(const mini::SimAnim& a, const mini::RigSim& sim)
     case mini::SimAnim::IGNITION:       v = sim.engineContact() ? 1.0f : 0.0f; break;
     case mini::SimAnim::DIFFLOCK:       v = sim.anyDiffLocked() ? 1.0f : 0.0f; break;
     case mini::SimAnim::TORQUE:         v = -std::fmin(1.0f, std::fabs(sim.engineTorque()) / 2000.0f); break;
+    case mini::SimAnim::HEADING:        v = sim.chassisHeadingNorm(); break;
+    case mini::SimAnim::ROLL:           v = sim.chassisRollRad(); break;
+    case mini::SimAnim::PITCH:          v = sim.chassisPitchRad(); break;
+    case mini::SimAnim::EVT_CONTACT:    v = sim.engineContact() ? 1.0f : 0.0f; break;
+    case mini::SimAnim::EVT_STARTER:    v = sim.engineStarter() ? 1.0f : 0.0f; break;
+    case mini::SimAnim::EVT_LIGHTS:     v = sim.headlightMode() > 0 ? 1.0f : 0.0f; break;
+    case mini::SimAnim::EVT_BLINK_L:    v = (sim.blinkMode() == 1 || sim.blinkMode() == 3) ? 1.0f : 0.0f; break;
+    case mini::SimAnim::EVT_BLINK_R:    v = (sim.blinkMode() == 2 || sim.blinkMode() == 3) ? 1.0f : 0.0f; break;
+    case mini::SimAnim::EVT_BLINK_HZ:   v = (sim.blinkMode() == 3) ? 1.0f : 0.0f; break;
+    case mini::SimAnim::EVT_BEACONS:    v = sim.beacons() ? 1.0f : 0.0f; break;
+    case mini::SimAnim::EVT_PARKBRAKE:  v = sim.controls.handbrake ? 1.0f : 0.0f; break;
     case mini::SimAnim::SHIFT_BF:
     {
         int g = sim.gear();
@@ -492,11 +507,13 @@ struct FlexSubRuntime
 
 struct FlexRuntime
 {
+    int camMode = -2;
     std::vector<FlexSubRuntime> subs;
 
     void build(const RawMesh& rm, const mini::SimFlexbody& def, const std::vector<mini::RigSim::N>& nodes,
                const std::vector<SubMatInfo>& subMats)
     {
+        camMode = def.cam_mode;
         subs.clear();
         if (nodes.empty()) return;
         M3 rotM = EulerDegZYX(def.rx, def.ry, def.rz);
@@ -540,6 +557,28 @@ struct FlexRuntime
                 fs.dynVerts[vi * 8 + 7] = mv.v;
 
                 auto& loc = fs.locs[vi];
+                bool usedForvert = false;
+                if (!def.forverts.empty() && vi < src.origVertIdx.size())
+                {
+                    uint32_t ovi = src.origVertIdx[vi];
+                    for (const auto& fv : def.forverts)
+                    {
+                        if (fv.vert_idx == (int)ovi && fv.ref >= 0 && fv.nx >= 0 && fv.ny >= 0 &&
+                            fv.ref < (int)nodes.size() && fv.nx < (int)nodes.size() && fv.ny < (int)nodes.size())
+                        {
+                            loc.ref = fv.ref; loc.nx = fv.nx; loc.ny = fv.ny;
+                            M3 mat{nodes[loc.nx].pos - nodes[loc.ref].pos,
+                                   nodes[loc.ny].pos - nodes[loc.ref].pos,
+                                   mini::norm(mini::cross(nodes[loc.nx].pos - nodes[loc.ref].pos, nodes[loc.ny].pos - nodes[loc.ref].pos))};
+                            M3 inv;
+                            if (mat.invert(inv)) { loc.rigid = false; loc.lc = inv.mul(wp - nodes[loc.ref].pos); loc.ln = inv.mul(wn); }
+                            else { loc.rigid = true; loc.lc = wp - nodes[loc.ref].pos; loc.ln = wn; }
+                            usedForvert = true;
+                            break;
+                        }
+                    }
+                }
+                if (usedForvert) continue;
                 int n0 = forset[0]; float d0 = 1e30f;
                 for (int ni : forset)
                 {
@@ -722,7 +761,7 @@ struct WheelMeshRuntime
     std::vector<RimSub> rimSubs;
     float rimModelMat[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
 
-    unsigned tireTexId = 0;
+    SubMatInfo tireMat;
     unsigned tireVbo = 0, tireIbo = 0;
     bool tireGpuInited = false;
     bool hasProcTire = true;
@@ -731,11 +770,11 @@ struct WheelMeshRuntime
     std::vector<float> tireVerts;
 
     void build(int wIdx, const mini::RigSim::W& w, bool revRim, float rimR,
-               const RawMesh* rimMesh, const std::vector<SubMatInfo>& rimMats, unsigned tTexId, bool procTire = true)
+               const RawMesh* rimMesh, const std::vector<SubMatInfo>& rimMats, const SubMatInfo& tMat, bool procTire = true)
     {
         wheelIdx = wIdx; reverseRim = revRim; rimRadius = rimR > 0.01f ? rimR : w.radius * 0.6f;
-        tireTexId = tTexId;
-        hasProcTire = procTire;
+        tireMat = tMat;
+        hasProcTire = procTire && (tireMat.ca > 0.01f);
         tireVbo = tireIbo = 0; tireGpuInited = false;
         rimSubs.clear();
         tireVerts.clear();

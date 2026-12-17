@@ -1,4 +1,4 @@
-// terrain.h — универсальный импорт карт RoR (.terrn2, .otc {X}/{Z}, blendmaps, .tobj rot_yxz/procedural_roads/trees, .odef, GPU VBO).
+// terrain.h — импорт карт RoR (.terrn2, multi-page .otc {X}-{Z}, blendmaps, .tobj, .odef, телепорты, GPU VBO).
 #pragma once
 
 #include "mods.h"
@@ -8,12 +8,12 @@
 #include <GLES2/gl2.h>
 #include <algorithm>
 #include <atomic>
-#include <memory>
 #include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <map>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -46,30 +46,49 @@ struct StaticObjectInst
     float modelMat[16];
 };
 
+struct Telepoint
+{
+    float x = 0, y = 0, z = 0;
+    std::string name;
+};
+
 struct LoadedTerrain
 {
     bool loaded = false;
     std::string name = "Flat Arena";
     float startX = 0.0f, startY = 0.5f, startZ = 0.0f;
+    float startYaw = 0.0f;
+    float waterBottomY = -100.0f;
     mini::TerrainField field;
 
     unsigned vbo = 0, ibo = 0;
     int idxCount = 0;
     unsigned groundTex = 0;
+    unsigned splatTex = 0;
+    unsigned detailTex[4] = {0, 0, 0, 0};
+    int numDetails = 0;
+    bool useSplat = false;
+    float layerScales[5] = {24.0f, 24.0f, 24.0f, 24.0f, 24.0f};
     unsigned surveyTex = 0;
+    bool surveyIsFbo = false;
     bool hasCustomTex = false;
     int dbgMatsLoaded = 0, dbgTexOk = 0, dbgTexFail = 0;
 
     std::vector<unsigned> texIds;
     std::vector<StaticMeshProto> protos;
     std::vector<StaticObjectInst> objects;
+    std::vector<Telepoint> telepoints;
 
     void destroyGL()
     {
         if (vbo) { glDeleteBuffers(1, &vbo); vbo = 0; }
         if (ibo) { glDeleteBuffers(1, &ibo); ibo = 0; }
         if (groundTex) { glDeleteTextures(1, &groundTex); groundTex = 0; }
+        if (splatTex) { glDeleteTextures(1, &splatTex); splatTex = 0; }
+        for (int i = 0; i < 4; i++) if (detailTex[i]) { glDeleteTextures(1, &detailTex[i]); detailTex[i] = 0; }
+        numDetails = 0; useSplat = false;
         if (surveyTex) { glDeleteTextures(1, &surveyTex); surveyTex = 0; }
+        surveyIsFbo = false;
         for (auto& pr : protos)
             for (auto& s : pr.subs)
             {
@@ -113,12 +132,21 @@ struct PreparedTerrain
 
     std::string name = "Flat Arena";
     float startX = 0.0f, startY = 0.5f, startZ = 0.0f;
+    float startYaw = 0.0f;
+    float waterBottomY = -100.0f;
     mini::TerrainField field;
     std::vector<float> terrVerts;
     std::vector<uint16_t> terrIdx;
 
     int groundW = 0, groundH = 0;
     std::vector<uint8_t> groundRgba;
+    bool useSplat = false;
+    int splatW = 0, splatH = 0;
+    std::vector<uint8_t> splatRgba;
+    int numDetails = 0;
+    float layerScales[5] = {24.0f, 24.0f, 24.0f, 24.0f, 24.0f};
+    int detW[4] = {0, 0, 0, 0}, detH[4] = {0, 0, 0, 0};
+    std::vector<uint8_t> detRgba[4];
     int surveyW = 0, surveyH = 0;
     std::vector<uint8_t> surveyRgba;
     bool hasCustomTex = false;
@@ -127,6 +155,7 @@ struct PreparedTerrain
     std::vector<Tex> texList;
     std::vector<Proto> protos;
     std::vector<StaticObjectInst> objects;
+    std::vector<Telepoint> telepoints;
 };
 
 inline std::vector<std::string> SplitCSV(const std::string& s)
@@ -208,19 +237,19 @@ inline void MakeProceduralRoadAtlas(PreparedTerrain::Tex& pt)
         {
             float u = (float)x / (float)(S - 1);
             uint8_t r = 72, g = 75, b = 78;
-            if (v < 0.072f || (v > 0.423f && v < 0.495f)) { r = 122; g = 118; b = 108; } // обочина
+            if (v < 0.072f || (v > 0.423f && v < 0.495f)) { r = 122; g = 118; b = 108; }
             else if (v <= 0.423f)
             {
                 uint32_t h = (uint32_t)(x * 73856093u ^ y * 19349663u);
                 int n = (int)((h >> 16) & 15u) - 7;
                 r = (uint8_t)(58 + n); g = (uint8_t)(60 + n); b = (uint8_t)(64 + n);
                 if (std::fabs(v - 0.088f) < 0.010f || std::fabs(v - 0.407f) < 0.010f)
-                { r = 215; g = 215; b = 210; } // белая краевая линия
+                { r = 215; g = 215; b = 210; }
                 else if (std::fabs(v - 0.247f) < 0.012f && u < 0.55f)
-                { r = 220; g = 185; b = 60; } // прерывистая осевая
+                { r = 220; g = 185; b = 60; }
             }
-            else if (v < 0.745f) { r = 138; g = 138; b = 136; } // бетон моста
-            else { r = 135; g = 88; b = 72; } // кирпичная стенка
+            else if (v < 0.745f) { r = 138; g = 138; b = 136; }
+            else { r = 135; g = 88; b = 72; }
             size_t i = (size_t)(y * S + x) * 4;
             pt.rgba[i + 0] = r; pt.rgba[i + 1] = g; pt.rgba[i + 2] = b; pt.rgba[i + 3] = 255;
         }
@@ -230,7 +259,7 @@ inline void MakeProceduralRoadAtlas(PreparedTerrain::Tex& pt)
 inline void BuildTerrainCPU(PreparedTerrain& out, float tileWorldX, float tileWorldZ)
 {
     if (!out.field.active || out.field.gridW < 2 || out.field.gridH < 2) return;
-    const int maxDim = 241; // 241*241 = 58081 <= 65535 (uint16_t)
+    const int maxDim = 241;
     int gw = std::min(out.field.gridW, maxDim);
     int gh = std::min(out.field.gridH, maxDim);
     float wx = out.field.worldX, wz = out.field.worldZ;
@@ -398,13 +427,12 @@ inline ogremesh::M3 CalcTobjRotM3(float rx, float ry, float rz, bool rotYXZ)
     return ogremesh::EulerDegXYZ(rx, ry, rz);
 }
 
-// Генератор процедурных дорог по ProceduralRoad.cpp (TObj begin_procedural_roads и строки road*)
 struct ProcRoadPt
 {
     mini::V3 pos{0, 0, 0};
     ogremesh::M3 rot{{1,0,0},{0,1,0},{0,0,1}};
     float width = 10.0f, bwidth = 1.4f, bheight = 0.2f;
-    int type = 0; // 0=auto, 1=flat, 2=left, 3=right, 4=both, 5=bridge, 6=monorail
+    int type = 0;
     int pillar = 1;
 };
 
@@ -474,7 +502,7 @@ inline void BuildProceduralRoadsCPU(const ModEntry& e, const std::string& baseDi
                 else effType = 5;
                 if (effType != 1) { ew = 10.0f; ebw = 0.4f; ebh = 0.5f; }
             }
-            if (effType == 1) // FLAT
+            if (effType == 1)
             {
                 q[1] = pt.pos + pt.rot.mul({0, -ebh, ebw + ew * 0.5f}); q[0] = baseOf(q[1]);
                 q[2] = pt.pos + pt.rot.mul({0, -ebh * 0.25f, ebw / 3.0f + ew * 0.5f});
@@ -483,7 +511,7 @@ inline void BuildProceduralRoadsCPU(const ModEntry& e, const std::string& baseDi
                 q[5] = pt.pos + pt.rot.mul({0, -ebh * 0.25f, -ebw / 3.0f - ew * 0.5f});
                 q[6] = pt.pos + pt.rot.mul({0, -ebh, -ebw - ew * 0.5f}); q[7] = baseOf(q[6]);
             }
-            else if (effType == 4) // BOTH
+            else if (effType == 4)
             {
                 q[1] = pt.pos + pt.rot.mul({0, ebh, ebw + ew * 0.5f}); q[0] = baseOf(q[1]);
                 q[2] = pt.pos + pt.rot.mul({0, ebh, ew * 0.5f});
@@ -492,7 +520,7 @@ inline void BuildProceduralRoadsCPU(const ModEntry& e, const std::string& baseDi
                 q[5] = pt.pos + pt.rot.mul({0, ebh, -ew * 0.5f});
                 q[6] = pt.pos + pt.rot.mul({0, ebh, -ebw - ew * 0.5f}); q[7] = baseOf(q[6]);
             }
-            else if (effType == 2) // LEFT
+            else if (effType == 2)
             {
                 q[1] = pt.pos + pt.rot.mul({0, -ebh, ebw + ew * 0.5f}); q[0] = baseOf(q[1]);
                 q[2] = pt.pos + pt.rot.mul({0, -ebh * 0.25f, ebw / 3.0f + ew * 0.5f});
@@ -501,7 +529,7 @@ inline void BuildProceduralRoadsCPU(const ModEntry& e, const std::string& baseDi
                 q[5] = pt.pos + pt.rot.mul({0, ebh, -ew * 0.5f});
                 q[6] = pt.pos + pt.rot.mul({0, ebh, -ebw - ew * 0.5f}); q[7] = baseOf(q[6]);
             }
-            else if (effType == 3) // RIGHT
+            else if (effType == 3)
             {
                 q[1] = pt.pos + pt.rot.mul({0, ebh, ebw + ew * 0.5f}); q[0] = baseOf(q[1]);
                 q[2] = pt.pos + pt.rot.mul({0, ebh, ew * 0.5f});
@@ -510,7 +538,7 @@ inline void BuildProceduralRoadsCPU(const ModEntry& e, const std::string& baseDi
                 q[5] = pt.pos + pt.rot.mul({0, -ebh * 0.25f, -ebw / 3.0f - ew * 0.5f});
                 q[6] = pt.pos + pt.rot.mul({0, -ebh, -ebw - ew * 0.5f}); q[7] = baseOf(q[6]);
             }
-            else // BRIDGE / MONORAIL
+            else
             {
                 float bot = (effType == 6) ? -1.4f : -0.4f;
                 q[0] = pt.pos + pt.rot.mul({0, bot, ebw + ew * 0.5f});
@@ -673,7 +701,6 @@ inline void BuildProceduralRoadsCPU(const ModEntry& e, const std::string& baseDi
         }
         proto.boundRadius = std::sqrt(maxR2);
 
-        // Режем на батчи <= 60000 вершин под uint16_t
         PreparedTerrain::Sub sub;
         sub.texIdx = texIdx;
         std::vector<int> remap(verts.size(), -1);
@@ -732,20 +759,22 @@ inline void LoadTerrainObjectsCPU(const ModEntry& e, const std::string& baseDir,
     out.dbgMatsLoaded = (int)mats.size();
     if (progress) *progress = 20;
 
-    struct ODefColBox { float x0, x1, y0, y1, z0, z1, rx, ry, rz; };
+    struct ODefColBox { float x0, x1, y0, y1, z0, z1, rx, ry, rz; bool virt = false; };
     struct ODefData
     {
         int protoIdx = -1;
         bool valid = false;
         float sx = 1, sy = 1, sz = 1;
         bool modeStandard = false;
+        std::string overrideMat;
         std::vector<std::string> colMeshNames;
         std::vector<ODefColBox> colBoxes;
     };
     std::map<std::string, ODefData> odefCache;
     std::map<std::string, ogremesh::RawMesh> colMeshCache;
 
-    auto uploadRawMeshProto = [&](const ogremesh::RawMesh& rm, float sx, float sy, float sz) -> int {
+    auto uploadRawMeshProto = [&](const ogremesh::RawMesh& rm, float sx, float sy, float sz,
+                                  const std::string& overrideMat = "") -> int {
         PreparedTerrain::Proto proto;
         float minX = 1e9f, minY = 1e9f, minZ = 1e9f;
         float maxX = -1e9f, maxY = -1e9f, maxZ = -1e9f;
@@ -765,7 +794,8 @@ inline void LoadTerrainObjectsCPU(const ModEntry& e, const std::string& baseDir,
         for (const auto& sm : rm.subs)
         {
             PreparedTerrain::Sub sub;
-            sub.texIdx = ResolveMapMaterialCPU(e, baseDir, out, mats, texMap, sm.material, sm.texAliases,
+            const std::string& useMat = overrideMat.empty() ? sm.material : overrideMat;
+            sub.texIdx = ResolveMapMaterialCPU(e, baseDir, out, mats, texMap, useMat, sm.texAliases,
                                                sub.alphaTest, sub.transparent, sub.doubleSided,
                                                sub.cr, sub.cg, sub.cb, sub.ca);
             sub.vbuf.resize(sm.verts.size() * 8);
@@ -839,19 +869,24 @@ inline void LoadTerrainObjectsCPU(const ModEntry& e, const std::string& baseDir,
         }
 
         bool inBox = false;
-        ODefColBox curBox{0,0,0,0,0,0,0,0,0};
+        ODefColBox curBox{};
         for (size_t li = hdrIdx + 1; li < lines.size(); li++)
         {
             std::string lt = tex::LowerStr(lines[li]);
             if (lt == "end") break;
             if (lt == "standard") { od.modeStandard = true; continue; }
+            if (lt.rfind("setmeshmaterial", 0) == 0 && lt.size() > 15 && (unsigned char)lt[15] <= ' ')
+            {
+                od.overrideMat = tex::TrimStr(lines[li].substr(15));
+                continue;
+            }
             if (lt.rfind("mesh", 0) == 0 && lt.size() > 4 && (unsigned char)lt[4] <= ' ')
             {
                 std::string cm = tex::TrimStr(lines[li].substr(4));
                 if (!cm.empty()) od.colMeshNames.push_back(cm);
             }
-            else if (lt == "beginbox") { inBox = true; curBox = {0,0,0,0,0,0,0,0,0}; }
-            else if (lt == "endbox") { if (inBox) od.colBoxes.push_back(curBox); inBox = false; }
+            else if (lt == "beginbox") { inBox = true; curBox = ODefColBox{}; }
+            else if (lt == "endbox") { if (inBox && !curBox.virt) od.colBoxes.push_back(curBox); inBox = false; }
             else if (inBox && lt.rfind("boxcoords", 0) == 0)
             {
                 std::string rest = lines[li].substr(9);
@@ -863,6 +898,10 @@ inline void LoadTerrainObjectsCPU(const ModEntry& e, const std::string& baseDir,
             {
                 ParseVec3Str(lines[li].substr(6), curBox.rx, curBox.ry, curBox.rz);
             }
+            else if (inBox && lt == "virtual")
+            {
+                curBox.virt = true;
+            }
         }
 
         if (tex::LowerStr(visMesh) != "none")
@@ -870,7 +909,7 @@ inline void LoadTerrainObjectsCPU(const ModEntry& e, const std::string& baseDir,
             std::string mraw;
             ogremesh::RawMesh rm;
             if (ReadMapAssetRel(e, baseDir, visMesh, mraw) && ogremesh::ParseOgreMesh((const uint8_t*)mraw.data(), mraw.size(), rm))
-                od.protoIdx = uploadRawMeshProto(rm, od.sx, od.sy, od.sz);
+                od.protoIdx = uploadRawMeshProto(rm, od.sx, od.sy, od.sz, od.overrideMat);
         }
         od.valid = (od.protoIdx >= 0 || !od.colMeshNames.empty() || !od.colBoxes.empty());
         odefCache[key] = od;
@@ -978,7 +1017,7 @@ inline void LoadTerrainObjectsCPU(const ModEntry& e, const std::string& baseDir,
                     ts.sc0 = (float)std::atof(cols[2].c_str());  ts.sc1 = (float)std::atof(cols[3].c_str());
                     ts.hd = (float)std::atof(cols[4].c_str());
                     std::istringstream sis(cols[7]);
-                    std::string cmap, dummy;
+                    std::string cmap;
                     sis >> ts.mesh >> cmap >> ts.dens >> ts.grid >> ts.col;
                     trees.push_back(ts);
                 }
@@ -988,7 +1027,9 @@ inline void LoadTerrainObjectsCPU(const ModEntry& e, const std::string& baseDir,
             auto cols = SplitCSV(t);
             if (cols.size() >= 7)
             {
-                std::string objName; std::istringstream ois(cols[6]); ois >> objName;
+                std::string objName, objType;
+                std::istringstream ois(cols[6]);
+                ois >> objName >> objType;
                 std::string lon = tex::LowerStr(objName);
                 if (lon == "truck" || lon == "truck2" || lon == "load" || lon == "machine" || lon == "boat") continue;
                 if (lon == "road" || lon == "roadborderleft" || lon == "roadborderright" ||
@@ -1014,7 +1055,6 @@ inline void LoadTerrainObjectsCPU(const ModEntry& e, const std::string& baseDir,
     }
 
     auto spawnOneInst = [&](const ODefData* od, float ox, float oy, float oz, float rx, float ry, float rz, bool rotYXZ) {
-        // В RoR (TerrainObjectManager.cpp): rot * pitch(-90) если !standard
         ogremesh::M3 rotM = CalcTobjRotM3(rx, ry, rz, rotYXZ);
         if (!od->modeStandard)
             rotM = ogremesh::MulM3(rotM, ogremesh::EulerDegXYZ(-90.0f, 0.0f, 0.0f));
@@ -1112,7 +1152,6 @@ inline void LoadTerrainObjectsCPU(const ModEntry& e, const std::string& baseDir,
     if (progress) *progress = 82;
     BuildProceduralRoadsCPU(e, baseDir, out, mats, texMap, procRoads);
 
-    // Процедурные деревья (trees) по densityMap
     int totalTreesPlaced = 0;
     for (const TreeSpec& ts : trees)
     {
@@ -1171,6 +1210,257 @@ inline void LoadTerrainObjectsCPU(const ModEntry& e, const std::string& baseDir,
     if (progress) *progress = 98;
 }
 
+inline bool DecodeHeightmapPage(const ModEntry& e, const std::string& baseDir, const std::string& hmName,
+                                 int rawSize, int rawBpp, bool flipX, bool flipY, float worldY,
+                                 int& outW, int& outH, std::vector<float>& outHts)
+{
+    std::string hmBytes;
+    if (hmName.empty() || !ReadMapAssetRel(e, baseDir, hmName, hmBytes)) return false;
+    std::string lhm = tex::LowerStr(hmName);
+    if (lhm.size() >= 4 && lhm.compare(lhm.size() - 4, 4, ".raw") == 0)
+    {
+        int bpp = (rawBpp == 1) ? 1 : 2;
+        int n = rawSize > 1 ? rawSize : (int)std::round(std::sqrt((double)(hmBytes.size() / bpp)));
+        if (n < 2 || (size_t)n * (size_t)n * (size_t)bpp > hmBytes.size()) return false;
+        int step = 1;
+        while ((n - 1) / step + 1 > 257) step *= 2;
+        int gw = (n - 1) / step + 1;
+        outW = gw; outH = gw;
+        outHts.resize((size_t)gw * (size_t)gw);
+        const uint8_t* ptr = (const uint8_t*)hmBytes.data();
+        for (int y = 0; y < gw; y++)
+        {
+            int sy = std::min(n - 1, y * step);
+            int rrow = flipY ? (n - 1 - sy) : sy;
+            for (int x = 0; x < gw; x++)
+            {
+                int sx = std::min(n - 1, x * step);
+                int rcol = flipX ? (n - 1 - sx) : sx;
+                size_t idx = (size_t)rrow * (size_t)n + (size_t)rcol;
+                float hNorm = (bpp == 2)
+                    ? ((float)((uint16_t)ptr[idx * 2] | ((uint16_t)ptr[idx * 2 + 1] << 8)) / 65535.0f)
+                    : ((float)ptr[idx] / 255.0f);
+                outHts[(size_t)y * (size_t)gw + (size_t)x] = hNorm * worldY;
+            }
+        }
+        return true;
+    }
+
+    int iw = 0, ih = 0, comp = 0;
+    stbi_us* p16 = stbi_load_16_from_memory((const stbi_uc*)hmBytes.data(), (int)hmBytes.size(), &iw, &ih, &comp, 1);
+    if (!p16 || iw < 2 || ih < 2) { if (p16) stbi_image_free(p16); return false; }
+    int stepX = 1, stepY = 1;
+    while ((iw - 1) / stepX + 1 > 257) stepX *= 2;
+    while ((ih - 1) / stepY + 1 > 257) stepY *= 2;
+    int gw = (iw - 1) / stepX + 1, gh = (ih - 1) / stepY + 1;
+    outW = gw; outH = gh;
+    outHts.resize((size_t)gw * (size_t)gh);
+    for (int y = 0; y < gh; y++)
+    {
+        int sy = std::min(ih - 1, y * stepY);
+        int rrow = flipY ? (ih - 1 - sy) : sy;
+        for (int x = 0; x < gw; x++)
+        {
+            int sx = std::min(iw - 1, x * stepX);
+            int rcol = flipX ? (iw - 1 - sx) : sx;
+            float hNorm = (float)p16[(size_t)rrow * (size_t)iw + (size_t)rcol] / 65535.0f;
+            outHts[(size_t)y * (size_t)gw + (size_t)x] = hNorm * worldY;
+        }
+    }
+    stbi_image_free(p16);
+    return true;
+}
+
+
+inline void ParseGroundModelsTxt(const std::string& txt, std::map<std::string, mini::GroundModel>& outMap)
+{
+    std::istringstream iss(txt);
+    std::string line, curSec;
+    mini::GroundModel cur;
+    auto flush = [&]() {
+        if (!curSec.empty() && curSec != "general") outMap[curSec] = cur;
+    };
+    while (std::getline(iss, line))
+    {
+        size_t sc = line.find_first_of(";#"); if (sc != std::string::npos) line.resize(sc);
+        size_t sl = line.find("//"); if (sl != std::string::npos) line.resize(sl);
+        std::string t = tex::TrimStr(line);
+        if (t.empty()) continue;
+        if (t.front() == '[' && t.back() == ']')
+        {
+            flush();
+            curSec = tex::LowerStr(tex::TrimStr(t.substr(1, t.size() - 2)));
+            cur = mini::GroundModel();
+            continue;
+        }
+        size_t eq = t.find('=');
+        if (eq == std::string::npos) continue;
+        std::string k = tex::LowerStr(tex::TrimStr(t.substr(0, eq)));
+        float val = (float)std::atof(tex::TrimStr(t.substr(eq + 1)).c_str());
+        if (k == "adhesion velocity") cur.va = val;
+        else if (k == "static friction coefficient") cur.ms = val;
+        else if (k == "sliding friction coefficient") cur.mc = val;
+        else if (k == "hydrodynamic friction") cur.t2 = val;
+        else if (k == "stribeck velocity") cur.vs = val;
+        else if (k == "alpha") cur.alpha = val;
+        else if (k == "strength") cur.strength = val;
+        else if (k == "fluid density") cur.fluid_density = val;
+        else if (k == "flow consistency index") cur.flow_consistency_index = val;
+        else if (k == "flow behavior index") cur.flow_behavior_index = val;
+        else if (k == "solid ground level") cur.solid_ground_level = val;
+        else if (k == "drag anisotropy") cur.drag_anisotropy = val;
+    }
+    flush();
+}
+
+inline std::string GuessGroundModelFromTex(const std::string& texName)
+{
+    std::string l = tex::LowerStr(texName);
+    if (l.find("asphalt") != std::string::npos || l.find("road") != std::string::npos ||
+        l.find("tarmac") != std::string::npos || l.find("concrete") != std::string::npos || l.find("pave") != std::string::npos)
+        return "asphalt";
+    if (l.find("mud") != std::string::npos) return "mud";
+    if (l.find("sand") != std::string::npos || l.find("desert") != std::string::npos || l.find("beach") != std::string::npos)
+        return "sand";
+    if (l.find("snow") != std::string::npos) return "snow";
+    if (l.find("ice") != std::string::npos) return "ice";
+    if (l.find("gravel") != std::string::npos || l.find("dirt") != std::string::npos || l.find("trail") != std::string::npos)
+        return "gravel";
+    if (l.find("rock") != std::string::npos || l.find("stone") != std::string::npos || l.find("cliff") != std::string::npos)
+        return "rock";
+    return "grass";
+}
+
+inline void LoadGroundModelsAndLanduse(const ModEntry& e, const std::string& baseDir,
+                                       const std::string& tractionCfg, const std::vector<std::string>& layerDiffs,
+                                       PreparedTerrain& out)
+{
+    std::map<std::string, mini::GroundModel> gmDict;
+    std::string baseGm;
+    if (ReadBuiltinAsset("ror_res/config/ground_models.cfg", baseGm))
+        ParseGroundModelsTxt(baseGm, gmDict);
+    std::string mapGm;
+    if (ReadMapAssetRel(e, baseDir, "ground_models.cfg", mapGm))
+        ParseGroundModelsTxt(mapGm, gmDict);
+
+    if (gmDict.empty())
+    {
+        gmDict["asphalt"] = mini::GroundModel{};
+        mini::GroundModel gr; gr.ms = 0.85f; gr.mc = 0.60f; gr.t2 = 0.05f; gmDict["grass"] = gr;
+    }
+
+    auto getGmIdx = [&](const std::string& name) -> uint8_t {
+        std::string lk = tex::LowerStr(name);
+        auto it = gmDict.find(lk);
+        if (it == gmDict.end()) it = gmDict.find("asphalt");
+        if (it == gmDict.end()) it = gmDict.begin();
+        const mini::GroundModel& gm = it->second;
+        for (size_t i = 0; i < out.field.groundModels.size(); i++)
+            if (std::memcmp(&out.field.groundModels[i], &gm, sizeof(gm)) == 0) return (uint8_t)i;
+        if (out.field.groundModels.size() < 250)
+        {
+            out.field.groundModels.push_back(gm);
+            return (uint8_t)(out.field.groundModels.size() - 1);
+        }
+        return 0;
+    };
+
+    if (!tractionCfg.empty())
+    {
+        std::string ltxt;
+        if (ReadMapAssetRel(e, baseDir, tractionCfg, ltxt))
+        {
+            std::string defName = "asphalt", texName;
+            struct ColMap { int r, g, b; uint8_t idx; };
+            std::vector<ColMap> cmap;
+            std::istringstream iss(ltxt);
+            std::string line, sec;
+            while (std::getline(iss, line))
+            {
+                size_t sc = line.find_first_of(";#"); if (sc != std::string::npos) line.resize(sc);
+                std::string t = tex::TrimStr(line);
+                if (t.empty()) continue;
+                if (t.front() == '[' && t.back() == ']') { sec = tex::LowerStr(tex::TrimStr(t.substr(1, t.size()-2))); continue; }
+                size_t eq = t.find('=');
+                if (eq == std::string::npos) continue;
+                std::string k = tex::TrimStr(t.substr(0, eq)), v = tex::TrimStr(t.substr(eq + 1));
+                std::string lk = tex::LowerStr(k);
+                if (lk == "texture") texName = v;
+                else if (lk == "default_ground_model" || lk == "default") defName = v;
+                else
+                {
+                    int r = 0, g = 0, b = 0;
+                    std::string ck = k; for (char& ch : ck) if (ch == ',') ch = ' ';
+                    if (std::sscanf(ck.c_str(), "%d %d %d", &r, &g, &b) == 3)
+                        cmap.push_back({r, g, b, getGmIdx(v)});
+                    else if (k.rfind("0x", 0) == 0 && k.size() >= 8)
+                    {
+                        unsigned hex = (unsigned)std::strtoul(k.c_str() + 2, nullptr, 16);
+                        cmap.push_back({(int)((hex >> 16) & 255), (int)((hex >> 8) & 255), (int)(hex & 255), getGmIdx(v)});
+                    }
+                }
+            }
+            uint8_t defIdx = getGmIdx(defName);
+            std::string imgBytes;
+            int iw = 0, ih = 0; bool ia = false; std::vector<uint8_t> irgba;
+            if (!texName.empty() && ReadMapAssetRel(e, baseDir, texName, imgBytes) &&
+                tex::DecodeImage(imgBytes.data(), imgBytes.size(), iw, ih, ia, irgba) && iw > 0 && ih > 0)
+            {
+                while (iw > 512 || ih > 512) tex::Downsample2x(iw, ih, irgba);
+                out.field.landuseW = iw; out.field.landuseH = ih;
+                out.field.landuseIdx.assign((size_t)iw * (size_t)ih, defIdx);
+                if (!cmap.empty())
+                {
+                    for (size_t i = 0; i < (size_t)iw * (size_t)ih; i++)
+                    {
+                        int r = irgba[i * 4 + 0], g = irgba[i * 4 + 1], b = irgba[i * 4 + 2];
+                        int bestD = 3000; uint8_t bestI = defIdx;
+                        for (const auto& cm : cmap)
+                        {
+                            int d = (r - cm.r) * (r - cm.r) + (g - cm.g) * (g - cm.g) + (b - cm.b) * (b - cm.b);
+                            if (d < bestD) { bestD = d; bestI = cm.idx; }
+                        }
+                        out.field.landuseIdx[i] = bestI;
+                    }
+                }
+                return;
+            }
+        }
+    }
+
+    if (!layerDiffs.empty())
+    {
+        uint8_t baseIdx = getGmIdx(GuessGroundModelFromTex(layerDiffs[0]));
+        if (out.useSplat && out.splatW > 0 && out.splatH > 0 && !out.splatRgba.empty())
+        {
+            const int LW = 256, LH = 256;
+            uint8_t detIdx[4] = {baseIdx, baseIdx, baseIdx, baseIdx};
+            for (int k = 0; k < out.numDetails && k + 1 < (int)layerDiffs.size(); k++)
+                detIdx[k] = getGmIdx(GuessGroundModelFromTex(layerDiffs[k + 1]));
+            out.field.landuseW = LW; out.field.landuseH = LH;
+            out.field.landuseIdx.assign((size_t)LW * LH, baseIdx);
+            for (int y = 0; y < LH; y++)
+            {
+                int sy = std::min(out.splatH - 1, (y * out.splatH) / LH);
+                for (int x = 0; x < LW; x++)
+                {
+                    int sx = std::min(out.splatW - 1, (x * out.splatW) / LW);
+                    const uint8_t* sw = &out.splatRgba[(size_t)(sy * out.splatW + sx) * 4];
+                    uint8_t bestW = 110, bestIdx = baseIdx;
+                    for (int k = 0; k < out.numDetails; k++)
+                        if (sw[k] > bestW) { bestW = sw[k]; bestIdx = detIdx[k]; }
+                    out.field.landuseIdx[(size_t)y * LW + x] = bestIdx;
+                }
+            }
+        }
+        else
+        {
+            out.field.landuseW = 1; out.field.landuseH = 1;
+            out.field.landuseIdx = {baseIdx};
+        }
+    }
+}
+
 inline bool PrepareTerrn2Map(const ModEntry& e, PreparedTerrain& out, std::string& outErr,
                              std::atomic<int>* progress = nullptr)
 {
@@ -1186,7 +1476,7 @@ inline bool PrepareTerrn2Map(const ModEntry& e, PreparedTerrain& out, std::strin
         if (sl != std::string::npos) baseDir = e.inner.substr(0, sl);
     }
 
-    std::string otcFile;
+    std::string otcFile, navMapImg, tractionMapFile;
     std::vector<std::string> tobjFiles;
     std::string curSection;
     std::istringstream iss(terrnTxt);
@@ -1199,7 +1489,7 @@ inline bool PrepareTerrn2Map(const ModEntry& e, PreparedTerrain& out, std::strin
         if (t.empty()) continue;
         if (t.front() == '[' && t.back() == ']')
         {
-            curSection = tex::LowerStr(t.substr(1, t.size() - 2));
+            curSection = tex::LowerStr(tex::TrimStr(t.substr(1, t.size() - 2)));
             continue;
         }
         if (curSection == "objects")
@@ -1209,15 +1499,44 @@ inline bool PrepareTerrn2Map(const ModEntry& e, PreparedTerrain& out, std::strin
             if (!fn.empty()) tobjFiles.push_back(fn);
             continue;
         }
+        if (curSection == "teleport" || curSection == "telepoints")
+        {
+            size_t eq = t.find('=');
+            if (eq != std::string::npos)
+            {
+                std::string k = tex::LowerStr(tex::TrimStr(t.substr(0, eq)));
+                std::string v = tex::TrimStr(t.substr(eq + 1));
+                if (k == "navigationmapimage") { navMapImg = v; continue; }
+                auto cols = SplitCSV(v);
+                if (cols.size() >= 3)
+                {
+                    Telepoint tp;
+                    tp.x = (float)std::atof(cols[0].c_str());
+                    tp.y = (float)std::atof(cols[1].c_str());
+                    tp.z = (float)std::atof(cols[2].c_str());
+                    tp.name = (cols.size() >= 4 && !cols[3].empty()) ? cols[3] : tex::TrimStr(t.substr(0, eq));
+                    out.telepoints.push_back(tp);
+                }
+            }
+            continue;
+        }
         size_t eq = t.find('=');
         if (eq == std::string::npos) continue;
         std::string k = tex::LowerStr(tex::TrimStr(t.substr(0, eq)));
         std::string v = tex::TrimStr(t.substr(eq + 1));
         if (k == "name") out.name = v;
         else if (k == "geometryconfig") otcFile = v;
+        else if (k == "tractionmap" || k == "landuseconfig") tractionMapFile = v;
         else if (k == "startposition") ParseVec3Str(v, out.startX, out.startY, out.startZ);
+        else if (k == "startrotation")
+        {
+            float rx = 0, ry = 0, rz = 0;
+            ParseVec3Str(v, rx, ry, rz);
+            out.startYaw = (std::fabs(ry) > 1e-4f) ? ry : rx;
+        }
         else if (k == "water") out.field.hasWater = (v == "1" || tex::LowerStr(v) == "true" || tex::LowerStr(v) == "yes");
         else if (k == "waterline") out.field.waterY = (float)std::atof(v.c_str());
+        else if (k == "waterbottomline") out.waterBottomY = (float)std::atof(v.c_str());
     }
     if (otcFile.empty()) { CloseModZipCache(); outErr = "no GeometryConfig in .terrn2"; return false; }
 
@@ -1228,7 +1547,11 @@ inline bool PrepareTerrn2Map(const ModEntry& e, PreparedTerrain& out, std::strin
     int pagesX = 0, pagesZ = 0;
     int rawSize = 0, rawBpp = 2;
     bool flipX = false, flipY = false, isFlat = false;
-    std::string pageFmt, hmName;
+    std::string pageFmt, hmName00;
+
+    std::map<std::pair<int, int>, std::string> hmByPage;
+    std::map<std::pair<int, int>, bool> flipXByPage, flipYByPage;
+    std::map<std::pair<int, int>, int> rawSizeByPage, rawBppByPage;
 
     std::istringstream oiss(otcTxt);
     while (std::getline(oiss, line))
@@ -1244,15 +1567,23 @@ inline bool PrepareTerrn2Map(const ModEntry& e, PreparedTerrain& out, std::strin
         else if (k == "worldsizey") worldY = (float)std::atof(v.c_str());
         else if (k == "worldsizez") worldZ = (float)std::atof(v.c_str());
         else if (k == "worldsize" && worldX == 1024.0f) { worldX = worldZ = (float)std::atof(v.c_str()); }
-        else if (k == "pagesx") pagesX = std::max(0, std::min(3, std::atoi(v.c_str())));
-        else if (k == "pagesz") pagesZ = std::max(0, std::min(3, std::atoi(v.c_str())));
+        else if (k == "pagesx") pagesX = std::max(0, std::min(7, std::atoi(v.c_str())));
+        else if (k == "pagesz") pagesZ = std::max(0, std::min(7, std::atoi(v.c_str())));
         else if (k == "flat") isFlat = (v == "1" || tex::LowerStr(v) == "true");
         else if (k == "pagefileformat") pageFmt = v;
-        else if (k == "heightmap.0.0.raw.size") rawSize = std::atoi(v.c_str());
-        else if (k == "heightmap.0.0.raw.bpp") rawBpp = std::atoi(v.c_str());
-        else if (k == "heightmap.0.0.flipx") flipX = (v == "1" || tex::LowerStr(v) == "true");
-        else if (k == "heightmap.0.0.flipy") flipY = (v == "1" || tex::LowerStr(v) == "true");
-        else if (k == "heightmap.0.0.filename") hmName = v;
+        else if (k.rfind("heightmap.", 0) == 0)
+        {
+            int px = 0, pz = 0; char prop[64] = {};
+            if (std::sscanf(k.c_str(), "heightmap.%d.%d.%63s", &px, &pz, prop) == 3)
+            {
+                std::string sp(prop);
+                if (sp == "raw.size") { rawSizeByPage[{px, pz}] = std::atoi(v.c_str()); if (px==0&&pz==0) rawSize = std::atoi(v.c_str()); }
+                else if (sp == "raw.bpp") { rawBppByPage[{px, pz}] = std::atoi(v.c_str()); if (px==0&&pz==0) rawBpp = std::atoi(v.c_str()); }
+                else if (sp == "flipx") { bool b = (v=="1"||tex::LowerStr(v)=="true"); flipXByPage[{px, pz}] = b; if (px==0&&pz==0) flipX = b; }
+                else if (sp == "flipy") { bool b = (v=="1"||tex::LowerStr(v)=="true"); flipYByPage[{px, pz}] = b; if (px==0&&pz==0) flipY = b; }
+                else if (sp == "filename") { hmByPage[{px, pz}] = v; if (px==0&&pz==0) hmName00 = v; }
+            }
+        }
     }
 
     auto makePageName = [&](int px, int pz) {
@@ -1271,39 +1602,52 @@ inline bool PrepareTerrn2Map(const ModEntry& e, PreparedTerrain& out, std::strin
     };
 
     struct LayerSpec { float worldSize = 24.0f; std::string diffTex, blendTex; char blendMode = 'R'; float alpha = 1.0f; };
-    std::vector<LayerSpec> layers;
-    std::string page0Name = makePageName(0, 0);
-    std::string pageTxt;
-    if (ReadMapAssetRel(e, baseDir, page0Name, pageTxt))
+    struct PageSpec { std::string hmName; std::vector<LayerSpec> layers; };
+    std::map<std::pair<int, int>, PageSpec> pages;
+    int maxPx = 0, maxPz = 0;
+
+    for (int pz = 0; pz <= pagesZ; pz++)
     {
-        std::vector<std::string> lines;
-        std::istringstream piss(pageTxt);
-        while (std::getline(piss, line))
+        for (int px = 0; px <= pagesX; px++)
         {
-            size_t sc = line.find_first_of(";#"); if (sc != std::string::npos) line.resize(sc);
-            size_t sl = line.find("//"); if (sl != std::string::npos) line.resize(sl);
-            std::string t = tex::TrimStr(line);
-            if (!t.empty()) lines.push_back(t);
-        }
-        if (!lines.empty() && hmName.empty()) hmName = lines[0];
-        for (size_t li = 2; li < lines.size(); li++)
-        {
-            auto cols = SplitCSV(lines[li]);
-            if (cols.empty()) continue;
-            LayerSpec ls;
-            if (std::atof(cols[0].c_str()) > 0.1) ls.worldSize = (float)std::atof(cols[0].c_str());
-            if (cols.size() >= 2) ls.diffTex = cols[1];
-            if (cols.size() >= 4) ls.blendTex = cols[3];
-            if (cols.size() >= 5 && !cols[4].empty()) ls.blendMode = (char)std::toupper((unsigned char)cols[4][0]);
-            if (cols.size() >= 6 && !cols[5].empty())
+            std::string pName = makePageName(px, pz);
+            std::string pTxt;
+            if (!ReadMapAssetRel(e, baseDir, pName, pTxt)) continue;
+            PageSpec ps;
+            std::vector<std::string> lines;
+            std::istringstream piss(pTxt);
+            while (std::getline(piss, line))
             {
-                float a = (float)std::atof(cols[5].c_str());
-                ls.alpha = (a > 0.0f && a <= 1.5f) ? a : 1.0f;
+                size_t sc = line.find_first_of(";#"); if (sc != std::string::npos) line.resize(sc);
+                size_t sl = line.find("//"); if (sl != std::string::npos) line.resize(sl);
+                std::string t = tex::TrimStr(line);
+                if (!t.empty()) lines.push_back(t);
             }
-            if (!ls.diffTex.empty()) layers.push_back(ls);
+            if (!lines.empty()) ps.hmName = lines[0];
+            for (size_t li = 2; li < lines.size(); li++)
+            {
+                auto cols = SplitCSV(lines[li]);
+                if (cols.empty()) continue;
+                LayerSpec ls;
+                if (std::atof(cols[0].c_str()) > 0.1) ls.worldSize = (float)std::atof(cols[0].c_str());
+                if (cols.size() >= 2) ls.diffTex = cols[1];
+                if (cols.size() >= 4) ls.blendTex = cols[3];
+                if (cols.size() >= 5 && !cols[4].empty()) ls.blendMode = (char)std::toupper((unsigned char)cols[4][0]);
+                if (cols.size() >= 6 && !cols[5].empty())
+                {
+                    float a = (float)std::atof(cols[5].c_str());
+                    ls.alpha = (a > 0.0f && a <= 1.5f) ? a : 1.0f;
+                }
+                if (!ls.diffTex.empty()) ps.layers.push_back(ls);
+            }
+            pages[{px, pz}] = std::move(ps);
+            maxPx = std::max(maxPx, px);
+            maxPz = std::max(maxPz, pz);
         }
     }
 
+    int numPagesX = maxPx + 1;
+    int numPagesZ = maxPz + 1;
     out.field.worldX = worldX;
     out.field.worldZ = worldZ;
 
@@ -1312,78 +1656,58 @@ inline bool PrepareTerrn2Map(const ModEntry& e, PreparedTerrain& out, std::strin
         out.field.gridW = 2; out.field.gridH = 2;
         out.field.heights.assign(4, 0.0f);
     }
-    else
+    else if (numPagesX == 1 && numPagesZ == 1)
     {
-        std::string hmBytes;
-        if (hmName.empty() || !ReadMapAssetRel(e, baseDir, hmName, hmBytes))
+        std::string hm = !hmName00.empty() ? hmName00 : (pages.count({0,0}) ? pages[{0,0}].hmName : "");
+        if (!DecodeHeightmapPage(e, baseDir, hm, rawSize, rawBpp, flipX, flipY, worldY,
+                                 out.field.gridW, out.field.gridH, out.field.heights))
         {
             CloseModZipCache();
-            outErr = "cannot load heightmap " + hmName;
+            outErr = "cannot load heightmap " + hm;
             return false;
         }
-        std::string lhm = tex::LowerStr(hmName);
-        if (lhm.size() >= 4 && lhm.compare(lhm.size() - 4, 4, ".raw") == 0)
+    }
+    else
+    {
+        struct PageHM { int w = 0, h = 0; std::vector<float> hts; };
+        std::map<std::pair<int, int>, PageHM> hms;
+        int cellW = 0, cellH = 0;
+        for (int pz = 0; pz < numPagesZ; pz++)
         {
-            int bpp = (rawBpp == 1) ? 1 : 2;
-            int n = rawSize > 1 ? rawSize : (int)std::round(std::sqrt((double)(hmBytes.size() / bpp)));
-            if (n < 2 || (size_t)n * (size_t)n * (size_t)bpp > hmBytes.size())
+            for (int px = 0; px < numPagesX; px++)
             {
-                CloseModZipCache();
-                outErr = "invalid raw heightmap size";
-                return false;
-            }
-            int step = 1;
-            while ((n - 1) / step + 1 > 513) step *= 2;
-            int gw = (n - 1) / step + 1;
-            out.field.gridW = gw; out.field.gridH = gw;
-            out.field.heights.resize((size_t)gw * (size_t)gw);
-            const uint8_t* ptr = (const uint8_t*)hmBytes.data();
-            for (int y = 0; y < gw; y++)
-            {
-                int sy = std::min(n - 1, y * step);
-                int rrow = flipY ? (n - 1 - sy) : sy;
-                for (int x = 0; x < gw; x++)
+                std::string hm = hmByPage.count({px, pz}) ? hmByPage[{px, pz}] : (pages.count({px, pz}) ? pages[{px, pz}].hmName : "");
+                if (hm.empty()) continue;
+                int rs = rawSizeByPage.count({px, pz}) ? rawSizeByPage[{px, pz}] : rawSize;
+                int rb = rawBppByPage.count({px, pz}) ? rawBppByPage[{px, pz}] : rawBpp;
+                bool fx = flipXByPage.count({px, pz}) ? flipXByPage[{px, pz}] : flipX;
+                bool fy = flipYByPage.count({px, pz}) ? flipYByPage[{px, pz}] : flipY;
+                PageHM ph;
+                if (DecodeHeightmapPage(e, baseDir, hm, rs, rb, fx, fy, worldY, ph.w, ph.h, ph.hts))
                 {
-                    int sx = std::min(n - 1, x * step);
-                    int rcol = flipX ? (n - 1 - sx) : sx;
-                    size_t idx = (size_t)rrow * (size_t)n + (size_t)rcol;
-                    float hNorm = (bpp == 2)
-                        ? ((float)((uint16_t)ptr[idx * 2] | ((uint16_t)ptr[idx * 2 + 1] << 8)) / 65535.0f)
-                        : ((float)ptr[idx] / 255.0f);
-                    out.field.heights[(size_t)y * (size_t)gw + (size_t)x] = hNorm * worldY;
+                    if (cellW == 0) { cellW = ph.w; cellH = ph.h; }
+                    hms[{px, pz}] = std::move(ph);
                 }
             }
         }
-        else
+        if (hms.empty() || cellW < 2 || cellH < 2)
         {
-            int iw = 0, ih = 0, comp = 0;
-            stbi_us* p16 = stbi_load_16_from_memory((const stbi_uc*)hmBytes.data(), (int)hmBytes.size(), &iw, &ih, &comp, 1);
-            if (!p16 || iw < 2 || ih < 2)
-            {
-                if (p16) stbi_image_free(p16);
-                CloseModZipCache();
-                outErr = "cannot decode image heightmap";
-                return false;
-            }
-            int stepX = 1, stepY = 1;
-            while ((iw - 1) / stepX + 1 > 513) stepX *= 2;
-            while ((ih - 1) / stepY + 1 > 513) stepY *= 2;
-            int gw = (iw - 1) / stepX + 1, gh = (ih - 1) / stepY + 1;
-            out.field.gridW = gw; out.field.gridH = gh;
-            out.field.heights.resize((size_t)gw * (size_t)gh);
-            for (int y = 0; y < gh; y++)
-            {
-                int sy = std::min(ih - 1, y * stepY);
-                int rrow = flipY ? (ih - 1 - sy) : sy;
-                for (int x = 0; x < gw; x++)
-                {
-                    int sx = std::min(iw - 1, x * stepX);
-                    int rcol = flipX ? (iw - 1 - sx) : sx;
-                    float hNorm = (float)p16[(size_t)rrow * (size_t)iw + (size_t)rcol] / 65535.0f;
-                    out.field.heights[(size_t)y * (size_t)gw + (size_t)x] = hNorm * worldY;
-                }
-            }
-            stbi_image_free(p16);
+            CloseModZipCache();
+            outErr = "cannot load multi-page heightmap";
+            return false;
+        }
+        const int totW = numPagesX * (cellW - 1) + 1;
+        const int totH = numPagesZ * (cellH - 1) + 1;
+        out.field.gridW = totW; out.field.gridH = totH;
+        out.field.heights.assign((size_t)totW * (size_t)totH, 0.0f);
+        for (const auto& kv : hms)
+        {
+            int px = kv.first.first, pz = kv.first.second;
+            const PageHM& ph = kv.second;
+            int ox = px * (cellW - 1), oz = pz * (cellH - 1);
+            for (int y = 0; y < ph.h && oz + y < totH; y++)
+                for (int x = 0; x < ph.w && ox + x < totW; x++)
+                    out.field.heights[(size_t)(oz + y) * totW + (size_t)(ox + x)] = ph.hts[(size_t)y * ph.w + x];
         }
     }
 
@@ -1395,88 +1719,178 @@ inline bool PrepareTerrn2Map(const ModEntry& e, PreparedTerrain& out, std::strin
     }
     if (progress) *progress = 10;
 
-    // Загрузка / блендинг текстур земли
+    // Сборка единой текстуры земли (с поддержкой мультистраниц)
     float tileX = 24.0f, tileZ = 24.0f;
-    bool hasBlends = false;
-    for (size_t i = 1; i < layers.size(); i++)
-        if (!layers[i].blendTex.empty()) { hasBlends = true; break; }
+    const auto& layers0 = pages.count({0, 0}) ? pages[{0, 0}].layers : std::vector<LayerSpec>{};
+    bool hasAnyBlends = false;
+    for (const auto& kv : pages)
+        for (size_t i = 1; i < kv.second.layers.size(); i++)
+            if (!kv.second.layers[i].blendTex.empty()) { hasAnyBlends = true; break; }
 
-    if (layers.size() >= 2 && hasBlends)
+    if (hasAnyBlends && numPagesX == 1 && numPagesZ == 1 && !layers0.empty())
     {
-        struct DecTex { int w = 0, h = 0; std::vector<uint8_t> rgba; };
-        auto decLayer = [&](const std::string& fn, int cap, DecTex& dt) {
-            std::string b;
-            bool ta = false;
+        auto loadLayerTex = [&](const std::string& fn, int cap, int& ow, int& oh, std::vector<uint8_t>& orgba) -> bool {
+            std::string b; bool ta = false;
             if (!fn.empty() && ReadMapAssetRel(e, baseDir, fn, b) &&
-                tex::DecodeImage(b.data(), b.size(), dt.w, dt.h, ta, dt.rgba))
+                tex::DecodeImage(b.data(), b.size(), ow, oh, ta, orgba))
             {
-                while (dt.w > cap || dt.h > cap) tex::Downsample2x(dt.w, dt.h, dt.rgba);
-                return dt.w > 0 && dt.h > 0;
+                while (ow > cap || oh > cap) tex::Downsample2x(ow, oh, orgba);
+                tex::PreparePOTRGBA(ow, oh, orgba);
+                return ow > 0 && oh > 0 && !orgba.empty();
             }
+            ow = oh = 0; orgba.clear();
             return false;
         };
 
-        DecTex baseT;
-        if (decLayer(layers[0].diffTex, 256, baseT))
+        if (loadLayerTex(layers0[0].diffTex, 512, out.groundW, out.groundH, out.groundRgba))
         {
-            const int S = 512;
-            out.groundW = S; out.groundH = S;
-            out.groundRgba.resize((size_t)S * S * 4, 255);
-            for (int y = 0; y < S; y++)
+            out.layerScales[0] = std::max(1.0f, layers0[0].worldSize);
+            out.hasCustomTex = true;
+            const int SS = 512;
+            out.splatW = SS; out.splatH = SS;
+            out.splatRgba.assign((size_t)SS * SS * 4, 0);
+
+            int slot = 0;
+            for (size_t li = 1; li < layers0.size() && slot < 4; li++)
             {
-                float wz = ((float)y / (float)S) * worldZ;
-                int ty = (int)std::floor((wz / layers[0].worldSize) * baseT.h) % baseT.h;
-                if (ty < 0) ty += baseT.h;
-                for (int x = 0; x < S; x++)
-                {
-                    float wx = ((float)x / (float)S) * worldX;
-                    int tx = (int)std::floor((wx / layers[0].worldSize) * baseT.w) % baseT.w;
-                    if (tx < 0) tx += baseT.w;
-                    const uint8_t* sp = &baseT.rgba[(size_t)(ty * baseT.w + tx) * 4];
-                    uint8_t* dp = &out.groundRgba[(size_t)(y * S + x) * 4];
-                    dp[0] = sp[0]; dp[1] = sp[1]; dp[2] = sp[2]; dp[3] = 255;
-                }
-            }
-            for (size_t li = 1; li < layers.size(); li++)
-            {
-                DecTex lt, bt;
-                if (layers[li].blendTex.empty() || !decLayer(layers[li].diffTex, 256, lt) || !decLayer(layers[li].blendTex, 512, bt))
-                    continue;
+                if (layers0[li].blendTex.empty()) continue;
+                int bw = 0, bh = 0; std::vector<uint8_t> brgba;
+                if (!loadLayerTex(layers0[li].blendTex, 512, bw, bh, brgba)) continue;
+                if (!loadLayerTex(layers0[li].diffTex, 512, out.detW[slot], out.detH[slot], out.detRgba[slot])) continue;
+                out.layerScales[slot + 1] = std::max(1.0f, layers0[li].worldSize);
+
                 int ch = 0;
-                if (layers[li].blendMode == 'G') ch = 1;
-                else if (layers[li].blendMode == 'B') ch = 2;
-                else if (layers[li].blendMode == 'A') ch = 3;
-                float al = layers[li].alpha;
-                for (int y = 0; y < S; y++)
+                if (layers0[li].blendMode == 'G') ch = 1;
+                else if (layers0[li].blendMode == 'B') ch = 2;
+                else if (layers0[li].blendMode == 'A') ch = 3;
+                float al = layers0[li].alpha;
+                uint8_t maxSeen = 0;
+                for (int y = 0; y < SS; y++)
                 {
-                    float fz = (float)y / (float)S;
-                    int by = std::min(bt.h - 1, (int)(fz * bt.h));
-                    int ty = (int)std::floor((fz * worldZ / layers[li].worldSize) * lt.h) % lt.h;
-                    if (ty < 0) ty += lt.h;
-                    for (int x = 0; x < S; x++)
+                    int by = std::min(bh - 1, (y * bh) / SS);
+                    for (int x = 0; x < SS; x++)
                     {
-                        float fx = (float)x / (float)S;
-                        int bx = std::min(bt.w - 1, (int)(fx * bt.w));
-                        float w = std::min(1.0f, (bt.rgba[(size_t)(by * bt.w + bx) * 4 + ch] / 255.0f) * al);
-                        if (w <= 0.01f) continue;
-                        int tx = (int)std::floor((fx * worldX / layers[li].worldSize) * lt.w) % lt.w;
-                        if (tx < 0) tx += lt.w;
-                        const uint8_t* sp = &lt.rgba[(size_t)(ty * lt.w + tx) * 4];
+                        int bx = std::min(bw - 1, (x * bw) / SS);
+                        float w = std::min(1.0f, (brgba[(size_t)(by * bw + bx) * 4 + ch] / 255.0f) * al);
+                        uint8_t q = (uint8_t)std::round(w * 255.0f);
+                        if (q > maxSeen) maxSeen = q;
+                        out.splatRgba[(size_t)(y * SS + x) * 4 + slot] = q;
+                    }
+                }
+                if (maxSeen > 2) slot++;
+                else { out.detW[slot] = out.detH[slot] = 0; out.detRgba[slot].clear(); }
+            }
+            out.numDetails = slot;
+            out.useSplat = (slot > 0);
+            tileX = tileZ = out.layerScales[0];
+        }
+    }
+    else if (hasAnyBlends || (numPagesX > 1 || numPagesZ > 1))
+    {
+        struct DecTex { int w = 0, h = 0; std::vector<uint8_t> rgba; };
+        std::map<std::string, DecTex> decCache;
+        auto getDec = [&](const std::string& fn, int cap) -> const DecTex* {
+            if (fn.empty()) return nullptr;
+            std::string k = tex::LowerStr(fn) + "#" + std::to_string(cap);
+            auto it = decCache.find(k);
+            if (it != decCache.end()) return it->second.w > 0 ? &it->second : nullptr;
+            DecTex dt;
+            std::string b; bool ta = false;
+            if (ReadMapAssetRel(e, baseDir, fn, b) && tex::DecodeImage(b.data(), b.size(), dt.w, dt.h, ta, dt.rgba))
+                while (dt.w > cap || dt.h > cap) tex::Downsample2x(dt.w, dt.h, dt.rgba);
+            else { dt.w = 0; dt.h = 0; dt.rgba.clear(); }
+            decCache[k] = std::move(dt);
+            return decCache[k].w > 0 ? &decCache[k] : nullptr;
+        };
+
+        const int S = (numPagesX > 1 || numPagesZ > 1) ? 1024 : 512;
+        out.groundW = S; out.groundH = S;
+        out.groundRgba.assign((size_t)S * S * 4, 255);
+        int cellS_X = std::max(1, S / numPagesX);
+        int cellS_Z = std::max(1, S / numPagesZ);
+        float pageWX = worldX / (float)numPagesX;
+        float pageWZ = worldZ / (float)numPagesZ;
+        bool paintedAny = false;
+
+        for (int pz = 0; pz < numPagesZ; pz++)
+        {
+            for (int px = 0; px < numPagesX; px++)
+            {
+                const auto& pls = pages.count({px, pz}) ? pages[{px, pz}].layers : layers0;
+                if (pls.empty()) continue;
+                const DecTex* baseT = getDec(pls[0].diffTex, 256);
+                if (!baseT) continue;
+                paintedAny = true;
+
+                int xStart = px * cellS_X, xEnd = (px == numPagesX - 1) ? S : (px + 1) * cellS_X;
+                int zStart = pz * cellS_Z, zEnd = (pz == numPagesZ - 1) ? S : (pz + 1) * cellS_Z;
+
+                for (int y = zStart; y < zEnd; y++)
+                {
+                    float lz = ((float)(y - zStart) / (float)std::max(1, zEnd - zStart)) * pageWZ;
+                    int ty = (int)std::floor((lz / pls[0].worldSize) * baseT->h) % baseT->h;
+                    if (ty < 0) ty += baseT->h;
+                    for (int x = xStart; x < xEnd; x++)
+                    {
+                        float lx = ((float)(x - xStart) / (float)std::max(1, xEnd - xStart)) * pageWX;
+                        int tx = (int)std::floor((lx / pls[0].worldSize) * baseT->w) % baseT->w;
+                        if (tx < 0) tx += baseT->w;
+                        const uint8_t* sp = &baseT->rgba[(size_t)(ty * baseT->w + tx) * 4];
                         uint8_t* dp = &out.groundRgba[(size_t)(y * S + x) * 4];
-                        for (int c = 0; c < 3; c++)
-                            dp[c] = (uint8_t)(dp[c] * (1.0f - w) + sp[c] * w);
+                        dp[0] = sp[0]; dp[1] = sp[1]; dp[2] = sp[2]; dp[3] = 255;
+                    }
+                }
+
+                for (size_t li = 1; li < pls.size(); li++)
+                {
+                    if (pls[li].blendTex.empty()) continue;
+                    const DecTex* lt = getDec(pls[li].diffTex, 256);
+                    const DecTex* bt = getDec(pls[li].blendTex, 512);
+                    if (!lt || !bt) continue;
+                    int ch = 0;
+                    if (pls[li].blendMode == 'G') ch = 1;
+                    else if (pls[li].blendMode == 'B') ch = 2;
+                    else if (pls[li].blendMode == 'A') ch = 3;
+                    float al = pls[li].alpha;
+                    for (int y = zStart; y < zEnd; y++)
+                    {
+                        float fz = (float)(y - zStart) / (float)std::max(1, zEnd - zStart);
+                        int by = std::min(bt->h - 1, (int)(fz * bt->h));
+                        int ty = (int)std::floor((fz * pageWZ / pls[li].worldSize) * lt->h) % lt->h;
+                        if (ty < 0) ty += lt->h;
+                        for (int x = xStart; x < xEnd; x++)
+                        {
+                            float fx = (float)(x - xStart) / (float)std::max(1, xEnd - xStart);
+                            int bx = std::min(bt->w - 1, (int)(fx * bt->w));
+                            float w = std::min(1.0f, (bt->rgba[(size_t)(by * bt->w + bx) * 4 + ch] / 255.0f) * al);
+                            if (w <= 0.01f) continue;
+                            int tx = (int)std::floor((fx * pageWX / pls[li].worldSize) * lt->w) % lt->w;
+                            if (tx < 0) tx += lt->w;
+                            const uint8_t* sp = &lt->rgba[(size_t)(ty * lt->w + tx) * 4];
+                            uint8_t* dp = &out.groundRgba[(size_t)(y * S + x) * 4];
+                            for (int c = 0; c < 3; c++)
+                                dp[c] = (uint8_t)(dp[c] * (1.0f - w) + sp[c] * w);
+                        }
                     }
                 }
             }
+        }
+        if (paintedAny)
+        {
             tileX = worldX; tileZ = worldZ;
             out.hasCustomTex = true;
         }
+        else
+        {
+            out.groundW = out.groundH = 0;
+            out.groundRgba.clear();
+        }
     }
-    else if (!layers.empty() && !layers[0].diffTex.empty())
+    else if (!layers0.empty() && !layers0[0].diffTex.empty())
     {
-        tileX = tileZ = layers[0].worldSize;
+        tileX = tileZ = layers0[0].worldSize;
         std::string texBytes;
-        if (ReadMapAssetRel(e, baseDir, layers[0].diffTex, texBytes))
+        if (ReadMapAssetRel(e, baseDir, layers0[0].diffTex, texBytes))
         {
             bool ta = false;
             if (tex::DecodeImage(texBytes.data(), texBytes.size(), out.groundW, out.groundH, ta, out.groundRgba))
@@ -1488,7 +1902,19 @@ inline bool PrepareTerrn2Map(const ModEntry& e, PreparedTerrain& out, std::strin
     }
     if (progress) *progress = 15;
 
-    // Генерируем топографическую обзорную карту 256x256 (Survey Map)
+    // NavigationMapImage из [Teleport] или фоллбэк 256x256 топокарты (поверх которой при загрузке ляжет FBO top-down)
+    bool hasNavImg = false;
+    if (!navMapImg.empty())
+    {
+        std::string nbytes; bool na = false;
+        if (ReadMapAssetRel(e, baseDir, navMapImg, nbytes) &&
+            tex::DecodeImage(nbytes.data(), nbytes.size(), out.surveyW, out.surveyH, na, out.surveyRgba))
+        {
+            tex::PreparePOTRGBA(out.surveyW, out.surveyH, out.surveyRgba);
+            hasNavImg = (out.surveyW > 0 && out.surveyH > 0);
+        }
+    }
+    if (!hasNavImg)
     {
         const int SS = 256;
         out.surveyW = SS; out.surveyH = SS;
@@ -1511,6 +1937,26 @@ inline bool PrepareTerrn2Map(const ModEntry& e, PreparedTerrain& out, std::strin
                     if (gz < 0) gz += out.groundH;
                     const uint8_t* sp = &out.groundRgba[(size_t)(gz * out.groundW + gx) * 4];
                     r = sp[0]; g = sp[1]; b = sp[2];
+                    if (out.useSplat && out.splatW > 0 && out.splatH > 0)
+                    {
+                        int spx = std::min(out.splatW - 1, std::max(0, (int)(wx / std::fmax(1.0f, worldX) * out.splatW)));
+                        int spy = std::min(out.splatH - 1, std::max(0, (int)(wz / std::fmax(1.0f, worldZ) * out.splatH)));
+                        const uint8_t* sw = &out.splatRgba[(size_t)(spy * out.splatW + spx) * 4];
+                        for (int k = 0; k < out.numDetails; k++)
+                        {
+                            float w = sw[k] / 255.0f;
+                            if (w <= 0.01f || out.detW[k] <= 0 || out.detRgba[k].empty()) continue;
+                            float sc = out.layerScales[k + 1];
+                            int dx = (int)(wx / std::fmax(1.0f, sc) * out.detW[k]) % out.detW[k];
+                            int dz = (int)(wz / std::fmax(1.0f, sc) * out.detH[k]) % out.detH[k];
+                            if (dx < 0) dx += out.detW[k];
+                            if (dz < 0) dz += out.detH[k];
+                            const uint8_t* dp = &out.detRgba[k][(size_t)(dz * out.detW[k] + dx) * 4];
+                            r = r * (1.0f - w) + dp[0] * w;
+                            g = g * (1.0f - w) + dp[1] * w;
+                            b = b * (1.0f - w) + dp[2] * w;
+                        }
+                    }
                 }
                 r *= shade; g *= shade; b *= shade;
                 if (out.field.hasWater && hy < out.field.waterY)
@@ -1529,12 +1975,31 @@ inline bool PrepareTerrn2Map(const ModEntry& e, PreparedTerrain& out, std::strin
         }
     }
 
+    std::vector<std::string> ldiffs;
+    for (const auto& ls : layers0) ldiffs.push_back(ls.diffTex);
+    LoadGroundModelsAndLanduse(e, baseDir, tractionMapFile, ldiffs, out);
     BuildTerrainCPU(out, tileX, tileZ);
     LoadTerrainObjectsCPU(e, baseDir, out, tobjFiles, progress);
     CloseModZipCache();
     if (progress) *progress = 100;
-    (void)pagesX; (void)pagesZ;
     return true;
+}
+
+inline unsigned UploadSplatTexGL(int w, int h, const std::vector<uint8_t>& rgba)
+{
+    if (w <= 0 || h <= 0 || rgba.size() < (size_t)w * (size_t)h * 4) return 0;
+    unsigned id = 0;
+    glGenTextures(1, &id);
+    if (!id) return 0;
+    glBindTexture(GL_TEXTURE_2D, id);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    return id;
 }
 
 inline void UploadTerrn2MapGL(PreparedTerrain&& prep, LoadedTerrain& out)
@@ -1543,11 +2008,14 @@ inline void UploadTerrn2MapGL(PreparedTerrain&& prep, LoadedTerrain& out)
     out = LoadedTerrain();
     out.name = std::move(prep.name);
     out.startX = prep.startX; out.startY = prep.startY; out.startZ = prep.startZ;
+    out.startYaw = prep.startYaw;
+    out.waterBottomY = prep.waterBottomY;
     out.field = std::move(prep.field);
     out.hasCustomTex = prep.hasCustomTex;
     out.dbgMatsLoaded = prep.dbgMatsLoaded;
     out.dbgTexOk = prep.dbgTexOk;
     out.dbgTexFail = prep.dbgTexFail;
+    out.telepoints = std::move(prep.telepoints);
 
     if (!prep.terrVerts.empty() && !prep.terrIdx.empty())
     {
@@ -1576,6 +2044,17 @@ inline void UploadTerrn2MapGL(PreparedTerrain&& prep, LoadedTerrain& out)
     if (prep.surveyW > 0 && prep.surveyH > 0 && !prep.surveyRgba.empty())
         out.surveyTex = tex::UploadPreparedGL(prep.surveyW, prep.surveyH, prep.surveyRgba);
     std::vector<uint8_t>().swap(prep.surveyRgba);
+    out.useSplat = prep.useSplat;
+    out.numDetails = prep.numDetails;
+    for (int i = 0; i < 5; i++) out.layerScales[i] = prep.layerScales[i];
+    if (prep.useSplat && !prep.splatRgba.empty())
+        out.splatTex = UploadSplatTexGL(prep.splatW, prep.splatH, prep.splatRgba);
+    std::vector<uint8_t>().swap(prep.splatRgba);
+    for (int i = 0; i < prep.numDetails && i < 4; i++) {
+        if (!prep.detRgba[i].empty())
+            out.detailTex[i] = tex::UploadPreparedGL(prep.detW[i], prep.detH[i], prep.detRgba[i]);
+        std::vector<uint8_t>().swap(prep.detRgba[i]);
+    }
 
     out.texIds.resize(prep.texList.size(), 0);
     for (size_t i = 0; i < prep.texList.size(); i++)
@@ -1647,11 +2126,14 @@ inline bool StepTerrn2UploadGL(TerrainUploadState& st, LoadedTerrain& out,
         out = LoadedTerrain();
         out.name = std::move(prep.name);
         out.startX = prep.startX; out.startY = prep.startY; out.startZ = prep.startZ;
+        out.startYaw = prep.startYaw;
+        out.waterBottomY = prep.waterBottomY;
         out.field = std::move(prep.field);
         out.hasCustomTex = prep.hasCustomTex;
         out.dbgMatsLoaded = prep.dbgMatsLoaded;
         out.dbgTexOk = prep.dbgTexOk;
         out.dbgTexFail = prep.dbgTexFail;
+        out.telepoints = std::move(prep.telepoints);
 
         if (!prep.terrVerts.empty() && !prep.terrIdx.empty())
         {
@@ -1677,6 +2159,21 @@ inline bool StepTerrn2UploadGL(TerrainUploadState& st, LoadedTerrain& out,
             out.groundTex = MakeProceduralGrassTex();
             out.hasCustomTex = false;
         }
+        if (prep.surveyW > 0 && prep.surveyH > 0 && !prep.surveyRgba.empty())
+            out.surveyTex = tex::UploadPreparedGL(prep.surveyW, prep.surveyH, prep.surveyRgba);
+        std::vector<uint8_t>().swap(prep.surveyRgba);
+        out.useSplat = prep.useSplat;
+        out.numDetails = prep.numDetails;
+        for (int i = 0; i < 5; i++) out.layerScales[i] = prep.layerScales[i];
+        if (prep.useSplat && !prep.splatRgba.empty())
+            out.splatTex = UploadSplatTexGL(prep.splatW, prep.splatH, prep.splatRgba);
+        std::vector<uint8_t>().swap(prep.splatRgba);
+        for (int i = 0; i < prep.numDetails && i < 4; i++) {
+            if (!prep.detRgba[i].empty())
+                out.detailTex[i] = tex::UploadPreparedGL(prep.detW[i], prep.detH[i], prep.detRgba[i]);
+            std::vector<uint8_t>().swap(prep.detRgba[i]);
+        }
+
         out.texIds.resize(prep.texList.size(), 0);
         out.protos.reserve(prep.protos.size());
         st.texCursor = 0; st.protoCursor = 0; st.started = true;

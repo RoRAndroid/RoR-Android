@@ -2,7 +2,7 @@
 # Собирает host_test: приложение на ПК с Mesa EGL, кадры сохраняет в /tmp/*.ppm.
 # Нужны: libegl-dev libgles2-mesa-dev (и всё из ror-parser/build_parser_test.sh).
 set -euo pipefail
-HERE="$(cd "$(dirname "$0")" && pwd)"
+if [ -f "$0" ]; then HERE="$(cd "$(dirname "$0")" && pwd)"; else HERE="$(pwd)/ror-app"; fi
 P="$HERE/../ror-parser"
 ROR_SRC="${ROR_SRC:-$P/rigs-of-rods}"
 MAIN="$ROR_SRC/source/main"; RD="$MAIN/resources/rig_def_fileformat"

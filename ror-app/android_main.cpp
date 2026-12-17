@@ -380,6 +380,7 @@ void PlatformSyncTextBar(const TextBarSpec& sp)
     clearEx();
 }
 
+
 void PlatformHttpProgress(long long& outCur, long long& outTotal)
 {
     outCur = 0; outTotal = 0;

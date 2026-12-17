@@ -362,6 +362,26 @@ public:
             if (readAssetFile("sounds/defaults.soundscript", txt))
                 ParseSoundScript(txt, baseTemplates_);
         }
+        if (assetMgr_ && !menuMusicClip_)
+        {
+            std::string mraw;
+            if (readAssetFile("sounds/main_menu_tune.wav", mraw))
+            {
+                auto clip = std::make_shared<WavClip>();
+                if (DecodeWavPCM(mraw.data(), mraw.size(), *clip))
+                {
+                    menuMusicClip_ = clip;
+                    menuMusicVoice_.clip = clip;
+                    menuMusicVoice_.phase = 0.0;
+                    menuMusicVoice_.phaseInc = (double)clip->sampleRate / (double)outSampleRate_;
+                    menuMusicVoice_.curPhaseInc = menuMusicVoice_.phaseInc;
+                    menuMusicVoice_.gainL = menuMusicVoice_.gainR = 0.24f;
+                    menuMusicVoice_.curGainL = menuMusicVoice_.curGainR = 0.24f;
+                    menuMusicVoice_.loop = true;
+                    menuMusicVoice_.playing = true;
+                }
+            }
+        }
         if (!slPlayerObj_) openStream();
     }
 
@@ -400,6 +420,11 @@ public:
     void setDriveActive(bool act)
     {
         driveActive_.store(act);
+    }
+
+    void setMenuMusicEnabled(bool en)
+    {
+        menuMusicEnabled_.store(en);
     }
 
     int registerActor(const ModEntry& entry, const mini::RigModel& model)
@@ -598,6 +623,7 @@ public:
         bool hasEng = false;
         float rpm = 0.0f, inj = 0.0f, torque = 0.0f, turbo = 0.0f;
         bool shiftOnce = false, gearSlideOnce = false, airPurgeOnce = false;
+        bool bovOnce = false, wgOnce = false, backfireOnce = false;
         float pumpVal = 0.0f;
         float airKts = 0.0f, wheelKmh = 0.0f;
         bool park = false, hasParkEvt = false;
@@ -669,6 +695,9 @@ public:
             if (c.shiftOnce) fireOnce(TRIG_SHIFT, true);
             if (c.gearSlideOnce) fireOnce(TRIG_GEARSLIDE, true);
             if (c.airPurgeOnce) fireOnce(TRIG_AIR_PURGE, true);
+            if (c.bovOnce) fireOnce(TRIG_TURBOBOV, true);
+            if (c.wgOnce) fireOnce(TRIG_TURBOWASTEGATE, true);
+            if (c.backfireOnce) fireOnce(TRIG_TURBOBACKFIRE, true);
             setTrig(TRIG_REVERSE_GEAR, c.rev);
         }
         if (c.pumpVal > 0.0f) { setTrig(TRIG_PUMP, true); modVal(MOD_PUMP, c.pumpVal); }
@@ -725,6 +754,9 @@ private:
     std::atomic<bool> enabled_{true};
     std::atomic<bool> paused_{false};
     std::atomic<bool> driveActive_{false};
+    std::atomic<bool> menuMusicEnabled_{true};
+    std::shared_ptr<const WavClip> menuMusicClip_;
+    Voice menuMusicVoice_;
 
     std::mutex mtx_;
     int nextActorId_ = 1;
@@ -965,8 +997,29 @@ private:
     void mix(int16_t* out, int32_t numFrames)
     {
         std::memset(out, 0, (size_t)numFrames * 2 * sizeof(int16_t));
-        if (shuttingDown_.load() || !enabled_.load() || paused_.load() || !driveActive_.load())
+        if (shuttingDown_.load() || !enabled_.load() || paused_.load())
             return;
+        if (!driveActive_.load())
+        {
+            if (!menuMusicEnabled_.load() || !menuMusicClip_ || menuMusicClip_->samples.empty())
+                return;
+            const auto& smp = menuMusicClip_->samples;
+            const size_t len = smp.size();
+            for (int32_t i = 0; i < numFrames; i++)
+            {
+                size_t idx0 = (size_t)menuMusicVoice_.phase;
+                if (idx0 >= len) { menuMusicVoice_.phase = std::fmod(menuMusicVoice_.phase, (double)len); idx0 = (size_t)menuMusicVoice_.phase; }
+                size_t idx1 = (idx0 + 1 < len) ? (idx0 + 1) : 0;
+                float frac = (float)(menuMusicVoice_.phase - (double)idx0);
+                float s = ((float)smp[idx0] * (1.0f - frac) + (float)smp[idx1] * frac) * 0.24f;
+                int iv = (int)s;
+                if (iv > 32767) iv = 32767; else if (iv < -32767) iv = -32767;
+                out[i * 2 + 0] = (int16_t)iv;
+                out[i * 2 + 1] = (int16_t)iv;
+                menuMusicVoice_.phase += menuMusicVoice_.phaseInc;
+            }
+            return;
+        }
 
         std::unique_lock<std::mutex> lk(mtx_, std::try_to_lock);
         if (!lk.owns_lock()) return;
