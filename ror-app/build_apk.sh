@@ -66,7 +66,7 @@ for f in "$ROR_SRC/resources/sounds"/default_*.wav; do
   [ -f "$f" ] || continue
   bn="$(basename "$f")"
   case "$bn" in
-    default_GPWS*|default_chatter*|default_AOA*|default_pistonprop*|default_turbojet*) continue ;;
+    default_chatter*) continue ;;
     *) cp "$f" "$WORK/assets/sounds/" ;;
   esac
 done

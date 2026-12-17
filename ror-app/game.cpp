@@ -603,6 +603,8 @@ void Game::gfxLost()
             for (auto& rs : wm.rimSubs) { rs.vbo = 0; rs.ibo = 0; }
             wm.tireVbo = 0; wm.tireIbo = 0; wm.tireGpuInited = false;
         }
+        for (auto& wg : a.wingMeshes) { wg.vbo = 0; wg.ibo = 0; wg.gpuInited = false; }
+        for (auto& ab : a.airbrakeMeshes) { ab.vbo = 0; ab.ibo = 0; ab.gpuInited = false; }
         a.renderdashFboTex = 0; a.rdTachoBgTex = 0; a.rdSpeedoBgTex = 0;
         a.vcamTex.clear();
         for (auto& kv : a.texCache) kv.second.glTex = 0;
@@ -640,6 +642,8 @@ void Game::clearActorAssets(Actor& a)
             for (auto& rs : wm.rimSubs) { delBuf(rs.vbo); delBuf(rs.ibo); }
             delBuf(wm.tireVbo); delBuf(wm.tireIbo); wm.tireGpuInited = false;
         }
+        for (auto& wg : a.wingMeshes) { delBuf(wg.vbo); delBuf(wg.ibo); wg.gpuInited = false; }
+        for (auto& ab : a.airbrakeMeshes) { delBuf(ab.vbo); delBuf(ab.ibo); ab.gpuInited = false; }
         if (a.renderdashFboTex) { glDeleteTextures(1, &a.renderdashFboTex); a.renderdashFboTex = 0; }
         for (unsigned vt : a.vcamTex) if (vt) glDeleteTextures(1, &vt);
         a.vcamTex.clear();
@@ -652,6 +656,8 @@ void Game::clearActorAssets(Actor& a)
     a.props.clear();
     a.wheelMeshes.clear();
     a.wheelHasMesh.clear();
+    a.wingMeshes.clear();
+    a.airbrakeMeshes.clear();
     a.submeshDynVerts.clear();
     a.submeshIndices.clear();
     a.submeshTex = 0;
@@ -969,6 +975,35 @@ void Game::loadActorAssets(Actor& a)
             syncDynMeshGPU(fs.dynVerts, fs.indices, fs.vbo, fs.ibo, fs.gpuInited);
     if (a.drawSubmesh)
         syncDynMeshGPU(a.submeshDynVerts, a.submeshIndices, a.submeshVbo, a.submeshIbo, a.submeshGpuInited);
+
+    {
+        const auto& ws = a.sim.wingStates();
+        if (!ws.empty())
+        {
+            ogremesh::SubMatInfo wMat = !isHiddenMat ? subM : resolveMaterial(a, "tracks/transred");
+            if (wMat.ca <= 0.01f) { wMat = ogremesh::SubMatInfo{}; wMat.texId = whiteTex_; wMat.cr = 0.72f; wMat.cg = 0.75f; wMat.cb = 0.80f; wMat.ca = 1.0f; }
+            a.wingMeshes.resize(ws.size());
+            for (size_t wi = 0; wi < ws.size(); wi++)
+            {
+                a.wingMeshes[wi].build((int)wi, ws[wi], wMat);
+                a.wingMeshes[wi].update(ws[wi], nodes);
+                syncDynMeshGPU(a.wingMeshes[wi].dynVerts, a.wingMeshes[wi].indices, a.wingMeshes[wi].vbo, a.wingMeshes[wi].ibo, a.wingMeshes[wi].gpuInited);
+            }
+        }
+        const auto& abs = a.sim.airbrakeStates();
+        if (!abs.empty())
+        {
+            ogremesh::SubMatInfo abMat = !isHiddenMat ? subM : resolveMaterial(a, "tracks/transred");
+            if (abMat.ca <= 0.01f) { abMat = ogremesh::SubMatInfo{}; abMat.texId = whiteTex_; abMat.cr = 0.65f; abMat.cg = 0.25f; abMat.cb = 0.20f; abMat.ca = 1.0f; }
+            a.airbrakeMeshes.resize(abs.size());
+            for (size_t ai = 0; ai < abs.size(); ai++)
+            {
+                a.airbrakeMeshes[ai].build((int)ai, abs[ai].def, abMat);
+                a.airbrakeMeshes[ai].update(abs[ai], nodes);
+                syncDynMeshGPU(a.airbrakeMeshes[ai].dynVerts, a.airbrakeMeshes[ai].indices, a.airbrakeMeshes[ai].vbo, a.airbrakeMeshes[ai].ibo, a.airbrakeMeshes[ai].gpuInited);
+            }
+        }
+    }
     if (a.usesRenderdash)
     {
         if (!a.sim.tachoMaterial().empty())
@@ -2555,6 +2590,15 @@ void Game::pollMapLoad()
         actors_[i].sim.drag_mode = cfg_.rorDrag ? mini::RigSim::DRAG_ROR : mini::RigSim::DRAG_AREA;
         actors_[i].sim.steer_mode = (mini::RigSim::SteerMode)cfg_.steerMode;
         actors_[i].sim.init(actors_[i].model, tf, baseX + (float)i * 3.8f, baseZ, cfg_.spawnEngineOn, terrain_.loaded ? terrain_.startYaw : 0.0f);
+        actors_[i].aeroThrottle = 0.0f; actors_[i].airbrakeState = 0.0f;
+        auto loadAfl = [&](const std::string& af) {
+            if (af.empty()) return;
+            std::string aflTxt;
+            if (ReadModAsset(actors_[i].entry, af, aflTxt)) actors_[i].sim.loadAirfoilData(af, aflTxt);
+        };
+        for (const auto& w : actors_[i].model.wings) loadAfl(w.airfoil_name);
+        for (const auto& ap : actors_[i].model.aeroprops) loadAfl(ap.airfoil_name);
+        loadAfl(actors_[i].model.fusedrag_airfoil);
         actors_[i].unstable = false;
     }
     loadMapWaypoints();
@@ -2585,6 +2629,15 @@ bool Game::selectMap(int mapIdx)
         actors_[i].sim.drag_mode = cfg_.rorDrag ? mini::RigSim::DRAG_ROR : mini::RigSim::DRAG_AREA;
         actors_[i].sim.steer_mode = (mini::RigSim::SteerMode)cfg_.steerMode;
         actors_[i].sim.init(actors_[i].model, tf, (float)i * 3.8f, 0.0f, cfg_.spawnEngineOn);
+        actors_[i].aeroThrottle = 0.0f; actors_[i].airbrakeState = 0.0f;
+        auto loadAfl = [&](const std::string& af) {
+            if (af.empty()) return;
+            std::string aflTxt;
+            if (ReadModAsset(actors_[i].entry, af, aflTxt)) actors_[i].sim.loadAirfoilData(af, aflTxt);
+        };
+        for (const auto& w : actors_[i].model.wings) loadAfl(w.airfoil_name);
+        for (const auto& ap : actors_[i].model.aeroprops) loadAfl(ap.airfoil_name);
+        loadAfl(actors_[i].model.fusedrag_airfoil);
         actors_[i].unstable = false;
     }
     loadMapWaypoints();
@@ -2687,12 +2740,15 @@ bool Game::spawnVehicle(size_t index, bool addToScene, rorai::AIMode aiMode, int
     a.sim.drag_mode = cfg_.rorDrag ? mini::RigSim::DRAG_ROR : mini::RigSim::DRAG_AREA;
     a.sim.steer_mode = (mini::RigSim::SteerMode)cfg_.steerMode;
     a.sim.init(a.model, terrain_.loaded ? &terrain_.field : nullptr, spawnX, spawnZ, cfg_.spawnEngineOn, terrain_.loaded ? terrain_.startYaw : 0.0f);
-    for (const auto& w : a.model.wings)
-        if (!w.airfoil_name.empty())
-        {
-            std::string aflTxt;
-            if (ReadModAsset(a.entry, w.airfoil_name, aflTxt)) a.sim.loadAirfoilData(w.airfoil_name, aflTxt);
-        }
+    auto loadAfl = [&](const std::string& af) {
+        if (af.empty()) return;
+        std::string aflTxt;
+        if (ReadModAsset(a.entry, af, aflTxt)) a.sim.loadAirfoilData(af, aflTxt);
+    };
+    for (const auto& w : a.model.wings) loadAfl(w.airfoil_name);
+    for (const auto& ap : a.model.aeroprops) loadAfl(ap.airfoil_name);
+    loadAfl(a.model.fusedrag_airfoil);
+    a.aeroThrottle = 0.0f; a.airbrakeState = 0.0f;
     loadActorAssets(a);
     a.audioId = sound_.registerActor(a.entry, a.model);
     a.prevGear = a.sim.gear();
@@ -2820,8 +2876,13 @@ void Game::layout()
         const Actor* act = actors_.empty() ? nullptr : &actors_[activeActor_];
         if (act && act->sim.isAircraft())
         {
-            btns_.push_back({{m, H_ - m - S * 2.05f - pad * 0.6f, S, S * 0.85f}, "DN", B_ELEV_DN, ST_ACCENT});
-            btns_.push_back({{m + S + pad * 0.8f, H_ - m - S * 2.05f - pad * 0.6f, S, S * 0.85f}, "UP", B_ELEV_UP, ST_ACCENT});
+            float ey = H_ - m - S * 2.05f - pad * 0.6f;
+            float eh = S * 0.85f;
+            btns_.push_back({{m, ey, S, eh}, "DN", B_ELEV_DN, ST_ACCENT});
+            btns_.push_back({{m + S + pad * 0.8f, ey, S, eh}, "UP", B_ELEV_UP, ST_ACCENT});
+            float ry = ey - eh * 0.82f - pad * 0.45f;
+            btns_.push_back({{m, ry, S, eh * 0.78f}, "RUD <", B_RUD_L, ST_GEAR});
+            btns_.push_back({{m + S + pad * 0.8f, ry, S, eh * 0.78f}, "RUD >", B_RUD_R, ST_GEAR});
         }
         btns_.push_back({applyHudSlot(HS_LEFT,  {m, H_ - m - S, S, S}), "<", B_LEFT, ST_DEFAULT});
         btns_.push_back({applyHudSlot(HS_RIGHT, {m + S + pad * 0.8f, H_ - m - S, S, S}), ">", B_RIGHT, ST_DEFAULT});
@@ -2958,6 +3019,7 @@ void Game::layout()
                 addCtrl("HI / LO", B_TCASE_LO, ST_DEFAULT);
             }
             if (act->sim.isAircraft()) {
+                addCtrl(act->sim.aeroIgnition() ? "AERO IGN: ON" : "AERO IGN: OFF", B_AERO_IGN, act->sim.aeroIgnition() ? ST_GAS : ST_DANGER);
                 char flLbl[24]; std::snprintf(flLbl, sizeof(flLbl), "FLAPS: %d", act->sim.controls.flap_step);
                 addCtrl(flLbl, B_FLAPS, act->sim.controls.flap_step > 0 ? ST_ACCENT : ST_DEFAULT);
                 addCtrl(act->airbrakeState > 0.1f ? "AIRBRK: ON" : "AIRBRK: OFF", B_AIRBRAKE, act->airbrakeState > 0.1f ? ST_HAND : ST_DEFAULT);
@@ -3429,7 +3491,16 @@ void Game::buttonPressed(int id)
             act.sim.init(act.model, terrain_.loaded ? &terrain_.field : nullptr, sx, sz, cfg_.spawnEngineOn, terrain_.loaded ? terrain_.startYaw : 0.0f);
             act.unstable = false; accum_ = 0;
             act.prevGear = act.sim.gear();
+            act.aeroThrottle = 0.0f; act.airbrakeState = 0.0f;
             act.starterTimer = cfg_.spawnEngineOn ? 0.55f : 0.0f;
+            auto loadAfl = [&](const std::string& af) {
+                if (af.empty()) return;
+                std::string aflTxt;
+                if (ReadModAsset(act.entry, af, aflTxt)) act.sim.loadAirfoilData(af, aflTxt);
+            };
+            for (const auto& w : act.model.wings) loadAfl(w.airfoil_name);
+            for (const auto& ap : act.model.aeroprops) loadAfl(ap.airfoil_name);
+            loadAfl(act.model.fusedrag_airfoil);
             grabNode_ = -1; hoverNode_ = -1; grabTouchId_ = -1; holdGrab_ = false; camSmoothInit_ = false;
         }
         break;
@@ -3643,6 +3714,7 @@ void Game::buttonPressed(int id)
     case B_FLAPS: if (!actors_.empty()) { int& fs = actors_[activeActor_].sim.controls.flap_step; fs = (fs + 1) % 6; } break;
     case B_AIRBRAKE: if (!actors_.empty()) { float& ab = actors_[activeActor_].airbrakeState; ab = (ab > 0.1f) ? 0.0f : 1.0f; } break;
     case B_REVERSER: if (!actors_.empty()) actors_[activeActor_].sim.controls.reverser = !actors_[activeActor_].sim.controls.reverser; break;
+    case B_AERO_IGN: if (!actors_.empty()) actors_[activeActor_].sim.toggleAeroIgnition(); break;
     case B_CTRL_TOG: showCtrlPanel_ = !showCtrlPanel_; break;
     case B_CMD_TOG: showCmdPanel_ = !showCmdPanel_; cmdPage_ = 0; break;
     case B_CMD_PREV: if (cmdPage_ > 0) cmdPage_--; break;
@@ -3925,7 +3997,7 @@ void Game::touch(int id, int action, float x, float y)
                 }
             }
             else if (t.btn != B_GAS && t.btn != B_BRAKE && t.btn != B_HAND && t.btn != B_LEFT && t.btn != B_RIGHT &&
-                     t.btn != B_HORN && t.btn != B_ENG_START && t.btn != B_CLUTCH && t.btn != B_ELEV_UP && t.btn != B_ELEV_DN && t.btn != B_RAD_ACT && t.btn != B_RAD_CAR && !(t.btn >= B_CMD_HOLD_BASE && t.btn <= B_CMD_HOLD_BASE + 96))
+                     t.btn != B_HORN && t.btn != B_ENG_START && t.btn != B_CLUTCH && t.btn != B_ELEV_UP && t.btn != B_ELEV_DN && t.btn != B_RUD_L && t.btn != B_RUD_R && t.btn != B_RAD_ACT && t.btn != B_RAD_CAR && !(t.btn >= B_CMD_HOLD_BASE && t.btn <= B_CMD_HOLD_BASE + 96))
                 buttonPressed(t.btn);
         }
         return;
@@ -4114,7 +4186,7 @@ void Game::updateControls()
 {
     if (actors_.empty()) return;
     mini::Controls ctl; bool gas = false, brake = false, left = false, right = false, hand = false;
-    bool starterHeld = false, clutchHeld = false, elevUp = false, elevDn = false;
+    bool starterHeld = false, clutchHeld = false, elevUp = false, elevDn = false, rudL = false, rudR = false;
     actors_[activeActor_].sim.clearCommandInputs();
     for (auto& kv : touches_)
     {
@@ -4131,6 +4203,8 @@ void Game::updateControls()
             else if (b.id == B_CLUTCH) clutchHeld = true;
             else if (b.id == B_ELEV_UP) elevUp = true;
             else if (b.id == B_ELEV_DN) elevDn = true;
+            else if (b.id == B_RUD_L) rudL = true;
+            else if (b.id == B_RUD_R) rudR = true;
             else if (b.id >= B_CMD_HOLD_BASE && b.id <= B_CMD_HOLD_BASE + 96)
                 actors_[activeActor_].sim.setCommandInput(b.id - B_CMD_HOLD_BASE, 1.0f);
         }
@@ -4158,21 +4232,24 @@ void Game::updateControls()
     Actor& curAct = actors_[activeActor_];
     if (curAct.sim.isAircraft())
     {
-        if (gas)   curAct.aeroThrottle = std::min(1.0f, curAct.aeroThrottle + 0.015f);
-        if (brake) curAct.aeroThrottle = std::max(0.0f, curAct.aeroThrottle - 0.025f);
+        if (gas)   curAct.aeroThrottle = std::min(1.0f, curAct.aeroThrottle + 0.012f);
+        if (brake) curAct.aeroThrottle = std::max(0.0f, curAct.aeroThrottle - 0.018f);
+        ctl.brake = (brake && curAct.aeroThrottle <= 0.02f) ? 1.0f : 0.0f;
         ctl.aero_throttle = curAct.aeroThrottle;
         ctl.airbrake = curAct.airbrakeState;
         ctl.reverser = curAct.sim.controls.reverser;
         ctl.flap_step = curAct.sim.controls.flap_step;
         ctl.aileron = ctl.steer;
-        ctl.rudder = ctl.steer * 0.5f;
+        float manRud = (rudR ? 1.0f : 0.0f) - (rudL ? 1.0f : 0.0f);
+        ctl.rudder = (std::fabs(manRud) > 0.01f) ? manRud : (ctl.steer * 0.35f);
+        if (std::fabs(manRud) > 0.01f) ctl.steer = manRud;
         ctl.elevator = (elevUp ? 1.0f : 0.0f) - (elevDn ? 1.0f : 0.0f);
         if (cfg_.enableKeyboard)
         {
             if (keys_[19] || keys_[51]) ctl.elevator = -1.0f;
             if (keys_[20] || keys_[47]) ctl.elevator =  1.0f;
-            if (keys_[54]) ctl.rudder = -1.0f;
-            if (keys_[52]) ctl.rudder =  1.0f;
+            if (keys_[54]) { ctl.rudder = -1.0f; ctl.steer = -1.0f; }
+            if (keys_[52]) { ctl.rudder =  1.0f; ctl.steer =  1.0f; }
         }
     }
     else if (curAct.sim.isBoat())
@@ -5168,6 +5245,20 @@ void Game::drawScene(double dt)
             fl.update(nodes);
             for (auto& fs : fl.subs) syncDynMeshGPU(fs.dynVerts, fs.indices, fs.vbo, fs.ibo, fs.gpuInited);
         }
+        {
+            const auto& ws = a.sim.wingStates();
+            for (size_t wi = 0; wi < a.wingMeshes.size() && wi < ws.size(); wi++)
+            {
+                a.wingMeshes[wi].update(ws[wi], nodes);
+                syncDynMeshGPU(a.wingMeshes[wi].dynVerts, a.wingMeshes[wi].indices, a.wingMeshes[wi].vbo, a.wingMeshes[wi].ibo, a.wingMeshes[wi].gpuInited);
+            }
+            const auto& abs = a.sim.airbrakeStates();
+            for (size_t ai = 0; ai < a.airbrakeMeshes.size() && ai < abs.size(); ai++)
+            {
+                a.airbrakeMeshes[ai].update(abs[ai], nodes);
+                syncDynMeshGPU(a.airbrakeMeshes[ai].dynVerts, a.airbrakeMeshes[ai].indices, a.airbrakeMeshes[ai].vbo, a.airbrakeMeshes[ai].ibo, a.airbrakeMeshes[ai].gpuInited);
+            }
+        }
         for (auto& pr : a.props) pr.update(a.sim, (float)dt);
         for (size_t wi = 0; wi < a.wheelMeshes.size() && wi < a.sim.wheels().size(); wi++)
         {
@@ -5190,6 +5281,12 @@ void Game::drawScene(double dt)
         };
 
         drawSubmesh3D(a);
+        for (const auto& wg : a.wingMeshes)
+            if (!wg.mat.transparent && wg.vbo && wg.ibo && !wg.indices.empty())
+                drawMatSub(wg.vbo, wg.ibo, (int)wg.indices.size(), wg.mat, mvp_, nullptr, 1.0f);
+        for (const auto& ab : a.airbrakeMeshes)
+            if (ab.vbo && ab.ibo && !ab.indices.empty())
+                drawMatSub(ab.vbo, ab.ibo, (int)ab.indices.size(), ab.mat, mvp_, nullptr, 1.0f);
         for (size_t wi = 0; wi < a.wheelMeshes.size(); wi++)
         {
             if (!a.wheelHasMesh[wi]) continue;
@@ -5214,7 +5311,7 @@ void Game::drawScene(double dt)
                 if (!fs.mat.transparent)
                     drawMatSub(fs.vbo, fs.ibo, (int)fs.indices.size(), fs.mat, mvp_, nullptr, 1.0f);
         for (const auto& pr : a.props)
-        if (isCamVis(pr.def.cam_mode))
+        if (pr.visible && isCamVis(pr.def.cam_mode))
         {
             float pMvp[16]; mul4(mvp_, pr.modelMat, pMvp);
             for (const auto& ps : pr.subs)
@@ -5267,8 +5364,11 @@ void Game::drawScene(double dt)
             for (const auto& fs : fl.subs)
                 if (fs.mat.transparent)
                     drawMatSubT(fs.vbo, fs.ibo, (int)fs.indices.size(), fs.mat, mvp_, nullptr);
+        for (const auto& wg : a.wingMeshes)
+            if (wg.mat.transparent && wg.vbo && wg.ibo && !wg.indices.empty())
+                drawMatSubT(wg.vbo, wg.ibo, (int)wg.indices.size(), wg.mat, mvp_, nullptr);
         for (const auto& pr : a.props)
-        if (isCamVis(pr.def.cam_mode))
+        if (pr.visible && isCamVis(pr.def.cam_mode))
         {
             float pMvp[16]; mul4(mvp_, pr.modelMat, pMvp);
             for (const auto& ps : pr.subs)
@@ -5514,6 +5614,36 @@ void Game::updateAudio(double dt)
         if (sc > 0.0f) c.screechVal = sc / 4.2f;
         a.sim.consumeDamageAudio(c.creakVal, c.breakVal);
 
+        if (a.sim.isBoat() && !c.hasEng)
+        {
+            c.isBoat = true;
+            c.boatThrottle = (a.sim.controls.brake > 0.1f) ? a.sim.controls.brake : a.sim.controls.throttle;
+        }
+        {
+            const auto& aps = a.sim.aeroPropStates();
+            const auto& tjs = a.sim.turbojetStates();
+            int ai = 0;
+            for (const auto& ap : aps)
+            {
+                if (ai >= 8) break;
+                c.aeroIgn[ai] = ap.ignition && !ap.failed;
+                c.aeroAb[ai] = false;
+                c.aeroRpm[ai] = ap.rpm;
+                c.aeroThr[ai] = a.sim.controls.aero_throttle;
+                ai++;
+            }
+            for (const auto& tj : tjs)
+            {
+                if (ai >= 8) break;
+                c.aeroIgn[ai] = tj.ignition && !tj.failed;
+                c.aeroAb[ai] = tj.afterburner;
+                c.aeroRpm[ai] = tj.rpm_pc;
+                c.aeroThr[ai] = a.sim.controls.aero_throttle;
+                ai++;
+            }
+            c.numAero = ai;
+        }
+
         sound_.applyActorFrame(a.audioId, c);
     }
 }
@@ -5603,6 +5733,15 @@ void Game::drawRadialMenu()
 void Game::drawDrive(double dt)
 {
     if (actors_.empty()) { state_ = MENU; sound_.setDriveActive(false); return; }
+    if (mapLoading_.load() || mapUploading_)
+    {
+        sound_.setDriveActive(false);
+        bool ru = cfg_.langRu;
+        char lb[160];
+        std::snprintf(lb, sizeof(lb), "%s %d%%", mapUploading_ ? (ru ? "Загрузка карты в GPU..." : "Uploading map to GPU...") : (ru ? "Загрузка карты..." : "Loading map..."), mapLoadPct_.load());
+        text((W_ - textWidth(lb, 2.0f * sc_)) * 0.5f, H_ * 0.45f, lb, 2.0f * sc_, 0.85f, 0.96f, 1.0f);
+        return;
+    }
     updateControls();
     stepPhysics(dt);
     drawScene(dt);
@@ -5661,11 +5800,23 @@ void Game::drawDrive(double dt)
         }
         rightEdge = rxOff;
     }
+    if (cur.sim.isAircraft())
+    {
+        float altM = cur.sim.nodes().empty() ? 0.0f : cur.sim.nodes()[0].pos.y;
+        std::snprintf(b, sizeof(b), "THR %.0f%% | RPM %.0f%% | IAS %.0f kt | ALT %.0fm | FLP %d%s%s",
+                      cur.aeroThrottle * 100.0f, cur.sim.aeroRpmPc(0), cur.sim.airspeedKnots(), altM,
+                      cur.sim.controls.flap_step,
+                      cur.sim.aeroIgnition() ? "" : " | IGN OFF",
+                      cur.sim.aeroAfterburner() ? " | AB" : "");
+        float aw = textWidth(b, 1.25f * sc_);
+        rect((W_ - aw) * 0.5f - 8 * sc_, m + 26 * sc_, aw + 16 * sc_, 18 * sc_, 0.04f, 0.07f, 0.12f, 0.72f);
+        text((W_ - aw) * 0.5f, m + 28 * sc_, b, 1.25f * sc_, cur.sim.aeroIgnition() ? 0.40f : 1.0f, cur.sim.aeroIgnition() ? 0.95f : 0.42f, cur.sim.aeroIgnition() ? 0.65f : 0.35f);
+    }
     if (cur.sim.brokenBeams() > 0)
     {
         std::snprintf(b, sizeof(b), "damage: %d beams broken", cur.sim.brokenBeams());
         float dw = textWidth(b, 1.15f * sc_);
-        text((W_ - dw) * 0.5f, m + 28 * sc_, b, 1.15f * sc_, 1.0f, 0.48f, 0.30f);
+        text((W_ - dw) * 0.5f, m + (cur.sim.isAircraft() ? 48.0f : 28.0f) * sc_, b, 1.15f * sc_, 1.0f, 0.48f, 0.30f);
     }
     {
         float topW = std::max(58.0f * sc_, 76.0f * sc_ * std::min(1.1f, cfg_.btnScale));

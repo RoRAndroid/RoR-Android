@@ -18,6 +18,7 @@ namespace mini {
 static const float kPhysicsDt = 0.0005f;
 static const float GRAVITY = -9.807f;
 static const float DEFAULT_DRAG = 0.05f;
+static const float kFlapAngles[6] = {0.0f, -0.07f, -0.17f, -0.33f, -0.67f, -1.0f};
 
 struct V3 { float x, y, z; };
 static inline V3 operator+(V3 a, V3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
@@ -28,6 +29,10 @@ static inline V3& operator-=(V3& a, V3 b) { a.x -= b.x; a.y -= b.y; a.z -= b.z; 
 static inline float dot(V3 a, V3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
 static inline V3 cross(V3 a, V3 b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
 static inline V3 norm(V3 a) { float l = std::sqrt(dot(a, a)); return l > 1e-6f ? a * (1.0f / l) : V3{0, 0, 0}; }
+static inline V3 rotAxisAngle(V3 v, V3 k, float rad) {
+    float c = std::cos(rad), sn = std::sin(rad);
+    return v * c + cross(k, v) * sn + k * (dot(k, v) * (1.0f - c));
+}
 
 struct ColTri
 {
@@ -146,12 +151,11 @@ struct TerrainField
         }
     }
 
-    float sampleSurface(float x, float z, float maxAboveTerrain) const
+    float sampleSurfaceBelow(float x, float z, float maxAllowedY, bool includeWater = true) const
     {
         float y = 0.0f; V3 n{0, 1, 0};
         sample(x, z, y, n);
-        if (hasWater && y < waterY) y = waterY;
-        float topLimit = y + maxAboveTerrain;
+        if (includeWater && hasWater && y < waterY) y = waterY;
         if (colW > 0 && colH > 0)
         {
             int cx = (int)std::floor((x - colMinX) / colCell);
@@ -162,7 +166,7 @@ struct TerrainField
                 for (int i = colStart[c]; i < colStart[c + 1]; i++)
                 {
                     const ColTri& t = colTris[colItems[i]];
-                    if (t.maxY > topLimit || std::fabs(t.n.y) < 0.25f) continue;
+                    if (t.minY > maxAllowedY || std::fabs(t.n.y) < 0.20f) continue;
                     if (x < t.minX || x > t.maxX || z < t.minZ || z > t.maxZ) continue;
                     float v0x = t.c.x - t.a.x, v0z = t.c.z - t.a.z;
                     float v1x = t.b.x - t.a.x, v1z = t.b.z - t.a.z;
@@ -177,10 +181,10 @@ struct TerrainField
                     float invD = 1.0f / denom;
                     float u = (dot11 * dot02 - dot01 * dot12) * invD;
                     float v = (dot00 * dot12 - dot01 * dot02) * invD;
-                    if (u >= -0.02f && v >= -0.02f && (u + v) <= 1.02f)
+                    if (u >= -0.01f && v >= -0.01f && (u + v) <= 1.01f)
                     {
                         float hy = t.a.y + u * (t.c.y - t.a.y) + v * (t.b.y - t.a.y);
-                        if (hy <= topLimit && hy > y) y = hy;
+                        if (hy <= maxAllowedY && hy > y) y = hy;
                     }
                 }
             }
@@ -188,29 +192,17 @@ struct TerrainField
         return y;
     }
 
-    float sampleTop(float x, float z, float maxAboveTerrain) const
+    float sampleSurface(float x, float z, float maxAboveTerrain) const
     {
         float y = 0.0f; V3 n{0, 1, 0};
         sample(x, z, y, n);
         if (hasWater && y < waterY) y = waterY;
-        float topLimit = y + maxAboveTerrain;
-        if (colW > 0 && colH > 0)
-        {
-            int cx = (int)std::floor((x - colMinX) / colCell);
-            int cz = (int)std::floor((z - colMinZ) / colCell);
-            if (cx >= 0 && cx < colW && cz >= 0 && cz < colH)
-            {
-                int c = cz * colW + cx;
-                for (int i = colStart[c]; i < colStart[c + 1]; i++)
-                {
-                    const ColTri& t = colTris[colItems[i]];
-                    if (t.maxY > topLimit || t.n.y < 0.25f) continue;
-                    if (x < t.minX || x > t.maxX || z < t.minZ || z > t.maxZ) continue;
-                    if (t.maxY > y) y = t.maxY;
-                }
-            }
-        }
-        return y;
+        return sampleSurfaceBelow(x, z, y + maxAboveTerrain, true);
+    }
+
+    float sampleTop(float x, float z, float maxAboveTerrain) const
+    {
+        return sampleSurface(x, z, maxAboveTerrain);
     }
 
     void sample(float x, float z, float& outY, V3& outNorm) const
@@ -256,6 +248,9 @@ struct SimNode
     bool loaded = false;
     bool override_mass = false;
     float friction = 1.0f;
+    float volume = 1.0f;
+    float surface = 1.0f;
+    float buoyancy = 66.0f;
     float override_weight = 0;
     float minimass = 50.0f;
     int lockgroup = -1;
@@ -275,6 +270,7 @@ struct SimBeam
     bool is_support = false;
     int shock_kind = 0; // 0=none, 1=SHOCK1, 2=SHOCK2, 3=SHOCK3
     int shock_idx = -1;
+    int shock_active = 0;
     float shortbound = 0.0f;
     float longbound = 4.0f;
     bool hydro = false;
@@ -325,6 +321,7 @@ struct SimTri
     int n0 = 0, n1 = 0, n2 = 0;
     float u0 = 0, v0 = 0, u1 = 0, v1 = 0, u2 = 0, v2 = 0;
     bool backmesh = false;
+    bool contact = false;
     bool buoyant = false;
     bool buoy_no_drag = false;
     bool buoy_only_drag = false;
@@ -364,8 +361,13 @@ struct SimAnim
         NONE = 0, STEERING_WHEEL, ACCEL, BRAKES, CLUTCH, PARKING,
         SPEEDO, TACHO, SHIFT_LR, SHIFT_BF, SEQ_SHIFT,
         GEAR_NEUTRAL, GEAR_REVERSE, GEAR_FORWARD, ROLL, PITCH, HEADING,
-        IGNITION, DIFFLOCK, TORQUE,
-        EVT_CONTACT, EVT_STARTER, EVT_LIGHTS, EVT_BLINK_L, EVT_BLINK_R, EVT_BLINK_HZ, EVT_BEACONS, EVT_PARKBRAKE
+        IGNITION, DIFFLOCK, TORQUE, TURBO, PERMANENT, SIGNALSTALK,
+        AIRSPEED, VVI, ALTIMETER_100K, ALTIMETER_10K, ALTIMETER_1K,
+        AOA, FLAP, AIR_BRAKE, AILERON, ELEVATOR, AIR_RUDDER,
+        BOAT_RUDDER, BOAT_THROTTLE,
+        AERO_THROTTLE, AERO_RPM, AERO_TORQUE, AERO_PITCH, AERO_STATUS,
+        EVT_CONTACT, EVT_STARTER, EVT_LIGHTS, EVT_BLINK_L, EVT_BLINK_R, EVT_BLINK_HZ, EVT_BEACONS, EVT_PARKBRAKE,
+        EVT_AIRBRAKE, EVT_FLAPS, EVT_REVERSER, EVT_HORN
     };
     enum Mode {
         ROT_X = 1, ROT_Y = 2, ROT_Z = 4,
@@ -379,6 +381,7 @@ struct SimAnim
     bool auto_animate = false;
     bool no_flip = false;
     bool bounce = false;
+    bool event_lock = false;
 };
 
 struct SimProp
@@ -395,6 +398,10 @@ struct SimProp
     char beacon_type = 0; // 0=none, 'b'=beacon, 'r'=redbeacon, 'p'=lightbar
     float br = 1.0f, bg = 0.5f, bb = 0.0f;
     int cam_mode = -2;
+    bool is_aero_spin = false;
+    bool is_aero_blade = false;
+    int aero_engine_idx = -1;
+    float aero_scale = 1.0f;
     std::vector<SimAnim> anims;
 };
 
@@ -438,13 +445,19 @@ struct SimAnimator
         F_ACCEL = 1u<<4, F_CLUTCH = 1u<<5, F_SPEEDO = 1u<<6, F_TACHO = 1u<<7,
         F_TURBO = 1u<<8, F_PARKING = 1u<<9, F_SHIFT_LR = 1u<<10, F_SHIFT_BF = 1u<<11,
         F_SEQ_SHIFT = 1u<<12, F_GEAR_SEL = 1u<<13, F_TORQUE = 1u<<14, F_DIFFLOCK = 1u<<15,
-        F_SHORT_LIM = 1u<<16, F_LONG_LIM = 1u<<17
+        F_SHORT_LIM = 1u<<16, F_LONG_LIM = 1u<<17,
+        F_VVI = 1u<<18, F_ALT_100K = 1u<<19, F_ALT_10K = 1u<<20, F_ALT_1K = 1u<<21,
+        F_AOA = 1u<<22, F_FLAP = 1u<<23, F_AIRBRAKE = 1u<<24,
+        F_BRUDDER = 1u<<25, F_BTHROTTLE = 1u<<26,
+        F_AERO_THROTTLE = 1u<<27, F_AERO_RPM = 1u<<28, F_AERO_TORQUE = 1u<<29,
+        F_AERO_PITCH = 1u<<30, F_AERO_STATUS = 1u<<31
     };
     int beam_idx = -1;
     uint32_t flags = 0;
     float factor = 0.0f;
     float short_limit = 0.0f;
     float long_limit = 0.0f;
+    int param = 0;
 };
 
 struct SimTrigger
@@ -452,7 +465,8 @@ struct SimTrigger
     enum Opts : uint32_t {
         O_CMD_STYLE = 1u<<0, O_START_DIS = 1u<<1, O_KEY_BLOCK = 1u<<2,
         O_TRIG_BLOCK = 1u<<3, O_INV_TRIG_BLOCK = 1u<<4, O_CONTINUOUS = 1u<<5,
-        O_ENGINE_TRIG = 1u<<6
+        O_ENGINE_TRIG = 1u<<6, O_CMD_SWITCH = 1u<<7, O_HOOK_UNLOCK = 1u<<8,
+        O_HOOK_LOCK = 1u<<9, O_CMD_BLOCKER = 1u<<10
     };
     int n1 = -1, n2 = -1;
     float refL = 1.0f;
@@ -591,7 +605,9 @@ struct SimAirfoil
             }
             cl[ia] = lval; cd[ia] = dval; cm[ia] = mval;
             lastIa = ia;
+            if (ia == 3600) break;
         }
+        if (lastIa < 0) initDefault();
     }
 
     void getParams(float a, float cratio, float cdef, float& ocl, float& ocd, float& ocm) const
@@ -616,6 +632,7 @@ struct SimAirfoil
 struct SimWing
 {
     int n[8] = {-1,-1,-1,-1,-1,-1,-1,-1};
+    float tex_coords[8] = {0,0, 1,0, 0,1, 1,1};
     char control = 'n';
     float chord_point = 0.5f, min_def = -20.0f, max_def = 20.0f, efficacy = 1.0f;
     std::string airfoil_name;
@@ -626,6 +643,7 @@ struct SimAirbrake
 {
     int ref = -1, nx = -1, ny = -1, nadd = -1;
     float ox = 0, oy = 0, oz = 0, width = 1.0f, height = 1.0f, max_ang = 45.0f, lift_k = 1.0f;
+    float tx1 = 0, ty1 = 0, tx2 = 1, ty2 = 1;
 };
 
 struct SimAeroProp
@@ -643,6 +661,7 @@ struct SimTurbojet
     int front = -1, back = -1, side = -1;
     bool reversible = false;
     float dry_thrust = 0.0f, wet_thrust = 0.0f, ref_len = 1.0f;
+    float front_diam = 0.8f, back_diam = 0.8f, nozzle_len = 0.8f;
 };
 
 struct SimScrewprop
@@ -690,6 +709,7 @@ struct RigModel
     std::vector<SimBeam> beams;
     std::vector<SimTri> submesh_tris;
     std::string submesh_material;
+    std::string submesh_groundmodel;
     std::vector<ManagedMat> managed_materials;
     std::vector<SimFlexbody> flexbodies;
     std::vector<SimProp> props;
@@ -729,6 +749,7 @@ struct RigModel
     bool alb_on = false; float alb_ratio = 1.0f, alb_minspeed = 0.5f, alb_pulse_time = 1.0f / 2000.0f;
     struct SimSoundSource { int node = 0; std::string template_name; };
     std::vector<SimShock> shocks;
+    bool has_active_shocks = false;
     std::vector<SimRailGroup> rail_groups;
     std::vector<SimSlideNode> slidenodes;
     std::vector<SimMaterialFlare> material_flares;
@@ -744,7 +765,9 @@ struct RigModel
     bool has_cruisecontrol = false; float cc_min_speed = 0.0f; int cc_autobrake = 0;
     bool has_speedlimiter = false; float max_speed_ms = 0.0f;
     bool has_fusedrag = false; float fusedrag_area_k = 0.0f;
-    float collision_range = 0.36f;
+    int fusedrag_front = -1, fusedrag_back = -1; float fusedrag_width = 0.0f; std::string fusedrag_airfoil;
+    float collision_range = 0.02f;
+    bool forward_commands = false, import_commands = false, rescuer = false;
     struct SimWheelDetacher { int wheel_id = -1; int detacher_group = 0; };
     std::vector<SimWheelDetacher> wheel_detachers;
     std::vector<SimWing> wings;
@@ -830,9 +853,9 @@ class RigSim
 public:
     enum DragMode { DRAG_AREA, DRAG_ROR };
     enum SteerMode { STEER_DIRECT = 0, STEER_ROR_SPEED = 1, STEER_PHYSICS_FFB = 2 };
-    struct N { V3 pos, vel, force; float mass; bool tyre; bool rim; bool immovable; bool no_ground_contact; bool cab_node; float friction; int lockgroup; bool is_contacter; std::string name; };
+    struct N { V3 pos, vel, force; float mass; bool tyre; bool rim; bool immovable; bool no_ground_contact; bool cab_node; float friction; float volume; float surface; float buoyancy; int lockgroup; bool is_contacter; std::string name; };
     struct B { int n1, n2; float k, d, L, ref; bool hydro, dir, speed; uint16_t aero_mix = 0; float hspeed;
-              bool is_rope = false, is_support = false; int shock_kind = 0, shock_idx = -1; float shortbound = 0.0f, longbound = 4.0f;
+              bool is_rope = false, is_support = false; int shock_kind = 0, shock_idx = -1, shock_active = 0; float shortbound = 0.0f, longbound = 4.0f;
               bool deformable = false, broken = false, disabled = false;
               int detacher_group = 0;
               float maxpos = 1e30f, maxneg = -1e30f, minmax = 1e30f, strength = 1e30f, plastic = 0, stress = 0; };
@@ -841,12 +864,48 @@ public:
               bool detached = false;
               float avg_speed = 0, last_retorque = 0, last_torque = 0, torque = 0, tc_coef = 1.0f, alb_coef = 1.0f, net_rp = 0.0f; };
 
+    struct WingRuntime
+    {
+        SimWing def;
+        float aoa = 0.0f, deflection = 0.0f, sref = 0.0f;
+        float lratio = 0.1f, rratio = 0.1f;
+        bool broken = false, breakable = true;
+        bool has_control = false, is_stabilator = false;
+        bool use_id = false, id_left = false;
+        float id_span = 0.0f, id_area = 0.0f;
+        std::vector<std::pair<int, float>> washes;
+    };
+    struct AeroPropRuntime
+    {
+        SimAeroProp def;
+        bool ignition = false, warmup = false, failed = false, reverse = false, use_blades = false;
+        float rpm = 0.0f, pitch = 0.0f, propwash = 0.0f, radius = 1.0f, torquedist = 1.0f;
+        float indicated_torque = 0.0f, max_torque = 0.0f, timer = 0.0f, warmup_start = 0.0f;
+        double rotenergy = 0.0;
+        int airfoil_idx = -1;
+        V3 axis{1, 0, 0};
+    };
+    struct TurbojetRuntime
+    {
+        SimTurbojet def;
+        bool ignition = false, warmup = false, failed = false, afterburner = false, reverse = false;
+        float rpm_pc = 0.0f, exhaust_vel = 0.0f, timer = 0.0f, warmup_start = 0.0f;
+        float area = 0.5f, radius = 0.4f;
+        V3 axis{1, 0, 0};
+    };
+    struct AirbrakeRuntime
+    {
+        SimAirbrake def;
+        float ratio = 0.0f;
+        float area = 1.0f;
+    };
+
     EngineParams engine;
     GroundModel ground;
     Controls controls;
     DragMode drag_mode = DRAG_AREA;
     SteerMode steer_mode = STEER_DIRECT;
-    bool course = true;
+    bool course = false;
     const TerrainField* terrain = nullptr;
     std::vector<Obstacle> obstacles;
 
@@ -861,28 +920,25 @@ public:
         nodes_.clear(); beams_.clear(); wheels_.clear(); submesh_tris_.clear();
         rest_pos_.clear(); rest_L_.clear();
         rack_bias_ = 0.0f; steer_rack_fb_ = 0.0f;
+        hydro_aileron_ = hydro_rudder_ = hydro_elevator_ = 0.0f;
+        stab_ratio_ = 0.0f; stab_req_ = 0; stab_sleep_ = 0.0f;
+        has_active_shocks_ = m.has_active_shocks;
         cine_tracks_.clear();
         cameras_ = m.cameras;
         tacho_mat_ = m.tacho_material; speedo_mat_ = m.speedo_material;
         cmd_beams_.clear(); cmd_states_.clear(); rotators_.clear(); cmd_pairs_ = m.command_pairs;
         std::memset(cmd_key_input_, 0, sizeof(cmd_key_input_));
         std::memset(cmd_key_val_, 0, sizeof(cmd_key_val_));
+        std::memset(cmd_key_blocked_, 0, sizeof(cmd_key_blocked_));
         hooks_.clear(); ropables_ = m.ropables; ties_.clear(); ropes_.clear();
         animators_.clear(); triggers_.clear();
         active_grab = GrabPin(); pinned_grabs.clear(); last_grab_force_ = 0.0f;
         total_mass_ = 0.0f; cmd_pump_work_ = 0.0f;
 
-        float shiftY = 0.0f;
-        if (terrain && terrain->active)
-        {
-            float gy = terrain->sampleTop(spawnX, spawnZ, 40.0f);
-            shiftY = gy + 0.08f;
-        }
-
         for (const SimNode& s : m.nodes)
         {
             float nm = (std::isfinite(s.mass) && s.mass > 0.01f) ? s.mass : 0.05f;
-            nodes_.push_back(N{{s.x + spawnX, s.y + shiftY, s.z + spawnZ}, {0, 0, 0}, {0, 0, 0}, nm, s.tyre, s.rim, s.immovable, s.no_ground_contact, false, s.friction, s.lockgroup, s.is_contacter, s.name});
+            nodes_.push_back(N{{s.x + spawnX, s.y, s.z + spawnZ}, {0, 0, 0}, {0, 0, 0}, nm, s.tyre, s.rim, s.immovable, s.no_ground_contact, false, s.friction, s.volume, s.surface, s.buoyancy, s.lockgroup, s.is_contacter, s.name});
             total_mass_ += nm;
         }
         if (total_mass_ < 100.0f) total_mass_ = 1000.0f;
@@ -895,7 +951,7 @@ public:
             if (b.is_virtual) continue;
             B nb{b.n1, b.n2, b.k, b.d, b.L, b.L, b.hydro, b.hydro_dir, b.hydro_speed_coupled, b.hydro_aero, b.hydro_speed};
             nb.is_rope = b.is_rope; nb.is_support = b.is_support;
-            nb.shock_kind = b.shock_kind; nb.shock_idx = b.shock_idx;
+            nb.shock_kind = b.shock_kind; nb.shock_idx = b.shock_idx; nb.shock_active = b.shock_active;
             nb.shortbound = b.shortbound; nb.longbound = b.longbound; nb.detacher_group = b.detacher_group;
             if (b.deformable)
             {
@@ -906,31 +962,163 @@ public:
             beams_.push_back(nb);
         }
         submesh_tris_ = m.submesh_tris;
-        wings_ = m.wings; airbrakes_ = m.airbrakes; aeroprops_ = m.aeroprops;
-        turbojets_ = m.turbojets; screwprops_ = m.screwprops;
+        screwprops_ = m.screwprops;
         cam_rails_ = m.cam_rails; col_boxes_ = m.col_boxes;
-        jet_rpm_.assign(turbojets_.size(), 0.0f); jet_failed_.assign(turbojets_.size(), false);
-        for (size_t ti = 0; ti < turbojets_.size(); ti++)
+        airfoils_.clear(); default_airfoil_.initDefault();
+        for (const SimTri& tr : submesh_tris_)
         {
-            const auto& tj = turbojets_[ti];
+            if (tr.contact || tr.buoyant || tr.buoy_no_drag || tr.buoy_only_drag)
+            {
+                if (tr.n0 >= 0 && tr.n0 < (int)nodes_.size()) nodes_[tr.n0].cab_node = true;
+                if (tr.n1 >= 0 && tr.n1 < (int)nodes_.size()) nodes_[tr.n1].cab_node = true;
+                if (tr.n2 >= 0 && tr.n2 < (int)nodes_.size()) nodes_[tr.n2].cab_node = true;
+            }
+        }
+        node_active_beams_.assign(nodes_.size(), 0);
+        std::vector<int> node_any_beams(nodes_.size(), 0);
+        for (const B& b : beams_)
+        {
+            if (!b.disabled && !b.broken) { node_any_beams[b.n1]++; node_any_beams[b.n2]++; }
+            if (!b.disabled && !b.broken && !b.is_rope && !b.is_support && b.shock_kind == 0)
+            { node_active_beams_[b.n1]++; node_active_beams_[b.n2]++; }
+        }
+
+        wings_.clear(); wings_.reserve(m.wings.size());
+        for (const SimWing& w : m.wings)
+        {
+            WingRuntime wr; wr.def = w;
+            wr.has_control = (w.control != 'n' && w.control != 'S' && w.control != 'T' && w.control != 'U' && w.control != 'V');
+            wr.is_stabilator = (w.control == 'S' || w.control == 'T' || w.control == 'U' || w.control == 'V');
+            V3 vx = nodes_[w.n[1]].pos - nodes_[w.n[0]].pos;
+            V3 vzl = nodes_[w.n[4]].pos - nodes_[w.n[0]].pos;
+            V3 vzr = nodes_[w.n[5]].pos - nodes_[w.n[1]].pos;
+            float s1 = 2.0f * std::sqrt(dot(cross(vx, vzl), cross(vx, vzl)));
+            float s2 = 2.0f * std::sqrt(dot(cross(vx, vzr), cross(vx, vzr)));
+            wr.sref = std::fmax(s1, s2); wr.sref = wr.sref * wr.sref * 1.15f;
+            float chordL = std::sqrt(dot(vzl, vzl)), chordR = std::sqrt(dot(vzr, vzr));
+            float thL = std::sqrt(dot(nodes_[w.n[2]].pos - nodes_[w.n[0]].pos, nodes_[w.n[2]].pos - nodes_[w.n[0]].pos));
+            float thR = std::sqrt(dot(nodes_[w.n[3]].pos - nodes_[w.n[1]].pos, nodes_[w.n[3]].pos - nodes_[w.n[1]].pos));
+            wr.lratio = (chordL > 1e-4f) ? (thL / chordL) : 0.1f;
+            wr.rratio = (chordR > 1e-4f) ? (thR / chordR) : 0.1f;
+            wings_.push_back(std::move(wr));
+        }
+        if (!wings_.empty())
+        {
+            auto wingArea = [&](const WingRuntime& wr) {
+                V3 ref = nodes_[wr.def.n[0]].pos, x = nodes_[wr.def.n[1]].pos, y = nodes_[wr.def.n[4]].pos, aref = nodes_[wr.def.n[5]].pos;
+                V3 c1 = cross(x - ref, y - ref), c2 = cross(x - aref, y - aref);
+                return (std::sqrt(dot(c1, c1)) + std::sqrt(dot(c2, c2))) * 0.5f;
+            };
+            int firstIdx = 0; float areaAcc = wingArea(wings_[0]);
+            for (int wi = 1; wi < (int)wings_.size(); wi++)
+            {
+                if (wings_[wi].def.n[1] != wings_[wi - 1].def.n[0])
+                {
+                    V3 spv = nodes_[wings_[firstIdx].def.n[1]].pos - nodes_[wings_[wi - 1].def.n[0]].pos;
+                    float span = std::sqrt(dot(spv, spv));
+                    if (span > 0.1f && areaAcc > 0.05f)
+                    {
+                        wings_[firstIdx].use_id = true; wings_[firstIdx].id_span = span; wings_[firstIdx].id_area = areaAcc; wings_[firstIdx].id_left = false;
+                        wings_[wi - 1].use_id = true;  wings_[wi - 1].id_span = span;  wings_[wi - 1].id_area = areaAcc;  wings_[wi - 1].id_left = true;
+                    }
+                    firstIdx = wi; areaAcc = wingArea(wings_[wi]);
+                }
+                else areaAcc += wingArea(wings_[wi]);
+            }
+            int lastIdx = (int)wings_.size() - 1;
+            V3 spv = nodes_[wings_[firstIdx].def.n[1]].pos - nodes_[wings_[lastIdx].def.n[0]].pos;
+            float span = std::sqrt(dot(spv, spv));
+            if (span > 0.1f && areaAcc > 0.05f)
+            {
+                wings_[firstIdx].use_id = true; wings_[firstIdx].id_span = span; wings_[firstIdx].id_area = areaAcc; wings_[firstIdx].id_left = false;
+                wings_[lastIdx].use_id = true;  wings_[lastIdx].id_span = span;  wings_[lastIdx].id_area = areaAcc;  wings_[lastIdx].id_left = true;
+            }
+        }
+
+        aeroprops_.clear(); aeroprops_.reserve(m.aeroprops.size());
+        for (const SimAeroProp& ap : m.aeroprops)
+        {
+            AeroPropRuntime ar; ar.def = ap;
+            ar.ignition = start_engine; ar.warmup = false; ar.failed = false;
+            ar.rpm = start_engine ? 900.0f : 0.0f;
+            ar.pitch = (ap.is_piston && ap.pitch > 0.0f) ? ap.pitch : (start_engine ? 5.0f : 0.0f);
+            ar.max_torque = 9549.3f * ap.power_kw / 1000.0f;
+            if (ap.ref >= 0 && ap.axis >= 0 && ap.ref < (int)nodes_.size() && ap.axis < (int)nodes_.size())
+            {
+                ar.axis = norm(nodes_[ap.ref].pos - nodes_[ap.axis].pos);
+                if (ap.tips[0] >= 0 && ap.tips[1] >= 0 && ap.tips[0] < (int)nodes_.size() && ap.tips[1] < (int)nodes_.size())
+                {
+                    V3 r0 = nodes_[ap.ref].pos - nodes_[ap.tips[0]].pos;
+                    ar.radius = std::sqrt(dot(r0, r0));
+                    if (ar.radius > 0.05f && node_any_beams[ap.tips[0]] > 0 && node_any_beams[ap.tips[1]] > 0)
+                    {
+                        ar.use_blades = true;
+                        if (start_engine)
+                        {
+                            float omega = ar.rpm / 9.5492965f;
+                            for (int bi = 0; bi < ap.num_blades && bi < 4; bi++)
+                            {
+                                int ti = ap.tips[bi];
+                                if (ti >= 0 && ti < (int)nodes_.size())
+                                    nodes_[ti].vel += cross(ar.axis, nodes_[ti].pos - nodes_[ap.ref].pos) * omega;
+                            }
+                            ar.rotenergy = 0.5 * (double)ap.num_blades * (double)nodes_[ap.tips[0]].mass * (double)ar.radius * (double)ar.radius * (double)(omega * omega);
+                        }
+                    }
+                }
+                if (ap.couple >= 0 && ap.couple < (int)nodes_.size())
+                {
+                    V3 d = nodes_[ap.couple].pos - nodes_[ap.ref].pos;
+                    V3 proj = d - ar.axis * dot(d, ar.axis);
+                    ar.torquedist = std::fmax(0.25f, std::sqrt(dot(proj, proj)));
+                }
+            }
+            aeroprops_.push_back(std::move(ar));
+        }
+
+        for (int pi = 0; pi < (int)aeroprops_.size(); pi++)
+        {
+            const auto& ap = aeroprops_[pi];
+            if (ap.def.ref < 0 || ap.def.ref >= (int)nodes_.size()) continue;
+            V3 prop = nodes_[ap.def.ref].pos;
+            float pr = std::fmax(0.5f, ap.radius);
+            for (auto& w : wings_)
+            {
+                V3 wcent = (nodes_[w.def.n[0]].pos + nodes_[w.def.n[1]].pos) * 0.5f;
+                if (wcent.x > prop.x && wcent.x < prop.x + 15.0f && wcent.y > prop.y - pr && wcent.y < prop.y + pr)
+                {
+                    float wleft = nodes_[w.def.n[0]].pos.z, wright = nodes_[w.def.n[1]].pos.z;
+                    float aleft = std::fmin(wleft, prop.z + pr), aright = std::fmax(wright, prop.z - pr);
+                    if (aright < aleft && std::fabs(wleft - wright) > 0.05f)
+                        w.washes.push_back({pi, (aleft - aright) / (wleft - wright)});
+                }
+            }
+        }
+
+        turbojets_.clear(); turbojets_.reserve(m.turbojets.size());
+        for (const SimTurbojet& tj : m.turbojets)
+        {
+            TurbojetRuntime tr; tr.def = tj;
+            tr.ignition = start_engine; tr.warmup = false; tr.failed = false;
+            tr.rpm_pc = start_engine ? 20.0f : 0.0f;
+            tr.radius = std::fmax(0.1f, tj.back_diam * 0.5f);
+            tr.area = std::fmax(0.05f, 2.0f * 3.14159f * tr.radius * 0.6f * tr.radius * 0.6f);
             if (tj.front >= 0 && tj.back >= 0 && tj.front < (int)nodes_.size() && tj.back < (int)nodes_.size())
             {
                 V3 d = nodes_[tj.front].pos - nodes_[tj.back].pos;
-                turbojets_[ti].ref_len = std::sqrt(dot(d, d));
+                tr.def.ref_len = std::sqrt(dot(d, d));
+                tr.axis = (tr.def.ref_len > 1e-4f) ? (d * (1.0f / tr.def.ref_len)) : V3{1, 0, 0};
             }
+            turbojets_.push_back(std::move(tr));
         }
-        airfoils_.clear(); default_airfoil_.initDefault();
-        for (auto& w : wings_) w.airfoil_idx = -1;
-        for (const SimTri& tr : submesh_tris_)
+
+        airbrakes_.clear(); airbrakes_.reserve(m.airbrakes.size());
+        for (const SimAirbrake& ab : m.airbrakes)
         {
-            if (tr.n0 >= 0 && tr.n0 < (int)nodes_.size()) nodes_[tr.n0].cab_node = true;
-            if (tr.n1 >= 0 && tr.n1 < (int)nodes_.size()) nodes_[tr.n1].cab_node = true;
-            if (tr.n2 >= 0 && tr.n2 < (int)nodes_.size()) nodes_[tr.n2].cab_node = true;
+            AirbrakeRuntime ar; ar.def = ab; ar.ratio = 0.0f;
+            ar.area = std::fmax(0.05f, ab.width * ab.height * std::fmax(0.1f, ab.lift_k));
+            airbrakes_.push_back(ar);
         }
-        node_active_beams_.assign(nodes_.size(), 0);
-        for (const B& b : beams_)
-            if (!b.disabled && !b.broken && !b.is_rope && !b.is_support && b.shock_kind == 0)
-            { node_active_beams_[b.n1]++; node_active_beams_[b.n2]++; }
         rails_.clear(); slidenodes_.clear();
         for (const SimRailGroup& rg : m.rail_groups)
         {
@@ -979,6 +1167,9 @@ public:
         cc_active_ = false; cc_target_ = 0.0f;
         has_sl_ = m.has_speedlimiter; max_speed_ms_ = m.max_speed_ms;
         fusedrag_k_ = m.has_fusedrag ? m.fusedrag_area_k : 0.0f;
+        fusedrag_front_ = m.fusedrag_front; fusedrag_back_ = m.fusedrag_back;
+        fusedrag_width_ = m.fusedrag_width; fusedrag_airfoil_name_ = m.fusedrag_airfoil;
+        fusedrag_airfoil_idx_ = -1;
         collision_range_ = m.collision_range;
 
         cmd_states_.assign((size_t)std::max(0, m.num_command_states), CmdState{});
@@ -998,6 +1189,11 @@ public:
         for (const SimTrigger& st : m.triggers)
         {
             TrigState ts; ts.def = st; ts.disabled = (st.opts & SimTrigger::O_START_DIS) != 0;
+            if ((st.opts & SimTrigger::O_KEY_BLOCK) && !(st.opts & SimTrigger::O_TRIG_BLOCK) && !(st.opts & SimTrigger::O_INV_TRIG_BLOCK))
+            {
+                if (st.short_action >= 1 && st.short_action <= 96) cmd_key_blocked_[st.short_action] = true;
+                if (st.long_action >= 1 && st.long_action <= 96) cmd_key_blocked_[st.long_action] = true;
+            }
             triggers_.push_back(ts);
         }
         for (const SimHook& hk : m.hooks)
@@ -1119,9 +1315,11 @@ public:
                 }
                 if (cnt > 0) ctr = ctr * (1.0f / (float)cnt);
                 else ctr = {ox, oy, oz};
-                V3 d = V3{sc.x + spawnX, sc.y + shiftY, sc.z + spawnZ} - ctr;
+                V3 cpos = (ct.node_idx >= 0 && ct.node_idx < (int)nodes_.size())
+                          ? nodes_[ct.node_idx].pos : V3{sc.x + spawnX, sc.y, sc.z + spawnZ};
+                V3 d = cpos - ctr;
                 ct.lf = dot(d, F); ct.lu = dot(d, U); ct.lr = dot(d, R);
-                V3 dc = V3{sc.x + spawnX, sc.y + shiftY, sc.z + spawnZ} - V3{ox, oy, oz};
+                V3 dc = cpos - V3{ox, oy, oz};
                 float carLr = dot(dc, R), carLf = dot(dc, F);
                 ct.prio = (std::fabs(carLf) < 1.8f) ? ((std::fabs(carLr) > 0.12f && std::fabs(carLr) < 0.78f) ? 2 : (std::fabs(carLr) <= 0.12f ? 1 : 0)) : 0;
                 cine_tracks_.push_back(ct);
@@ -1130,8 +1328,28 @@ public:
                              [](const CineTrack& a, const CineTrack& b) { return a.prio > b.prio; });
             if (m.has_cinecam)
             {
-                V3 d{m.cinecam_x + spawnX - ox, m.cinecam_y + shiftY - oy, m.cinecam_z + spawnZ - oz};
+                V3 d{m.cinecam_x + spawnX - ox, m.cinecam_y - oy, m.cinecam_z + spawnZ - oz};
                 cine_lf_ = dot(d, F); cine_lu_ = dot(d, U); cine_lr_ = dot(d, R);
+            }
+        }
+
+        if (std::fabs(spawnYawDeg) > 1e-3f) rotateSpawnYaw(spawnYawDeg, spawnX, spawnZ);
+        placeOnSurface(spawnX, spawnZ);
+        if (!cine_tracks_.empty())
+        {
+            float ox2, oy2, oz2, fx2, fy2, fz2, ux2, uy2, uz2, rx2, ry2, rz2;
+            chassisFrame(ox2, oy2, oz2, fx2, fy2, fz2, ux2, uy2, uz2, rx2, ry2, rz2);
+            V3 F2{fx2, fy2, fz2}, U2{ux2, uy2, uz2}, R2{rx2, ry2, rz2};
+            for (auto& ct : cine_tracks_)
+            {
+                if (ct.node_idx >= 0 && ct.node_idx < (int)nodes_.size())
+                {
+                    V3 ctr{0, 0, 0}; int cnt = 0;
+                    for (int k = 0; k < 8; k++) if (ct.nodes[k] >= 0 && ct.nodes[k] < (int)nodes_.size()) { ctr += nodes_[ct.nodes[k]].pos; cnt++; }
+                    if (cnt > 0) ctr = ctr * (1.0f / (float)cnt); else ctr = {ox2, oy2, oz2};
+                    V3 d = nodes_[ct.node_idx].pos - ctr;
+                    ct.lf = dot(d, F2); ct.lu = dot(d, U2); ct.lr = dot(d, R2);
+                }
             }
         }
 
@@ -1144,8 +1362,44 @@ public:
         for (const N& n : nodes_) rest_pos_.push_back(n.pos);
         rest_L_.reserve(beams_.size());
         for (const B& b : beams_) rest_L_.push_back(b.L);
-        if (std::fabs(spawnYawDeg) > 1e-3f) rotateSpawnYaw(spawnYawDeg, spawnX, spawnZ);
         updateBounds();
+    }
+
+    void placeOnSurface(float refX, float refZ)
+    {
+        if (nodes_.empty()) return;
+        float minNodeY = 1e9f, maxNodeY = -1e9f;
+        for (const N& n : nodes_)
+        {
+            if (!n.no_ground_contact)
+            {
+                minNodeY = std::fmin(minNodeY, n.pos.y);
+                maxNodeY = std::fmax(maxNodeY, n.pos.y);
+            }
+        }
+        if (minNodeY > 1e8f) { minNodeY = 0.0f; maxNodeY = 1.0f; }
+        if (!terrain || !terrain->active)
+        {
+            float dy = 0.05f - minNodeY;
+            for (N& n : nodes_) if (!n.immovable) n.pos.y += dy;
+            return;
+        }
+        float baseGround = terrain->sampleSurfaceBelow(refX, refZ, terrain->sampleTop(refX, refZ, 40.0f) + 0.5f, true);
+        float verticalOffset = (baseGround + 0.06f) - minNodeY;
+        if (terrain->hasWater)
+        {
+            float wl = (terrain->waterY + 0.06f) - minNodeY;
+            if (wl > verticalOffset) verticalOffset = wl;
+        }
+        float maxLim = maxNodeY + verticalOffset + 1.5f;
+        for (const N& n : nodes_)
+        {
+            if (n.no_ground_contact) continue;
+            float gy = terrain->sampleSurfaceBelow(n.pos.x, n.pos.z, maxLim, false);
+            float need = (gy + 0.06f) - (n.pos.y + verticalOffset);
+            if (need > 0.0f) verticalOffset += need;
+        }
+        for (N& n : nodes_) if (!n.immovable) n.pos.y += verticalOffset;
     }
 
     void rotateSpawnYaw(float yawDeg, float ox, float oz)
@@ -1170,16 +1424,20 @@ public:
         forward(fx, fz);
 
         double rmsum = 0, rcx = 0, rcz = 0;
-        float minRestY = 1e9f;
+        float minRestY = 1e9f, maxRestY = -1e9f;
         for (size_t i = 0; i < nodes_.size(); i++)
         {
             rmsum += nodes_[i].mass;
             rcx += (double)nodes_[i].mass * rest_pos_[i].x;
             rcz += (double)nodes_[i].mass * rest_pos_[i].z;
-            if (!nodes_[i].no_ground_contact) minRestY = std::fmin(minRestY, rest_pos_[i].y);
+            if (!nodes_[i].no_ground_contact)
+            {
+                minRestY = std::fmin(minRestY, rest_pos_[i].y);
+                maxRestY = std::fmax(maxRestY, rest_pos_[i].y);
+            }
         }
         if (rmsum > 0) { rcx /= rmsum; rcz /= rmsum; }
-        if (minRestY > 1e8f) minRestY = 0.0f;
+        if (minRestY > 1e8f) { minRestY = 0.0f; maxRestY = 1.0f; }
 
         float rfx = -1.0f, rfz = 0.0f;
         int nf = (cam_center_ >= 0 && cam_back_ >= 0) ? cam_center_ : fback_front_;
@@ -1194,7 +1452,9 @@ public:
         float dyaw = std::atan2(fz, fx) - std::atan2(rfz, rfx);
         float c = std::cos(dyaw), s = std::sin(dyaw);
 
-        float maxTargetY = -1e9f;
+        float baseTargetY = (terrain && terrain->active) ? terrain->sampleSurfaceBelow(st.com_x, st.com_z, st.max_y + 1.0f, true) : 0.0f;
+        float maxLim = baseTargetY + (maxRestY - minRestY) + 1.5f;
+        float liftY = baseTargetY + 0.08f;
         std::vector<V3> nextPos(nodes_.size());
         for (size_t i = 0; i < nodes_.size(); i++)
         {
@@ -1205,12 +1465,10 @@ public:
             nextPos[i].y = rest_pos_[i].y - minRestY;
             if (!nodes_[i].no_ground_contact)
             {
-                float surfY = (terrain && terrain->active) ? terrain->sampleSurface(nextPos[i].x, nextPos[i].z, 250.0f) : 0.0f;
-                maxTargetY = std::fmax(maxTargetY, surfY - nextPos[i].y);
+                float surfY = (terrain && terrain->active) ? terrain->sampleSurfaceBelow(nextPos[i].x, nextPos[i].z, maxLim, true) : 0.0f;
+                liftY = std::fmax(liftY, (surfY + 0.08f) - nextPos[i].y);
             }
         }
-        if (maxTargetY < -1e8f) maxTargetY = 0.0f;
-        float liftY = maxTargetY + 0.12f;
 
         for (size_t i = 0; i < nodes_.size(); i++)
         {
@@ -1240,9 +1498,13 @@ public:
         for (const B& b : beams_)
             if (!b.disabled && !b.broken && !b.is_rope && !b.is_support && b.shock_kind == 0)
             { node_active_beams_[b.n1]++; node_active_beams_[b.n2]++; }
-        for (W& w : wheels_) { w.speed = 0; w.avg_speed = 0; w.last_retorque = 0; w.last_torque = 0; w.torque = 0; }
+        for (W& w : wheels_) { w.speed = 0; w.avg_speed = 0; w.last_retorque = 0; w.last_torque = 0; w.torque = 0; w.detached = false; }
         for (auto& cs : cmd_states_) cs = CmdState{};
+        for (auto& w : wings_) { w.broken = false; w.aoa = 0.0f; w.deflection = 0.0f; }
+        for (auto& ap : aeroprops_) { ap.failed = false; ap.rotenergy = 0.0; }
+        for (auto& tj : turbojets_) { tj.failed = false; }
         steer_rack_fb_ = 0.0f; rack_bias_ = 0.0f;
+        hydro_aileron_ = hydro_rudder_ = hydro_elevator_ = 0.0f;
         updateBounds();
     }
 
@@ -1267,15 +1529,21 @@ public:
             if (!n.no_ground_contact) minNodeY = std::fmin(minNodeY, n.pos.y);
         if (minNodeY > 1e8f) minNodeY = st.min_y;
 
-        float maxTargetY = -1e9f;
+        float maxNodeY = -1e9f;
+        for (const N& n : nodes_) if (!n.no_ground_contact) maxNodeY = std::fmax(maxNodeY, n.pos.y);
+        if (maxNodeY < -1e8f) maxNodeY = st.max_y;
+        float baseTarget = (terrain && terrain->active) ? terrain->sampleTop(wx, wz, 250.0f) : 0.0f;
+        float maxLim = baseTarget + (maxNodeY - minNodeY) + 2.0f;
+        float maxTargetY = baseTarget;
         for (const N& n : nodes_)
         {
+            if (n.no_ground_contact) continue;
             float nx = n.pos.x + dx, nz = n.pos.z + dz;
-            float surfY = (terrain && terrain->active) ? terrain->sampleSurface(nx, nz, 250.0f) : 0.0f;
+            float surfY = (terrain && terrain->active) ? terrain->sampleSurfaceBelow(nx, nz, maxLim, true) : 0.0f;
             float relY = n.pos.y - minNodeY;
             maxTargetY = std::fmax(maxTargetY, surfY - relY);
         }
-        float dy = (maxTargetY + 0.25f) - minNodeY;
+        float dy = (maxTargetY + 0.12f) - minNodeY;
         for (N& n : nodes_)
         {
             if (!n.immovable)
@@ -1337,6 +1605,17 @@ public:
             }
             steer_state_ = std::fmax(-1.0f, std::fmin(1.0f, steer_state_));
         }
+        auto stepAeroAxis = [&](float& st, float cmd) {
+            if (st != 0.0f || cmd != 0.0f) {
+                if (cmd != 0.0f) { st += (st > cmd ? -4.0f : 4.0f) * dt; }
+                if (st > dt) st -= dt; else if (st < -dt) st += dt; else st = 0.0f;
+                st = std::fmax(-1.0f, std::fmin(1.0f, st));
+            }
+        };
+        stepAeroAxis(hydro_aileron_, controls.aileron);
+        stepAeroAxis(hydro_rudder_, controls.rudder);
+        stepAeroAxis(hydro_elevator_, controls.elevator);
+
         if (blink_ == 1 || blink_ == 2)
         {
             if (std::fabs(steer_state_) > 0.25f) blink_autoreset_ = true;
@@ -1348,6 +1627,10 @@ public:
         const float waterY = useWater ? terrain->waterY : -1e9f;
 
         float bx0 = 1e9f, by0 = 1e9f, bz0 = 1e9f, bx1 = -1e9f, by1 = -1e9f, bz1 = -1e9f;
+        const bool hasBuoyCabs = useWater && anyBuoyCabs();
+        V3 fuseDragVec{0, 0, 0};
+        if (fusedrag_width_ > 0.0f && fusedrag_front_ >= 0 && fusedrag_front_ < (int)nodes_.size())
+            fuseDragVec = computeFuseDrag();
         for (N& n : nodes_)
         {
             if (!n.no_ground_contact)
@@ -1377,13 +1660,13 @@ public:
 
             n.force = V3{0.0f, n.mass * GRAVITY, 0.0f};
             float speed = approx_sqrt(dot(n.vel, n.vel));
-            n.force += n.vel * (-(drag_k_ + fusedrag_k_) * speed);
+            if (fusedrag_width_ > 0.0f) n.force += fuseDragVec;
+            else n.force += n.vel * (-(drag_k_ + fusedrag_k_) * speed);
 
-            if (useWater && n.pos.y < waterY)
+            if (useWater && n.pos.y < waterY && !hasBuoyCabs)
             {
-                float sub = std::fmin(waterY - n.pos.y, 1.5f);
-                n.force.y += n.mass * 13.5f * sub;
-                n.force -= n.vel * (n.mass * 2.2f + 1.8f * speed);
+                n.force -= n.vel * (10.0f * speed);
+                n.force.y += n.buoyancy;
             }
         }
         minX = bx0; minY = by0; minZ = bz0; maxX = bx1; maxY = by1; maxZ = bz1;
@@ -1426,6 +1709,33 @@ public:
         }
         obst_max_h_ = new_max_h;
 
+        if (has_active_shocks_)
+        {
+            if ((step_counter_ % 33) == 0)
+            {
+                stab_sleep_ -= dt * 33.0f;
+                float roll = chassisRollRad();
+                if (std::fabs(roll) > 0.2f) stab_sleep_ = -1.0f;
+                if (std::fabs(roll) > 0.01f && stab_sleep_ < 0.0f)
+                {
+                    if (roll > 0.0f && stab_req_ != -1) stab_req_ = 1;
+                    else if (roll < 0.0f && stab_req_ != 1) stab_req_ = -1;
+                    else { stab_req_ = 0; stab_sleep_ = 3.0f; }
+                }
+                else stab_req_ = 0;
+            }
+            if (stab_req_ != 0)
+            {
+                if ((stab_req_ == 1 && stab_ratio_ < 0.1f) || (stab_req_ == -1 && stab_ratio_ > -0.1f))
+                    stab_ratio_ += (float)stab_req_ * dt * 0.025f;
+                for (B& b : beams_)
+                {
+                    if (b.shock_active == 1) b.L = b.ref * (1.0f + stab_ratio_);
+                    else if (b.shock_active == -1) b.L = b.ref * (1.0f - stab_ratio_);
+                }
+            }
+        }
+
         if (!animators_.empty())
         {
             float cRoll = chassisRollRad(), cPitch = chassisPitchRad();
@@ -1435,24 +1745,56 @@ public:
                 B& b = beams_[an.beam_idx];
                 if (b.broken || b.disabled) continue;
                 float cstate = 0.0f; int div = 0;
-                if (an.flags & SimAnimator::F_BRAKES)   { cstate += brake_in_; div++; }
-                if (an.flags & SimAnimator::F_ACCEL)    { cstate += acc_; div++; }
-                if (an.flags & SimAnimator::F_CLUTCH)   { cstate += (1.0f - clutch()); div++; }
-                if (an.flags & SimAnimator::F_PARKING)  { cstate += (controls.handbrake ? 1.0f : 0.0f); div++; }
-                if (an.flags & SimAnimator::F_SPEEDO)   { cstate += (wheel_speed_ * 3.6f / std::fmax(10.0f, speedo_max_kph_)); div++; }
-                if (an.flags & SimAnimator::F_TACHO)    { cstate += (has_eng_ ? eng_.rpm() / std::fmax(100.0f, eng_.maxRpm()) : 0.0f); div++; }
-                if (an.flags & SimAnimator::F_AIRSPEED) { cstate += std::hypot(nodes_[0].vel.x, nodes_[0].vel.z) * 1.94384f / 100.0f; div++; }
-                if (an.flags & SimAnimator::F_ROLL)     { cstate += cRoll; div++; }
-                if (an.flags & SimAnimator::F_PITCH)    { cstate += cPitch; div++; }
-                if (an.flags & SimAnimator::F_TORQUE)   { cstate += std::fmin(1.0f, std::fabs(engineTorque()) / 2000.0f); div++; }
+                if (an.flags & SimAnimator::F_BRAKES)   { cstate -= brake_in_; div++; }
+                if (an.flags & SimAnimator::F_ACCEL)    { cstate -= (acc_ + 0.06f); div++; }
+                if (an.flags & SimAnimator::F_CLUTCH)   { cstate -= std::fabs(1.0f - clutch()); div++; }
+                if (an.flags & SimAnimator::F_PARKING)  { cstate -= (controls.handbrake ? 1.0f : 0.0f); div++; }
+                if (an.flags & SimAnimator::F_SPEEDO)   { cstate -= (wheel_speed_ * 3.6f / std::fmax(10.0f, speedo_max_kph_)) * 3.0f; div++; }
+                if (an.flags & SimAnimator::F_TACHO)    { cstate -= (has_eng_ ? eng_.rpm() / std::fmax(100.0f, eng_.maxRpm()) : 0.0f); div++; }
+                if (an.flags & SimAnimator::F_TURBO)    { cstate -= (has_eng_ ? eng_.turboPsi() * 3.34f / 67.0f : 0.0f); div++; }
+                if (an.flags & SimAnimator::F_AIRSPEED) { cstate -= airspeedKnots() / 100.0f; div++; }
+                if (an.flags & SimAnimator::F_VVI)      { cstate -= std::fmax(-1.0f, std::fmin(1.0f, (nodes_[0].vel.y * 196.85f) / 6000.0f)); div++; }
+                if (an.flags & SimAnimator::F_ALT_1K)   { float al = nodes_[0].pos.y * 1.1811f / 360.0f; cstate -= (al - std::floor(al)); div++; }
+                if (an.flags & SimAnimator::F_ALT_10K)  { float al = nodes_[0].pos.y * 1.1811f / 3600.0f; cstate -= std::fmin(1.0f, al - std::floor(al)); div++; }
+                if (an.flags & SimAnimator::F_ALT_100K) { float al = nodes_[0].pos.y * 1.1811f / 36000.0f; cstate -= std::fmin(1.0f, al); div++; }
+                if (an.flags & SimAnimator::F_AOA)      { float ao = (wings_.size() > 4 && airspeedKnots() >= 10.0f) ? (wings_[4].aoa / 25.0f) : 0.0f; cstate -= std::fmax(-1.0f, std::fmin(1.0f, ao)); div++; }
+                if (an.flags & SimAnimator::F_FLAP)     { cstate = kFlapAngles[std::max(0, std::min(5, controls.flap_step))]; div++; }
+                if (an.flags & SimAnimator::F_AIRBRAKE) { cstate -= controls.airbrake; div++; }
+                if (an.flags & SimAnimator::F_BRUDDER)  { cstate += controls.rudder; div++; }
+                if (an.flags & SimAnimator::F_BTHROTTLE){ cstate += (controls.reverse ? -controls.throttle : controls.throttle); div++; }
+                if (an.flags & SimAnimator::F_ROLL)     { cstate += (cRoll * 57.29578f) / 180.0f; div++; }
+                if (an.flags & SimAnimator::F_PITCH)    { cstate += (cPitch * 57.29578f) / 90.0f; div++; }
+                if (an.flags & SimAnimator::F_TORQUE)   { cstate -= std::fmin(1.0f, std::fabs(engineTorque()) / 2000.0f); div++; }
                 if (an.flags & SimAnimator::F_DIFFLOCK) { cstate += (anyDiffLocked() ? 1.0f : 0.0f); div++; }
                 if (an.flags & SimAnimator::F_SHIFT_LR) { int g = gear(); cstate += (g == 0 ? -0.5f : (g < 0 ? 1.0f : -(float)((g - 1) / 2))); div++; }
                 if (an.flags & SimAnimator::F_SHIFT_BF) { int g = gear(); cstate += (g < 0 ? 1.0f : (g == 0 ? 0.5f : (float)(g % 2))); div++; }
-                if (an.flags & SimAnimator::F_SEQ_SHIFT || (an.flags & SimAnimator::F_GEAR_SEL)) { cstate += (float)gear() / 6.0f; div++; }
+                if (an.flags & SimAnimator::F_SEQ_SHIFT || (an.flags & SimAnimator::F_GEAR_SEL)) { cstate -= (float)(gear() + 2) / 6.0f; div++; }
+                if (an.flags & (SimAnimator::F_AERO_THROTTLE | SimAnimator::F_AERO_RPM | SimAnimator::F_AERO_TORQUE | SimAnimator::F_AERO_PITCH | SimAnimator::F_AERO_STATUS))
+                {
+                    if (an.flags & SimAnimator::F_AERO_THROTTLE) { cstate -= controls.aero_throttle; div++; }
+                    if (an.flags & SimAnimator::F_AERO_RPM) {
+                        float pc = aeroRpmPc(an.param);
+                        float ang = (pc < 60.0f) ? (-5.0f + pc * 1.9167f) : ((pc < 110.0f) ? (110.0f + (pc - 60.0f) * 4.075f) : 314.0f);
+                        cstate -= ang / 314.0f; div++;
+                    }
+                    if ((an.flags & SimAnimator::F_AERO_TORQUE) && an.param >= 0 && an.param < (int)aeroprops_.size()) {
+                        const auto& ap = aeroprops_[an.param];
+                        cstate = (ap.max_torque > 1.0f) ? ((100.0f * ap.indicated_torque / ap.max_torque) / 120.0f) : 0.0f; div++;
+                    }
+                    if ((an.flags & SimAnimator::F_AERO_PITCH) && an.param >= 0 && an.param < (int)aeroprops_.size()) {
+                        cstate = aeroprops_[an.param].pitch / 120.0f; div++;
+                    }
+                    if (an.flags & SimAnimator::F_AERO_STATUS) {
+                        bool ign = aeroIgnitionAt(an.param), fail = aeroFailedAt(an.param);
+                        cstate = fail ? 1.0f : (ign ? 0.5f : 0.0f); div++;
+                    }
+                }
                 if (div > 0) cstate /= (float)div;
-                if ((an.flags & SimAnimator::F_SHORT_LIM) && cstate < -an.short_limit) cstate = -an.short_limit;
-                if ((an.flags & SimAnimator::F_LONG_LIM)  && cstate >  an.long_limit)  cstate =  an.long_limit;
-                b.L = std::fmax(0.05f, b.ref * (1.0f - cstate * an.factor));
+                cstate = std::fmax(-1.0f, std::fmin(1.0f, cstate));
+                float factor = 1.0f - cstate * an.factor;
+                if (an.flags & SimAnimator::F_SHORT_LIM) factor = std::fmax(1.0f - an.short_limit, factor);
+                if (an.flags & SimAnimator::F_LONG_LIM)  factor = std::fmin(1.0f + an.long_limit, factor);
+                b.L = std::fmax(0.05f, b.ref * factor);
             }
         }
 
@@ -1468,20 +1810,20 @@ public:
             if (b.dir) { cstate += steer_state_; div++; }
             if (b.aero_mix)
             {
-                if (b.aero_mix & 1u)   { cstate += controls.aileron; div++; }
-                if (b.aero_mix & 2u)   { cstate += controls.rudder; div++; }
-                if (b.aero_mix & 4u)   { cstate += controls.elevator; div++; }
-                if (b.aero_mix & 8u)   { cstate += controls.aileron + controls.elevator; div += 2; }
-                if (b.aero_mix & 16u)  { cstate += -controls.aileron + controls.elevator; div += 2; }
-                if (b.aero_mix & 32u)  { cstate += controls.aileron + controls.rudder; div += 2; }
-                if (b.aero_mix & 64u)  { cstate += -controls.aileron + controls.rudder; div += 2; }
-                if (b.aero_mix & 128u) { cstate += controls.elevator + controls.rudder; div += 2; }
-                if (b.aero_mix & 256u) { cstate += -controls.elevator + controls.rudder; div += 2; }
+                if (b.aero_mix & 1u)   { cstate += hydro_aileron_; div++; }
+                if (b.aero_mix & 2u)   { cstate += hydro_rudder_; div++; }
+                if (b.aero_mix & 4u)   { cstate += hydro_elevator_; div++; }
+                if (b.aero_mix & 8u)   { cstate += hydro_aileron_ + hydro_elevator_; div++; }
+                if (b.aero_mix & 16u)  { cstate += -hydro_aileron_ + hydro_elevator_; div++; }
+                if (b.aero_mix & 32u)  { cstate += hydro_aileron_ + hydro_rudder_; div++; }
+                if (b.aero_mix & 64u)  { cstate += -hydro_aileron_ + hydro_rudder_; div++; }
+                if (b.aero_mix & 128u) { cstate += hydro_elevator_ + hydro_rudder_; div++; }
+                if (b.aero_mix & 256u) { cstate += -hydro_elevator_ + hydro_rudder_; div++; }
             }
             if (div)
             {
                 cstate = std::fmax(-1.0f, std::fmin(1.0f, cstate)) / (float)div;
-                b.L = b.ref * (1.0f - cstate * b.hspeed);
+                b.L = std::fmax(0.05f, b.ref * (1.0f - cstate * b.hspeed));
             }
         }
 
@@ -1501,8 +1843,8 @@ public:
             if (b.shock_kind == 1)
             {
                 float interp_ratio = 0.0f;
-                if (diff > b.longbound * b.L) interp_ratio = diff - b.longbound * b.L;
-                else if (diff < -b.shortbound * b.L) interp_ratio = -diff - b.shortbound * b.L;
+                if (diff > b.longbound * b.L) interp_ratio = std::fmin(1.0f, diff - b.longbound * b.L);
+                else if (diff < -b.shortbound * b.L) interp_ratio = std::fmin(1.0f, -diff - b.shortbound * b.L);
                 if (interp_ratio != 0.0f)
                 {
                     float ts = (b.shock_idx >= 0 && b.shock_idx < (int)shocks_.size()) ? shocks_[b.shock_idx].sbd_spring : 9000000.0f;
@@ -1590,6 +1932,14 @@ public:
                 if (diff > b.L * b.longbound) { b.broken = true; b.disabled = true; broken_++; continue; }
             }
             else if (b.is_rope && diff < 0.0f) { kk = 0.0f; dd *= 0.1f; }
+
+            float mEff = (a.immovable && c.immovable) ? 1e6f
+                       : (a.immovable ? c.mass : (c.immovable ? a.mass : (a.mass * c.mass) / std::fmax(0.02f, a.mass + c.mass)));
+            float kLim = 0.42f * mEff / (dt * dt);
+            float dLim = 0.35f * mEff / dt;
+            if (kk > kLim) kk = kLim;
+            if (dd > dLim) dd = dLim;
+
             float slen = -kk * diff - dd * v;
             b.stress = slen;
             if (b.deformable)
@@ -1597,7 +1947,7 @@ public:
                 float len = std::fabs(slen);
                 if (len > b.minmax)
                 {
-                    if (b.k != 0.0f && b.shock_kind != 1)
+                    if (b.k != 0.0f && b.shock_kind == 0 && !b.hydro && !b.is_rope && !b.is_support)
                     {
                         if (slen > b.maxpos && diff < 0.0f)
                         {
@@ -1635,6 +1985,7 @@ public:
                         if (cabProt) { b.strength = 2.0f * b.minmax; }
                         else
                         {
+                            pending_break_ = std::fmax(pending_break_, 0.5f * kk * diff * diff);
                             b.broken = true; b.disabled = true; broken_++; slen = 0.0f;
                             if (!b.is_rope && !b.is_support && b.shock_kind == 0)
                             {
@@ -1655,20 +2006,20 @@ public:
         {
             int dg = pending_detach_grp_; pending_detach_grp_ = 0;
             for (B& db : beams_)
-                if (db.detacher_group == dg && !db.broken) { db.broken = true; db.disabled = true; broken_++; }
+                if (std::abs(db.detacher_group) == std::abs(dg) && !db.broken) { db.broken = true; db.disabled = true; broken_++; }
             for (W& dw : wheels_)
                 if (dw.detacher_group == dg) { dw.detached = true; dw.prop = 0; dw.braked = false; dw.braking = 0; }
         }
         if (!slidenodes_.empty()) updateSlideNodes(dt);
 
-        if (!cmd_beams_.empty() || !rotators_.empty()) calcCommands(dt);
+        if (!cmd_beams_.empty() || !rotators_.empty() || !triggers_.empty()) calcCommands(dt);
 
         tyre_slip_avg_ = tyre_slip_avg_ * 0.992f + step_tyre_slip_ * 0.008f;
         step_tyre_slip_ = 0.0f;
         step_counter_++;
         if (has_eng_) { driveInputs(dt); calcDifferentials(dt); calcWheels(dt); eng_.update(dt, (step_counter_ % 33) == 0); }
         else applyWheels(dt);
-        if (!wings_.empty() || !airbrakes_.empty() || !aeroprops_.empty() || !turbojets_.empty() || !screwprops_.empty() || useWater)
+        if (!wings_.empty() || !airbrakes_.empty() || !aeroprops_.empty() || !turbojets_.empty() || !screwprops_.empty() || hasBuoyCabs)
             stepAeroAndMarine(dt, useWater ? waterY : -1e9f, useWater);
     }
 
@@ -1679,10 +2030,13 @@ public:
         double msum = 0, mx = 0, my = 0, mz = 0, vx = 0, vz = 0;
         for (const N& n : nodes_)
         {
-            if (!std::isfinite(n.pos.x) || !std::isfinite(n.pos.y) || !std::isfinite(n.pos.z)) s.finite = false;
+            if (!std::isfinite(n.pos.x) || !std::isfinite(n.pos.y) || !std::isfinite(n.pos.z) ||
+                std::fabs(n.pos.x) > 1e6f || std::fabs(n.pos.y) > 1e6f || std::fabs(n.pos.z) > 1e6f) s.finite = false;
+            float spd = std::sqrt(dot(n.vel, n.vel));
+            if (!std::isfinite(spd) || spd > 6860.0f) s.finite = false;
             s.min_y = std::fmin(s.min_y, n.pos.y); s.max_y = std::fmax(s.max_y, n.pos.y);
             if (!n.tyre) s.min_chassis_y = std::fmin(s.min_chassis_y, n.pos.y);
-            s.max_speed = std::fmax(s.max_speed, std::sqrt(dot(n.vel, n.vel)));
+            s.max_speed = std::fmax(s.max_speed, spd);
             msum += n.mass; mx += (double)n.mass * n.pos.x; my += (double)n.mass * n.pos.y; mz += (double)n.mass * n.pos.z;
             vx += (double)n.mass * n.vel.x; vz += (double)n.mass * n.vel.z;
         }
@@ -1817,6 +2171,9 @@ public:
     float activeGrabForce() const { return last_grab_force_; }
     float totalMass() const { return total_mass_; }
     float steerState() const { return steer_state_; }
+    float hydroAileron() const { return hydro_aileron_; }
+    float hydroRudder() const { return hydro_rudder_; }
+    float hydroElevator() const { return hydro_elevator_; }
     size_t wheelCount() const { return wheels_.size(); }
     const std::vector<W>& wheels() const { return wheels_; }
     const std::vector<SimTri>& submeshTris() const { return submesh_tris_; }
@@ -1837,6 +2194,66 @@ public:
     void toggleContact() { if (has_eng_) eng_.toggleContact(); }
     void setStarter(bool s) { if (has_eng_) eng_.setStarter(s); }
     void quickStartEngine() { if (has_eng_ && !eng_.running()) eng_.startEngine(); }
+
+    void toggleAeroIgnition() { setAeroIgnition(!aeroIgnition()); }
+    void setAeroIgnition(bool on)
+    {
+        for (auto& ap : aeroprops_) { ap.ignition = on; if (on && !ap.failed && ap.rpm < 200.0f) { ap.warmup = true; ap.warmup_start = ap.timer; } }
+        for (auto& tj : turbojets_) { tj.ignition = on; if (on && !tj.failed && tj.rpm_pc < 15.0f) { tj.warmup = true; tj.warmup_start = tj.timer; } }
+    }
+    bool aeroIgnition() const
+    {
+        for (const auto& ap : aeroprops_) if (ap.ignition) return true;
+        for (const auto& tj : turbojets_) if (tj.ignition) return true;
+        return false;
+    }
+    bool aeroIgnitionAt(int idx) const
+    {
+        int nAp = (int)aeroprops_.size();
+        if (idx >= 0 && idx < nAp) return aeroprops_[idx].ignition;
+        int ti = idx - nAp;
+        if (ti >= 0 && ti < (int)turbojets_.size()) return turbojets_[ti].ignition;
+        return aeroIgnition();
+    }
+    bool aeroFailedAt(int idx) const
+    {
+        int nAp = (int)aeroprops_.size();
+        if (idx >= 0 && idx < nAp) return aeroprops_[idx].failed;
+        int ti = idx - nAp;
+        if (ti >= 0 && ti < (int)turbojets_.size()) return turbojets_[ti].failed;
+        return false;
+    }
+    float aeroRpmPc(int idx = 0) const
+    {
+        int nAp = (int)aeroprops_.size();
+        if (idx >= 0 && idx < nAp) return aeroprops_[idx].rpm * 0.1f;
+        int ti = idx - nAp;
+        if (ti >= 0 && ti < (int)turbojets_.size()) return turbojets_[ti].rpm_pc;
+        if (!aeroprops_.empty()) return aeroprops_[0].rpm * 0.1f;
+        if (!turbojets_.empty()) return turbojets_[0].rpm_pc;
+        return 0.0f;
+    }
+    float aeroRpm(int idx = 0) const
+    {
+        if (idx >= 0 && idx < (int)aeroprops_.size()) return aeroprops_[idx].rpm;
+        int ti = idx - (int)aeroprops_.size();
+        if (ti >= 0 && ti < (int)turbojets_.size()) return turbojets_[ti].rpm_pc;
+        return 0.0f;
+    }
+    bool aeroAfterburner() const { for (const auto& tj : turbojets_) if (tj.afterburner) return true; return false; }
+    float airspeedKnots() const
+    {
+        if (nodes_.empty()) return 0.0f;
+        float gsKt = std::sqrt(dot(nodes_[0].vel, nodes_[0].vel)) * 1.94384f;
+        float alt = nodes_[0].pos.y;
+        float ap = 101325.0f * std::pow(std::fmax(0.1f, 1.0f - 0.0065f * alt / 288.15f), 5.24947f);
+        float rho = ap * 0.0000120896f;
+        return gsKt * std::sqrt(std::fmax(0.05f, rho / 1.225f));
+    }
+    const std::vector<WingRuntime>& wingStates() const { return wings_; }
+    const std::vector<AeroPropRuntime>& aeroPropStates() const { return aeroprops_; }
+    const std::vector<TurbojetRuntime>& turbojetStates() const { return turbojets_; }
+    const std::vector<AirbrakeRuntime>& airbrakeStates() const { return airbrakes_; }
 
     int netFirstWheelNode() const { return net_first_wheel_node_; }
     void applyNetworkState(float engRpm, float engForce, float engClutch, int gearVal, float hydroSteer,
@@ -2037,16 +2454,16 @@ public:
     {
         if (!turbojets_.empty() || !aeroprops_.empty() || !airbrakes_.empty()) return true;
         for (const auto& w : wings_)
-            if (w.control != 'n' && w.control != 'f' && w.control != 0) return true;
+            if (w.def.control != 'n' && w.def.control != 'f' && w.def.control != 0) return true;
         return false;
     }
     bool isBoat() const { return !screwprops_.empty(); }
-    const std::vector<SimWing>& wings() const { return wings_; }
     const std::vector<std::vector<int>>& colBoxes() const { return col_boxes_; }
     const std::vector<std::vector<int>>& camRails() const { return cam_rails_; }
 
     void loadAirfoilData(const std::string& name, const std::string& aflText)
     {
+        if (name.empty()) return;
         int idx = -1;
         for (size_t i = 0; i < airfoils_.size(); i++)
             if (airfoils_[i].name == name) { idx = (int)i; break; }
@@ -2057,175 +2474,403 @@ public:
             airfoils_.push_back(std::move(af));
         }
         for (auto& w : wings_)
-            if (w.airfoil_name == name) w.airfoil_idx = idx;
+            if (w.def.airfoil_name == name) w.def.airfoil_idx = idx;
+        for (auto& ap : aeroprops_)
+            if (ap.def.airfoil_name == name) ap.airfoil_idx = idx;
+        if (fusedrag_airfoil_name_ == name) fusedrag_airfoil_idx_ = idx;
     }
 
     void stepAeroAndMarine(float dt, float waterY, bool hasWater)
     {
         if (nodes_.empty()) return;
-        if (hasWater)
+
+        if (hasWater && anyBuoyCabs())
         {
-            const float rhoW = 1000.0f;
+            auto computeVolume = [](V3 o, V3 a, V3 b, V3 c) {
+                return dot(a - o, cross(b - o, c - o)) / 6.0f;
+            };
+            auto pressureSub = [&](V3 a, V3 b, V3 c, V3 vel, bool noDrag, bool onlyDrag) -> V3 {
+                V3 normal = cross(b - a, c - a);
+                float surf = std::sqrt(dot(normal, normal));
+                if (surf < 1e-5f) return {0, 0, 0};
+                normal = normal * (1.0f / surf);
+                surf *= 0.5f;
+                float vol = 0.0f;
+                if (!onlyDrag)
+                {
+                    V3 ap = a + normal * ((waterY - a.y) * 9810.0f);
+                    V3 bp = b + normal * ((waterY - b.y) * 9810.0f);
+                    V3 cp = c + normal * ((waterY - c.y) * 9810.0f);
+                    V3 ctd = (a + b + c + ap + bp + cp) * (1.0f / 6.0f);
+                    vol += computeVolume(ctd, a, b, c);
+                    vol += computeVolume(ctd, a, ap, bp);
+                    vol += computeVolume(ctd, a, bp, b);
+                    vol += computeVolume(ctd, b, bp, cp);
+                    vol += computeVolume(ctd, b, cp, c);
+                    vol += computeVolume(ctd, c, cp, ap);
+                    vol += computeVolume(ctd, c, ap, a);
+                    vol += computeVolume(ctd, ap, cp, bp);
+                }
+                V3 drg{0, 0, 0};
+                if (!noDrag)
+                {
+                    float vell = std::sqrt(dot(vel, vel));
+                    if (vell > 0.01f)
+                    {
+                        float dn = dot(normal, vel * (1.0f / vell));
+                        float cosaoa = std::fabs(dn);
+                        drg = normal * (-500.0f * surf * vell * vell * cosaoa);
+                        if (dn < 0.0f) drg = drg * -1.0f;
+                    }
+                }
+                return normal * vol + drg;
+            };
+            auto pressureForce = [&](V3 a, V3 b, V3 c, V3 vel, bool noDrag, bool onlyDrag) -> V3 {
+                if (a.y > waterY && b.y > waterY && c.y > waterY) return {0, 0, 0};
+                if (a.y > waterY || b.y > waterY || c.y > waterY)
+                {
+                    if (a.y < waterY && b.y > waterY && c.y > waterY)
+                        return pressureSub(a, a + (b - a) * ((waterY - a.y) / (b.y - a.y)), a + (c - a) * ((waterY - a.y) / (c.y - a.y)), vel, noDrag, onlyDrag);
+                    if (b.y < waterY && c.y > waterY && a.y > waterY)
+                        return pressureSub(b, b + (c - b) * ((waterY - b.y) / (c.y - b.y)), b + (a - b) * ((waterY - b.y) / (a.y - b.y)), vel, noDrag, onlyDrag);
+                    if (c.y < waterY && a.y > waterY && b.y > waterY)
+                        return pressureSub(c, c + (a - c) * ((waterY - c.y) / (a.y - c.y)), c + (b - c) * ((waterY - c.y) / (b.y - c.y)), vel, noDrag, onlyDrag);
+                    if (a.y > waterY && b.y < waterY && c.y < waterY)
+                    {
+                        V3 tb = a + (b - a) * ((waterY - a.y) / (b.y - a.y));
+                        V3 tc = a + (c - a) * ((waterY - a.y) / (c.y - a.y));
+                        return pressureSub(tb, b, tc, vel, noDrag, onlyDrag) + pressureSub(tc, b, c, vel, noDrag, onlyDrag);
+                    }
+                    if (b.y > waterY && c.y < waterY && a.y < waterY)
+                    {
+                        V3 tc = b + (c - b) * ((waterY - b.y) / (c.y - b.y));
+                        V3 ta = b + (a - b) * ((waterY - b.y) / (a.y - b.y));
+                        return pressureSub(tc, c, ta, vel, noDrag, onlyDrag) + pressureSub(ta, c, a, vel, noDrag, onlyDrag);
+                    }
+                    if (c.y > waterY && a.y < waterY && b.y < waterY)
+                    {
+                        V3 ta = c + (a - c) * ((waterY - c.y) / (a.y - c.y));
+                        V3 tb = c + (b - c) * ((waterY - c.y) / (b.y - c.y));
+                        return pressureSub(ta, a, tb, vel, noDrag, onlyDrag) + pressureSub(tb, a, b, vel, noDrag, onlyDrag);
+                    }
+                    return {0, 0, 0};
+                }
+                return pressureSub(a, b, c, vel, noDrag, onlyDrag);
+            };
             for (const SimTri& t : submesh_tris_)
             {
                 if (!t.buoyant && !t.buoy_no_drag && !t.buoy_only_drag) continue;
-                V3& p0 = nodes_[t.n0].pos; V3& p1 = nodes_[t.n1].pos; V3& p2 = nodes_[t.n2].pos;
-                if (p0.y > waterY && p1.y > waterY && p2.y > waterY) continue;
-                V3 ctr = (p0 + p1 + p2) * (1.0f / 3.0f);
-                float sub = waterY - ctr.y;
-                if (sub <= 0.0f) sub = 0.25f * std::fmax(0.0f, waterY - std::fmin(p0.y, std::fmin(p1.y, p2.y)));
-                if (sub <= 0.0f) continue;
-                V3 cr = cross(p1 - p0, p2 - p0);
-                float dblA = std::sqrt(dot(cr, cr));
-                if (dblA < 1e-6f) continue;
-                V3 nrm = cr * (1.0f / dblA);
-                float area = dblA * 0.5f;
+                V3 a = nodes_[t.n0].pos, b = nodes_[t.n1].pos, c = nodes_[t.n2].pos;
+                if (a.y > waterY && b.y > waterY && c.y > waterY) continue;
+                V3 m = (a + b + c) * (1.0f / 3.0f);
+                V3 mab = (a + b) * 0.5f, mbc = (b + c) * 0.5f, mca = (c + a) * 0.5f;
                 V3 vel = (nodes_[t.n0].vel + nodes_[t.n1].vel + nodes_[t.n2].vel) * (1.0f / 3.0f);
-                V3 f{0, 0, 0};
-                if (!t.buoy_only_drag)
-                {
-                    float fn = std::fmin(35000.0f, rhoW * 9.807f * std::fmin(sub, 3.0f) * area);
-                    if (nrm.y < 0.0f) f -= nrm * fn;
-                    else f.y += fn * 0.35f;
-                }
-                if (!t.buoy_no_drag)
-                {
-                    float sp = std::sqrt(dot(vel, vel));
-                    f -= vel * (std::fmin(8000.0f, 0.5f * rhoW * area * 0.06f * sp));
-                }
-                V3 f3 = f * (1.0f / 3.0f);
-                nodes_[t.n0].force += f3; nodes_[t.n1].force += f3; nodes_[t.n2].force += f3;
+                nodes_[t.n0].force += pressureForce(a, mab, m, vel, t.buoy_no_drag, t.buoy_only_drag) + pressureForce(a, m, mca, vel, t.buoy_no_drag, t.buoy_only_drag);
+                nodes_[t.n1].force += pressureForce(b, mbc, m, vel, t.buoy_no_drag, t.buoy_only_drag) + pressureForce(b, m, mab, vel, t.buoy_no_drag, t.buoy_only_drag);
+                nodes_[t.n2].force += pressureForce(c, mca, m, vel, t.buoy_no_drag, t.buoy_only_drag) + pressureForce(c, m, mbc, vel, t.buoy_no_drag, t.buoy_only_drag);
             }
         }
 
         for (const SimScrewprop& sp : screwprops_)
         {
             if (sp.prop < 0 || sp.back < 0 || sp.top < 0) continue;
-            if (!hasWater || nodes_[sp.prop].pos.y > waterY + 0.15f) continue;
-            V3 dir = norm(nodes_[sp.prop].pos - nodes_[sp.back].pos);
-            V3 up = norm(nodes_[sp.top].pos - nodes_[sp.prop].pos);
-            if (dot(dir, dir) < 0.5f || dot(up, up) < 0.5f) continue;
-            float rAng = controls.rudder * 0.61f;
-            float c = std::cos(rAng), s = std::sin(rAng);
-            V3 tdir = dir * c + cross(up, dir) * s + up * (dot(up, dir) * (1.0f - c));
-            float thr = controls.throttle * sp.power;
-            if (controls.reverse || controls.brake > 0.1f) thr = -(controls.brake > 0.1f ? controls.brake : controls.throttle) * sp.power * 0.65f;
+            if (!hasWater || nodes_[sp.prop].pos.y > waterY) continue;
+            V3 dir = norm(nodes_[sp.back].pos - nodes_[sp.prop].pos);
+            V3 rudaxis = norm(nodes_[sp.prop].pos - nodes_[sp.top].pos);
+            if (dot(dir, dir) < 0.5f || dot(rudaxis, rudaxis) < 0.5f) continue;
+            if (controls.reverse || controls.brake > 0.1f) dir = dir * -1.0f;
+            float thr = (controls.brake > 0.1f ? controls.brake : controls.throttle) * sp.power;
+            V3 tdir = rotAxisAngle(dir, rudaxis, controls.rudder * 0.785398f);
             nodes_[sp.prop].force += tdir * thr;
+        }
+
+        for (AirbrakeRuntime& ab : airbrakes_)
+        {
+            ab.ratio = controls.airbrake;
+            if (ab.ratio <= 0.001f || ab.def.ref < 0 || ab.def.nx < 0 || ab.def.ny < 0) continue;
+            float alt = nodes_[ab.def.ref].pos.y;
+            float ap = 101325.0f * std::pow(std::fmax(0.1f, 1.0f - 0.0065f * alt / 288.15f), 5.24947f);
+            float rho = ap * 0.0000120896f;
+            V3 wind = nodes_[ab.def.ref].vel * -1.0f;
+            float wspeed = std::sqrt(dot(wind, wind));
+            V3 drag = wind * (1.2f * ab.area * std::sin(std::fabs(ab.ratio * ab.def.max_ang / 57.3f)) * 0.5f * rho * wspeed / 4.0f);
+            nodes_[ab.def.ref].force += drag;
+            nodes_[ab.def.nx].force += drag;
+            nodes_[ab.def.ny].force += drag;
+            if (ab.def.nadd >= 0 && ab.def.nadd < (int)nodes_.size()) nodes_[ab.def.nadd].force += drag;
+        }
+
+        for (size_t i = 0; i < turbojets_.size(); i++)
+        {
+            TurbojetRuntime& tj = turbojets_[i];
+            if (tj.def.front < 0 || tj.def.back < 0) continue;
+            tj.timer += dt;
+            V3 ax = nodes_[tj.def.front].pos - nodes_[tj.def.back].pos;
+            float axlen = std::sqrt(dot(ax, ax));
+            if (axlen < 1e-4f) { tj.failed = true; tj.rpm_pc = 0.0f; continue; }
+            tj.axis = ax * (1.0f / axlen);
+            if (std::fabs(tj.def.ref_len - axlen) > 0.35f) { tj.rpm_pc = 0.0f; tj.failed = true; }
+
+            float warmupfactor = 1.0f;
+            if (tj.warmup)
+            {
+                warmupfactor = (tj.timer - tj.warmup_start) / 15.0f;
+                if (warmupfactor >= 1.0f) { warmupfactor = 1.0f; tj.warmup = false; }
+            }
+            if (tj.rpm_pc < 0.0f) tj.rpm_pc = 0.0f;
+            float torque = -tj.rpm_pc / 100.0f;
+            if (tj.rpm_pc < 100.0f && !tj.failed && tj.ignition)
+                torque += (0.2f + controls.aero_throttle * 0.8f) * warmupfactor;
+            tj.rpm_pc = std::fmax(0.0f, tj.rpm_pc + dt * torque * 30.0f);
+
+            float enginethrust = 0.0f;
+            if (!tj.failed && tj.ignition)
+            {
+                enginethrust = tj.def.dry_thrust * tj.rpm_pc / 100.0f;
+                tj.afterburner = (tj.def.wet_thrust > 0.0f && controls.aero_throttle > 0.95f && tj.rpm_pc > 80.0f);
+                if (tj.afterburner) enginethrust += (tj.def.wet_thrust - tj.def.dry_thrust);
+            }
+            else tj.afterburner = false;
+
+            tj.reverse = (controls.reverser && tj.def.reversible);
+            V3 thrVec = tj.axis * (enginethrust * 1000.0f);
+            if (tj.reverse) nodes_[tj.def.back].force -= thrVec;
+            else nodes_[tj.def.back].force += thrVec;
+            tj.exhaust_vel = enginethrust * 5.6f / tj.area;
+        }
+
+        static const float kTwistMap[5] = {2.0f, 6.0f, 10.0f, 19.0f, 32.0f};
+        for (AeroPropRuntime& ap : aeroprops_)
+        {
+            if (ap.def.ref < 0 || ap.def.axis < 0) continue;
+            ap.timer += dt;
+            float alt = nodes_[ap.def.ref].pos.y;
+            float airp = 101325.0f * std::pow(std::fmax(0.1f, 1.0f - 0.0065f * alt / 288.15f), 5.24947f);
+            float airdensity = airp * 0.0000120896f;
+            ap.reverse = controls.reverser;
+
+            float warmupfactor = 1.0f;
+            if (ap.warmup)
+            {
+                warmupfactor = (ap.timer - ap.warmup_start) / 14.0f;
+                if (warmupfactor >= 1.0f) { warmupfactor = 1.0f; ap.warmup = false; }
+            }
+
+            if (ap.use_blades)
+            {
+                int nb = ap.def.num_blades;
+                float velacc = 0.0f; V3 avg{0, 0, 0};
+                for (int bi = 0; bi < nb; bi++)
+                {
+                    int ti = ap.def.tips[bi];
+                    V3 dv = nodes_[ti].vel - nodes_[ap.def.ref].vel;
+                    velacc += std::sqrt(dot(dv, dv));
+                    avg += nodes_[ti].pos;
+                }
+                avg = avg * (1.0f / (float)nb);
+                ap.rpm = (velacc / (float)nb) * 9.5492965f / ap.radius;
+                V3 dAvg = avg - nodes_[ap.def.ref].pos;
+                if (dot(dAvg, dAvg) > 0.45f * 0.45f && ap.timer > 0.15f) ap.failed = true;
+
+                float revpenalty = ap.reverse ? 0.5f : 1.0f;
+                float enginepower = (!ap.failed && ap.ignition) ? (0.0575f + controls.aero_throttle * revpenalty * 0.9425f) * ap.def.power_kw * warmupfactor : 0.0f;
+                float enginecouple = 9549.3f * enginepower / std::fmax(10.0f, ap.rpm);
+                ap.indicated_torque = enginecouple;
+
+                if (ap.def.couple >= 0 && ap.def.couple < (int)nodes_.size())
+                {
+                    V3 along = nodes_[ap.def.ref].pos - nodes_[ap.def.axis].pos;
+                    V3 orth = nodes_[ap.def.ref].pos - nodes_[ap.def.couple].pos;
+                    float al2 = dot(along, along);
+                    if (al2 > 1e-6f) orth -= along * (dot(orth, along) / al2);
+                    V3 cdir = norm(cross(orth, along));
+                    nodes_[ap.def.couple].force += cdir * (enginecouple / ap.torquedist);
+                }
+
+                float tipforce = (enginecouple / ap.radius) / (float)nb;
+                const float pitchspeed = 5.0f, regspeed = 1010.0f;
+                if (ap.def.is_piston && ap.def.pitch > 0.0f) ap.pitch = ap.def.pitch;
+                else if (!ap.reverse)
+                {
+                    if (controls.aero_throttle < 0.01f)
+                    {
+                        if (ap.pitch > 0.0f && ap.rpm < regspeed * 1.4f) ap.pitch -= pitchspeed * dt;
+                        if (ap.rpm > regspeed * 1.4f) ap.pitch += pitchspeed * dt;
+                    }
+                    else
+                    {
+                        float dp = std::fmax(-pitchspeed, std::fmin(pitchspeed, ap.rpm - regspeed));
+                        if (!(dp < 0.0f && ap.pitch < 0.0f) && !(dp > 0.0f && ap.pitch > 45.0f)) ap.pitch += dp * dt;
+                    }
+                }
+                else
+                {
+                    if (ap.rpm < regspeed * 1.1f) ap.pitch += (ap.pitch < -4.0f ? pitchspeed : -pitchspeed) * dt;
+                    if (ap.rpm > regspeed * 1.11f) ap.pitch -= pitchspeed * dt;
+                }
+                if (!ap.failed) ap.axis = norm(nodes_[ap.def.ref].pos - nodes_[ap.def.axis].pos);
+
+                float estrotenergy = 0.5f * (float)nb * nodes_[ap.def.tips[0]].mass * ap.radius * ap.radius * (ap.rpm / 9.5492965f) * (ap.rpm / 9.5492965f);
+                const SimAirfoil& af = (ap.airfoil_idx >= 0 && ap.airfoil_idx < (int)airfoils_.size()) ? airfoils_[ap.airfoil_idx] : default_airfoil_;
+                float totthrust = 0.0f, tottorque = 0.0f;
+                const float bladewidth = 0.4f;
+                for (int bi = 0; bi < nb; bi++)
+                {
+                    int ti = ap.def.tips[bi];
+                    if (!ap.failed && ap.ignition)
+                    {
+                        V3 spanv = norm(nodes_[ti].pos - nodes_[ap.def.ref].pos);
+                        V3 refchordv = cross(ap.axis, spanv) * -1.0f;
+                        V3 tipf = refchordv * -1.0f;
+                        V3 totaltipforce = tipf * (tipforce - ap.rpm / 10.0f);
+                        for (int j = 0; j < 5; j++)
+                        {
+                            float proport = ((float)j + 0.5f) / 6.0f;
+                            V3 wind = (nodes_[ti].vel * (1.0f - proport) + nodes_[ap.def.ref].vel * proport) * -1.0f;
+                            float wspeed = std::sqrt(dot(wind, wind));
+                            V3 liftv = norm(cross(spanv, wind * -1.0f));
+                            V3 chordv = rotAxisAngle(refchordv, spanv, (ap.pitch + kTwistMap[j] - 7.0f) * 3.14159265f / 180.0f);
+                            V3 normv = norm(cross(chordv, spanv));
+                            V3 pwind = wind - normv * dot(wind, normv);
+                            float cw = dot(chordv, pwind);
+                            float cl0 = std::sqrt(dot(chordv, chordv)) * std::sqrt(dot(pwind, pwind));
+                            float cosA = (cl0 > 1e-6f) ? std::fmax(-1.0f, std::fmin(1.0f, cw / cl0)) : 1.0f;
+                            float aoa = std::acos(cosA) * 57.29578f;
+                            if (dot(cross(chordv, pwind), spanv) > 0.0f) aoa = -aoa;
+
+                            float cz, cx, cm;
+                            af.getParams(aoa, 1.0f, 0.0f, cz, cx, cm);
+                            float s = ap.radius * bladewidth / 6.0f;
+                            V3 eforce = wind * ((4.0f * cx + cx * cx / (3.14159f * ap.radius / bladewidth)) * 0.5f * airdensity * wspeed * s);
+                            float lift = cz * 0.5f * airdensity * wspeed * wspeed * s;
+                            eforce += liftv * lift;
+                            totthrust += dot(eforce, ap.axis);
+                            nodes_[ap.def.ref].force += eforce * proport;
+                            totaltipforce += eforce * (1.0f - proport);
+                        }
+                        tottorque += dot(tipf, totaltipforce) * ap.radius;
+                        float cf = 0.0f;
+                        if (ap.rpm > 100.0f)
+                            cf = std::fmax(-1000.0f, std::fmin(1000.0f, (float)((ap.rotenergy - (double)estrotenergy) / ((double)nb * (double)ap.radius * (double)dt * (double)ap.rpm / 9.5492965))));
+                        nodes_[ti].force += totaltipforce + tipf * cf;
+                    }
+                    else
+                    {
+                        float refSpd = std::sqrt(dot(nodes_[ap.def.ref].vel, nodes_[ap.def.ref].vel));
+                        if (refSpd > 0.01f)
+                        {
+                            V3 wind = nodes_[ti].vel * -1.0f;
+                            float wspeed = (std::sqrt(dot(wind, wind)) / 15.0f) / (refSpd / 2.0f);
+                            nodes_[ti].force += wind * (airdensity * wspeed);
+                        }
+                    }
+                }
+                ap.rotenergy += (double)tottorque * (double)dt * (double)ap.rpm / 9.5492965;
+                float speed = std::sqrt(dot(nodes_[ap.def.ref].vel, nodes_[ap.def.ref].vel));
+                float proparea = 3.14159f * ap.radius * ap.radius;
+                float thrsign = 1.0f;
+                if (totthrust < 0.0f) { thrsign = -0.1f; totthrust = -totthrust; }
+                ap.propwash = ap.failed ? 0.0f : std::fmax(0.0f, thrsign * std::sqrt(totthrust / (0.5f * airdensity * proparea) + speed * speed) - speed);
+            }
+            else
+            {
+                ap.axis = norm(nodes_[ap.def.ref].pos - nodes_[ap.def.axis].pos);
+                float tgtRpm = ap.ignition ? (350.0f + controls.aero_throttle * 700.0f) * warmupfactor : 0.0f;
+                ap.rpm += (tgtRpm - ap.rpm) * std::fmin(1.0f, dt * 1.5f);
+                float sp = std::fmax(14.0f, std::fabs(dot(nodes_[ap.def.ref].vel, ap.axis)));
+                float thr = ap.ignition ? (controls.aero_throttle * (ap.rpm / 1050.0f) * ap.def.power_kw * 1000.0f * 0.78f / sp) * (airdensity / 1.225f) : 0.0f;
+                if (ap.reverse && !ap.def.is_piston) thr = -thr * 0.35f;
+                V3 f = ap.axis * (thr * 0.5f);
+                nodes_[ap.def.ref].force += f; nodes_[ap.def.axis].force += f;
+                ap.propwash = ap.ignition ? (15.0f * controls.aero_throttle) : 0.0f;
+            }
         }
 
         if (!wings_.empty())
         {
-            float alt = std::fmax(0.0f, nodes_[0].pos.y);
-            float rho = 1.225f * std::pow(std::fmax(0.1f, 1.0f - 0.0000225577f * alt), 4.25588f);
-            float flapNorm = (float)controls.flap_step * 0.20f;
-            for (const SimWing& w : wings_)
+            float flapAng = kFlapAngles[std::max(0, std::min(5, controls.flap_step))];
+            for (WingRuntime& wr : wings_)
             {
-                V3 front = (nodes_[w.n[0]].pos + nodes_[w.n[1]].pos + nodes_[w.n[2]].pos + nodes_[w.n[3]].pos) * 0.25f;
-                V3 back  = (nodes_[w.n[4]].pos + nodes_[w.n[5]].pos + nodes_[w.n[6]].pos + nodes_[w.n[7]].pos) * 0.25f;
-                V3 left  = (nodes_[w.n[0]].pos + nodes_[w.n[2]].pos + nodes_[w.n[4]].pos + nodes_[w.n[6]].pos) * 0.25f;
-                V3 right = (nodes_[w.n[1]].pos + nodes_[w.n[3]].pos + nodes_[w.n[5]].pos + nodes_[w.n[7]].pos) * 0.25f;
-                V3 down  = (nodes_[w.n[0]].pos + nodes_[w.n[1]].pos + nodes_[w.n[4]].pos + nodes_[w.n[5]].pos) * 0.25f;
-                V3 upP   = (nodes_[w.n[2]].pos + nodes_[w.n[3]].pos + nodes_[w.n[6]].pos + nodes_[w.n[7]].pos) * 0.25f;
-
-                V3 chordV = front - back;
-                V3 spanV  = right - left;
-                float chordLen = std::sqrt(dot(chordV, chordV));
-                float spanLen  = std::sqrt(dot(spanV, spanV));
-                if (chordLen < 0.05f || spanLen < 0.05f) continue;
-                V3 C = chordV * (1.0f / chordLen);
-                V3 S = spanV * (1.0f / spanLen);
-                V3 U = norm(cross(S, C));
-                if (dot(U, upP - down) < 0.0f) U = U * -1.0f;
-                float area = chordLen * spanLen;
-
-                V3 vel{0, 0, 0};
-                for (int k = 0; k < 8; k++) vel += nodes_[w.n[k]].vel;
-                vel = vel * (1.0f / 8.0f);
-                float sp2 = dot(vel, vel);
-                if (sp2 < 0.04f) continue;
-                float sp = std::sqrt(sp2);
-                V3 wdir = vel * (-1.0f / sp);
-                float vc = dot(vel, C), vu = dot(vel, U);
-                float alphaDeg = std::atan2(-vu, vc) * 57.29578f;
+                const SimWing& w = wr.def;
+                V3 vx = nodes_[w.n[1]].pos - nodes_[w.n[0]].pos;
+                V3 vzl = nodes_[w.n[4]].pos - nodes_[w.n[0]].pos;
+                V3 vzr = nodes_[w.n[5]].pos - nodes_[w.n[1]].pos;
+                V3 cxL = cross(vx, vzl), cxR = cross(vx, vzr);
+                if (wr.breakable) wr.broken = wr.broken || (dot(cxL, cxL) > wr.sref) || (dot(cxR, cxR) > wr.sref);
+                else wr.broken = (dot(cxL, cxL) > wr.sref) || (dot(cxR, cxR) > wr.sref);
 
                 float ctrl = 0.0f;
                 switch (w.control)
                 {
                 case 'a': ctrl = controls.aileron; break;
                 case 'b': ctrl = -controls.aileron; break;
-                case 'f': ctrl = flapNorm; break;
-                case 'e': ctrl = controls.elevator; break;
+                case 'f': ctrl = flapAng; break;
+                case 'e': case 'S': case 'T': ctrl = controls.elevator; break;
                 case 'r': ctrl = controls.rudder; break;
-                case 'S': ctrl = (controls.elevator + controls.aileron * 0.5f); break;
-                case 'T': ctrl = (controls.elevator - controls.aileron * 0.5f); break;
-                case 'c': case 'U': ctrl = (controls.elevator + controls.aileron) * 0.5f; break;
-                case 'd': case 'V': ctrl = (controls.elevator - controls.aileron) * 0.5f; break;
-                case 'g': ctrl = (flapNorm + controls.aileron) * 0.5f; break;
-                case 'h': ctrl = (flapNorm - controls.aileron) * 0.5f; break;
-                case 'i': ctrl = (controls.elevator + controls.rudder) * 0.5f; break;
-                case 'j': ctrl = (controls.elevator - controls.rudder) * 0.5f; break;
+                case 'c': case 'V': ctrl = (controls.aileron + controls.elevator) * 0.5f; break;
+                case 'd': case 'U': ctrl = (-controls.aileron + controls.elevator) * 0.5f; break;
+                case 'g': ctrl = (controls.aileron + flapAng) * 0.5f; break;
+                case 'h': ctrl = (-controls.aileron + flapAng) * 0.5f; break;
+                case 'i': ctrl = (-controls.elevator + controls.rudder) * 0.5f; break;
+                case 'j': ctrl = (controls.elevator + controls.rudder) * 0.5f; break;
                 default: break;
                 }
-                float defl = (ctrl >= 0.0f) ? (ctrl * w.max_def) : (-ctrl * w.min_def);
+                ctrl = std::fmax(-1.0f, std::fmin(1.0f, ctrl));
+                wr.deflection = (ctrl < 0.0f) ? (-ctrl * w.min_def) : (ctrl * w.max_def);
+                if (wr.broken) continue;
+
+                V3 wind = (nodes_[w.n[0]].vel + nodes_[w.n[1]].vel) * -0.5f;
+                for (const auto& ws : wr.washes)
+                    if (ws.first >= 0 && ws.first < (int)aeroprops_.size())
+                        wind -= aeroprops_[ws.first].axis * (0.5f * ws.second * aeroprops_[ws.first].propwash);
+                float wspeed = std::sqrt(dot(wind, wind));
+                if (wspeed < 0.05f) continue;
+
+                V3 chordv = ((nodes_[w.n[4]].pos - nodes_[w.n[0]].pos) + (nodes_[w.n[5]].pos - nodes_[w.n[1]].pos)) * 0.5f;
+                V3 spanv  = ((nodes_[w.n[1]].pos - nodes_[w.n[0]].pos) + (nodes_[w.n[5]].pos - nodes_[w.n[4]].pos)) * 0.5f;
+                float chord = std::sqrt(dot(chordv, chordv));
+                float span  = std::sqrt(dot(spanv, spanv));
+                if (chord < 0.05f || span < 0.05f) continue;
+                float s = span * chord;
+
+                V3 liftv = cross(spanv, wind * -1.0f);
+                V3 normv = norm(cross(chordv, spanv));
+                V3 pwind = wind * -1.0f;
+                pwind -= normv * dot(pwind, normv);
+                float pLen = std::sqrt(dot(pwind, pwind));
+                float aoa = 0.0f;
+                if (pLen > 1e-5f)
+                {
+                    float cs = std::fmax(-1.0f, std::fmin(1.0f, dot(chordv, pwind) / (chord * pLen)));
+                    aoa = std::acos(cs) * 57.29578f;
+                    if (dot(cross(chordv, pwind), spanv) > 0.0f) aoa = -aoa;
+                }
+                wr.aoa = aoa;
+
                 const SimAirfoil& af = (w.airfoil_idx >= 0 && w.airfoil_idx < (int)airfoils_.size()) ? airfoils_[w.airfoil_idx] : default_airfoil_;
-                float cl = 0, cd = 0, cm = 0;
-                af.getParams(alphaDeg, w.chord_point, defl, cl, cd, cm);
+                float cz = 0, cx = 0, cm = 0;
+                if (wr.is_stabilator) af.getParams(aoa - wr.deflection, w.chord_point, 0.0f, cz, cx, cm);
+                else af.getParams(aoa, w.chord_point, wr.deflection, cz, cx, cm);
 
-                float q = 0.5f * rho * sp2 * area;
-                V3 liftDir = norm(cross(wdir, S));
-                if (dot(liftDir, U) < 0.0f) liftDir = liftDir * -1.0f;
-                V3 force = liftDir * (q * cl * w.efficacy) + wdir * (q * cd);
-                float fl = std::sqrt(dot(force, force));
-                if (fl > 250000.0f) force = force * (250000.0f / fl);
-                V3 f8 = force * (1.0f / 8.0f);
-                for (int k = 0; k < 8; k++) nodes_[w.n[k]].force += f8;
+                float alt = nodes_[w.n[0]].pos.y;
+                float ap = 101325.0f * std::pow(std::fmax(0.1f, 1.0f - 0.0065f * alt / 288.15f), 5.24947f);
+                float rho = ap * 0.0000120896f;
+
+                V3 wforce = wind * (cx * 0.5f * rho * wspeed * s);
+                if (wr.use_id && wr.id_span > 0.1f)
+                {
+                    V3 idf = wind * (cx * cx * 0.25f * rho * wspeed * wr.id_area * wr.id_area / (3.14159f * wr.id_span * wr.id_span));
+                    if (wr.id_left) { nodes_[w.n[6]].force += idf; nodes_[w.n[4]].force += idf; }
+                    else            { nodes_[w.n[7]].force += idf; nodes_[w.n[5]].force += idf; }
+                }
+                wforce += liftv * (cz * 0.5f * rho * wspeed * chord);
+                float moment = -cm * 0.5f * rho * wspeed * wspeed * s;
+                V3 f1 = wforce * (w.efficacy * 0.75f / 4.0f) + normv * (w.efficacy * moment / (4.0f * 0.25f));
+                V3 f2 = wforce * (w.efficacy * 0.25f / 4.0f) - normv * (w.efficacy * moment / (4.0f * 0.75f));
+
+                for (int k = 0; k < 4; k++) nodes_[w.n[k]].force += f1;
+                for (int k = 4; k < 8; k++) nodes_[w.n[k]].force += f2;
             }
-        }
-
-        if (controls.airbrake > 0.01f)
-        {
-            for (const SimAirbrake& ab : airbrakes_)
-            {
-                if (ab.ref < 0 || ab.nx < 0 || ab.ny < 0) continue;
-                V3 nrm = norm(cross(nodes_[ab.ny].pos - nodes_[ab.ref].pos, nodes_[ab.nx].pos - nodes_[ab.ref].pos));
-                V3 vel = nodes_[ab.ref].vel;
-                float vn = dot(vel, nrm);
-                float fMag = -0.5f * 1.225f * ab.width * ab.height * controls.airbrake * vn * std::fabs(vn) * std::fmax(0.5f, ab.lift_k);
-                V3 f = nrm * fMag;
-                nodes_[ab.ref].force += f * 0.5f;
-                nodes_[ab.nx].force += f * 0.25f;
-                nodes_[ab.ny].force += f * 0.25f;
-            }
-        }
-
-        for (size_t i = 0; i < turbojets_.size(); i++)
-        {
-            const SimTurbojet& tj = turbojets_[i];
-            if (tj.front < 0 || tj.back < 0 || jet_failed_[i]) continue;
-            V3 ax = nodes_[tj.front].pos - nodes_[tj.back].pos;
-            float l = std::sqrt(dot(ax, ax));
-            if (l < 1e-4f || std::fabs(tj.ref_len - l) > 0.25f) { jet_failed_[i] = true; continue; }
-            ax = ax * (1.0f / l);
-            float tgt = controls.aero_throttle * 100.0f;
-            jet_rpm_[i] += (tgt - jet_rpm_[i]) * std::fmin(1.0f, dt * 0.8f);
-            float thr = (jet_rpm_[i] * 0.01f) * ((controls.aero_throttle > 0.90f && tj.wet_thrust > 0.0f) ? tj.wet_thrust : tj.dry_thrust) * 1000.0f;
-            if (controls.reverser && tj.reversible) thr = -thr * 0.45f;
-            V3 f = ax * (thr * 0.5f);
-            nodes_[tj.front].force += f; nodes_[tj.back].force += f;
-        }
-
-        for (const SimAeroProp& ap : aeroprops_)
-        {
-            if (ap.ref < 0 || ap.axis < 0) continue;
-            V3 ax = norm(nodes_[ap.ref].pos - nodes_[ap.axis].pos);
-            if (dot(ax, ax) < 0.5f) continue;
-            float sp = std::fmax(12.0f, std::fabs(dot(nodes_[ap.ref].vel, ax)));
-            float alt = std::fmax(0.0f, nodes_[ap.ref].pos.y);
-            float rhoRatio = std::pow(std::fmax(0.1f, 1.0f - 0.0000225577f * alt), 4.25588f);
-            float thr = (controls.aero_throttle * ap.power_kw * 1000.0f * 0.78f / sp) * rhoRatio;
-            if (controls.reverser && !ap.is_piston) thr = -thr * 0.35f;
-            V3 f = ax * (thr * 0.5f);
-            nodes_[ap.ref].force += f; nodes_[ap.axis].force += f;
         }
     }
 
@@ -2245,18 +2890,52 @@ public:
     const std::vector<B>& beams() const { return beams_; }
 
 private:
+    bool anyBuoyCabs() const
+    {
+        for (const auto& t : submesh_tris_)
+            if (t.buoyant || t.buoy_no_drag || t.buoy_only_drag) return true;
+        return false;
+    }
+
+    V3 computeFuseDrag() const
+    {
+        V3 wind = nodes_[fusedrag_front_].vel * -1.0f;
+        float wspeed = std::sqrt(dot(wind, wind));
+        if (wspeed < 0.05f || nodes_.empty()) return {0, 0, 0};
+        int bi = (fusedrag_back_ >= 0 && fusedrag_back_ < (int)nodes_.size()) ? fusedrag_back_ : fusedrag_front_;
+        V3 axis = nodes_[fusedrag_front_].pos - nodes_[bi].pos;
+        float alen = std::sqrt(dot(axis, axis));
+        float s = alen * fusedrag_width_;
+        float aoa = 0.0f;
+        if (alen > 1e-4f)
+        {
+            float cs = std::fmax(-1.0f, std::fmin(1.0f, dot(axis, wind) / (alen * wspeed)));
+            aoa = std::acos(cs) * 57.29578f;
+        }
+        const SimAirfoil& af = (fusedrag_airfoil_idx_ >= 0 && fusedrag_airfoil_idx_ < (int)airfoils_.size()) ? airfoils_[fusedrag_airfoil_idx_] : default_airfoil_;
+        float cz = 0, cx = 0, cm = 0;
+        af.getParams(aoa, 1.0f, 0.0f, cz, cx, cm);
+        float alt = nodes_[fusedrag_front_].pos.y;
+        float ap = 101325.0f * std::pow(std::fmax(0.1f, 1.0f - 0.0065f * alt / 288.15f), 5.24947f);
+        float rho = ap * 0.0000120896f;
+        return wind * (((cx * s + fusedrag_width_ * fusedrag_width_ * 0.5f) * 0.5f * rho * wspeed) / (float)nodes_.size());
+    }
+
     float step_tyre_slip_ = 0.0f, tyre_slip_avg_ = 0.0f, pending_creak_ = 0.0f, pending_break_ = 0.0f, rack_bias_ = 0.0f;
+    float hydro_aileron_ = 0.0f, hydro_rudder_ = 0.0f, hydro_elevator_ = 0.0f;
+    float stab_ratio_ = 0.0f, stab_sleep_ = 0.0f; int stab_req_ = 0; bool has_active_shocks_ = false;
     std::vector<V3> rest_pos_; std::vector<float> rest_L_;
     struct CineTrack { int node_idx = -1; int nodes[8]; float lf = 0, lu = 0, lr = 0; int prio = 0; };
     std::vector<SimCamera> cameras_;
     std::string tacho_mat_, speedo_mat_;
     int extcam_mode_ = 0, extcam_node_ = -1, cc_autobrake_ = 0, pending_detach_grp_ = 0;
     bool has_cc_ = false, cc_active_ = false, has_sl_ = false;
-    float cc_min_speed_ = 0.0f, cc_target_ = 0.0f, max_speed_ms_ = 0.0f, fusedrag_k_ = 0.0f, collision_range_ = 0.36f;
-    std::vector<SimWing> wings_; std::vector<SimAirbrake> airbrakes_; std::vector<SimAeroProp> aeroprops_;
-    std::vector<SimTurbojet> turbojets_; std::vector<SimScrewprop> screwprops_;
+    float cc_min_speed_ = 0.0f, cc_target_ = 0.0f, max_speed_ms_ = 0.0f, fusedrag_k_ = 0.0f, collision_range_ = 0.02f;
+    int fusedrag_front_ = -1, fusedrag_back_ = -1, fusedrag_airfoil_idx_ = -1;
+    float fusedrag_width_ = 0.0f; std::string fusedrag_airfoil_name_;
+    std::vector<WingRuntime> wings_; std::vector<AirbrakeRuntime> airbrakes_; std::vector<AeroPropRuntime> aeroprops_;
+    std::vector<TurbojetRuntime> turbojets_; std::vector<SimScrewprop> screwprops_;
     std::vector<SimAirfoil> airfoils_; SimAirfoil default_airfoil_;
-    std::vector<float> jet_rpm_; std::vector<bool> jet_failed_;
     std::vector<std::vector<int>> cam_rails_, col_boxes_;
     std::vector<CineTrack> cine_tracks_;
 
@@ -2281,6 +2960,7 @@ private:
         float speed_sum = 0.0f; int speed_cnt = 0;
         for (W& w : wheels_)
         {
+            if (w.detached) continue;
             V3 axis = nodes_[w.a2].pos - nodes_[w.a1].pos;
             float al = std::sqrt(dot(axis, axis));
             if (al < 1e-6f) continue;
@@ -2355,8 +3035,8 @@ private:
             float Freaction = -Fnormal;
             if (Vnormal < 0.0f)
             {
-                float pen_depth = gm.solid_ground_level - penetration;
-                Freaction -= (0.8f * Vnormal + 0.2f * pen_depth / dt) * n.mass / dt;
+                float effPen = std::fmin(penetration - gm.solid_ground_level, 0.08f);
+                Freaction -= (0.8f * Vnormal - 0.2f * effPen / dt) * n.mass / dt;
             }
             if (Freaction > 0.0f)
             {
@@ -2402,17 +3082,17 @@ private:
         for (int i = tf.colStart[cell]; i < tf.colStart[cell + 1]; i++)
         {
             const ColTri& t = tf.colTris[tf.colItems[i]];
-            if (n.pos.y < t.minY - 0.30f || n.pos.y > t.maxY + 0.08f) continue;
-            if (n.pos.x < t.minX - 0.30f || n.pos.x > t.maxX + 0.30f) continue;
-            if (n.pos.z < t.minZ - 0.30f || n.pos.z > t.maxZ + 0.30f) continue;
+            if (n.pos.y < t.minY - 0.12f || n.pos.y > t.maxY + 0.05f) continue;
+            if (n.pos.x < t.minX - 0.12f || n.pos.x > t.maxX + 0.12f) continue;
+            if (n.pos.z < t.minZ - 0.12f || n.pos.z > t.maxZ + 0.12f) continue;
             V3 q = closestPointTri(n.pos, t.a, t.b, t.c);
             V3 diff = n.pos - q;
             float d2 = dot(diff, diff);
-            if (d2 > 0.28f * 0.28f) continue;
+            if (d2 > 0.10f * 0.10f) continue;
             float sd = dot(diff, t.n);
-            if (sd < 0.015f && sd > -0.28f)
+            if (sd < 0.0f && sd > -0.10f)
             {
-                float pen = 0.015f - sd;
+                float pen = -sd;
                 if (!hit || pen < bestPen) { hit = true; bestPen = pen; bestNorm = t.n; }
             }
         }
@@ -2543,42 +3223,98 @@ private:
 
         for (int k = 1; k <= 96; k++) cmd_key_val_[k] = cmd_key_input_[k];
 
-        for (TrigState& tr : triggers_)
+        for (size_t ti = 0; ti < triggers_.size(); ti++)
         {
+            TrigState& tr = triggers_[ti];
             if (tr.timer > 0.0f) tr.timer = std::fmax(0.0f, tr.timer - dt);
             if (tr.disabled || tr.def.n1 < 0 || tr.def.n2 < 0 || tr.def.refL < 1e-4f) continue;
             V3 d = nodes_[tr.def.n1].pos - nodes_[tr.def.n2].pos;
-            float ratio = std::sqrt(dot(d, d)) / tr.def.refL;
+            float difftoL = std::sqrt(dot(d, d)) - tr.def.refL;
+            float sLim = -tr.def.short_limit * tr.def.refL, lLim = tr.def.long_limit * tr.def.refL;
+            bool pastS = (difftoL < sLim), pastL = (difftoL > lLim);
             bool cont = (tr.def.opts & SimTrigger::O_CONTINUOUS) != 0;
-            bool hitS = (tr.def.short_limit > 0.0f && ratio <= tr.def.short_limit);
-            bool hitL = (tr.def.long_limit  > 0.0f && ratio >= tr.def.long_limit);
-            auto fireAct = [&](int act) {
-                if (act >= 1 && act <= 96)
-                {
-                    if (tr.def.opts & SimTrigger::O_KEY_BLOCK) cmd_key_val_[act] = 0.0f;
-                    else cmd_key_val_[act] = 1.0f;
-                }
-            };
-            if (hitS)
+
+            if (pastS || pastL)
             {
-                if (cont || (!tr.prev_short && tr.timer <= 0.0f))
+                if (tr.def.opts & SimTrigger::O_TRIG_BLOCK)
                 {
-                    fireAct(tr.def.short_action);
-                    if (!cont) tr.timer = tr.def.boundary_timer;
+                    for (size_t k = ti + 1; k < triggers_.size() && k <= ti + (size_t)std::max(0, tr.def.short_action); k++)
+                        triggers_[k].disabled = true;
                 }
-                tr.prev_short = true;
+                else if (tr.def.opts & SimTrigger::O_INV_TRIG_BLOCK)
+                {
+                    for (size_t k = ti + 1; k < triggers_.size() && k <= ti + (size_t)std::max(0, tr.def.long_action); k++)
+                        triggers_[k].disabled = false;
+                }
+                else if (tr.def.opts & SimTrigger::O_CMD_BLOCKER)
+                {
+                    if (tr.def.short_action >= 1 && tr.def.short_action <= 96) cmd_key_blocked_[tr.def.short_action] = false;
+                }
+                else if (tr.def.opts & SimTrigger::O_CMD_SWITCH)
+                {
+                    if (tr.timer <= 0.0f)
+                    {
+                        for (size_t k = 0; k < triggers_.size(); k++)
+                        {
+                            if (k == ti) continue;
+                            auto& o = triggers_[k].def;
+                            if ((o.short_action == tr.def.short_action && o.long_action == tr.def.long_action) ||
+                                (o.short_action == tr.def.long_action  && o.long_action == tr.def.short_action))
+                                std::swap(o.short_action, o.long_action);
+                        }
+                        tr.timer = tr.def.boundary_timer;
+                    }
+                }
+                else if (tr.def.opts & SimTrigger::O_ENGINE_TRIG)
+                {
+                    float val = pastL ? 1.0f : (cont ? 0.0f : 1.0f);
+                    if (tr.def.long_action == 2 && has_eng_) eng_.setAcc(val);
+                    else if (tr.def.long_action == 1) brake_in_ = val;
+                    else if (tr.def.long_action == 4 && !tr.prev_long && has_eng_) eng_.shift(1);
+                    else if (tr.def.long_action == 5 && !tr.prev_short && has_eng_) eng_.shift(-1);
+                }
+                else
+                {
+                    int act = pastL ? tr.def.long_action : tr.def.short_action;
+                    if (act >= 1 && act <= 96 && !cmd_key_blocked_[act])
+                        cmd_key_val_[act] = (cont && pastS) ? 0.0f : std::fmax(cmd_key_val_[act], 1.0f);
+                }
+                tr.prev_short = pastS; tr.prev_long = pastL;
             }
-            else tr.prev_short = false;
-            if (hitL)
+            else
             {
-                if (cont || (!tr.prev_long && tr.timer <= 0.0f))
+                if (cont && tr.def.long_limit > tr.def.short_limit)
                 {
-                    fireAct(tr.def.long_action);
-                    if (!cont) tr.timer = tr.def.boundary_timer;
+                    float pct = difftoL / tr.def.refL;
+                    float tv = std::fmax(0.0f, std::fmin(1.0f, (pct - tr.def.short_limit) / (tr.def.long_limit - tr.def.short_limit)));
+                    if (tr.def.opts & SimTrigger::O_ENGINE_TRIG)
+                    {
+                        if (tr.def.long_action == 2 && has_eng_) eng_.setAcc(tv);
+                        else if (tr.def.long_action == 1) brake_in_ = tv;
+                    }
+                    else
+                    {
+                        if (tr.def.short_action >= 1 && tr.def.short_action <= 96) cmd_key_val_[tr.def.short_action] = std::fmax(cmd_key_val_[tr.def.short_action], tv);
+                        if (tr.def.long_action >= 1 && tr.def.long_action <= 96)  cmd_key_val_[tr.def.long_action]  = std::fmax(cmd_key_val_[tr.def.long_action], tv);
+                    }
                 }
-                tr.prev_long = true;
+                else if (tr.def.opts & SimTrigger::O_TRIG_BLOCK)
+                {
+                    for (size_t k = ti + 1; k < triggers_.size() && k <= ti + (size_t)std::max(0, tr.def.long_action); k++)
+                        triggers_[k].disabled = false;
+                }
+                else if (tr.def.opts & SimTrigger::O_INV_TRIG_BLOCK)
+                {
+                    for (size_t k = ti + 1; k < triggers_.size() && k <= ti + (size_t)std::max(0, tr.def.short_action); k++)
+                        triggers_[k].disabled = true;
+                }
+                else if (tr.def.opts & SimTrigger::O_CMD_BLOCKER)
+                {
+                    if (tr.def.short_action >= 1 && tr.def.short_action <= 96) cmd_key_blocked_[tr.def.short_action] = true;
+                }
+                else if (tr.def.opts & SimTrigger::O_CMD_SWITCH) tr.timer = 0.0f;
+                tr.prev_short = false; tr.prev_long = false;
             }
-            else tr.prev_long = false;
         }
 
         for (int k = 1; k <= 96; k++)
@@ -2934,6 +3670,7 @@ private:
     std::vector<TrigState> triggers_;
     std::vector<SimCommandKeyPair> cmd_pairs_;
     float cmd_key_input_[97] = {0}, cmd_key_val_[97] = {0};
+    bool cmd_key_blocked_[97] = {false};
     float cmd_pump_work_ = 0.0f;
     std::vector<HookState> hooks_;
     std::vector<SimRopable> ropables_;

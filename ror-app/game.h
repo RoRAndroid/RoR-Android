@@ -112,7 +112,7 @@ private:
         B_LIGHTS, B_BLINK, B_BEACON,
         B_DIFF_TOG, B_TCASE_4WD, B_TCASE_LO, B_LINK_HOOK, B_LINK_TIE, B_LINK_ROPE,
         B_MAP_TOG, B_MAP_ZOOM, B_CAM_CTR,
-        B_SET_INV_X, B_SET_INV_Y, B_SET_STEER, B_SET_SLOWMO, B_SET_CAM_MODE, B_SET_LANG, B_SET_MENUMUSIC, B_SET_DASH, B_SET_GFX, B_GFX_BACK, B_GFX_SCALE, B_GFX_DIST, B_GFX_SPLAT, B_GFX_LIGHTS, B_GFX_PART, B_GFX_MIRROR, B_SET_AUTOUPD, B_SET_UPD_NOW, B_UPD_ACTION, B_SET_RADIAL, B_RAD_ACT, B_RAD_CAR, B_SET_HUD_EDIT, B_ELEV_UP, B_ELEV_DN, B_FLAPS, B_AIRBRAKE, B_REVERSER,
+        B_SET_INV_X, B_SET_INV_Y, B_SET_STEER, B_SET_SLOWMO, B_SET_CAM_MODE, B_SET_LANG, B_SET_MENUMUSIC, B_SET_DASH, B_SET_GFX, B_GFX_BACK, B_GFX_SCALE, B_GFX_DIST, B_GFX_SPLAT, B_GFX_LIGHTS, B_GFX_PART, B_GFX_MIRROR, B_SET_AUTOUPD, B_SET_UPD_NOW, B_UPD_ACTION, B_SET_RADIAL, B_RAD_ACT, B_RAD_CAR, B_SET_HUD_EDIT, B_ELEV_UP, B_ELEV_DN, B_RUD_L, B_RUD_R, B_FLAPS, B_AIRBRAKE, B_REVERSER, B_AERO_IGN,
         B_HUD_PRESET, B_HUD_SZ_M, B_HUD_SZ_P, B_HUD_RESET, B_HUD_DONE,
         B_REPO_DL_BASE = 1500,
         B_CMD_HOLD_BASE = 2000,
@@ -144,7 +144,7 @@ private:
         int hudPreset = 0; // 0=DEFAULT, 1..3=CUSTOM PRESETS
         HudSlotCfg hudPresets[4][HS_COUNT];
         bool originalCam = true;
-        bool enableCourse = true;
+        bool enableCourse = false;
         bool rorDrag = false;
         bool vividTheme = false;
         bool enableSound = true;
@@ -190,6 +190,8 @@ private:
         std::vector<ogremesh::PropRuntime> props;
         std::vector<ogremesh::WheelMeshRuntime> wheelMeshes;
         std::vector<bool> wheelHasMesh;
+        std::vector<ogremesh::WingMeshRuntime> wingMeshes;
+        std::vector<ogremesh::AirbrakeMeshRuntime> airbrakeMeshes;
         bool drawSubmesh = false;
         unsigned submeshTex = 0;
         bool usesRenderdash = false;

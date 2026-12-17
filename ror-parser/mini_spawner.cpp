@@ -122,9 +122,25 @@ std::vector<mini::SimAnim> convertAnims(std::list<Animation> const& src)
         else if (a.source & Animation::SOURCE_IGNITION) sa.src = mini::SimAnim::IGNITION;
         else if (a.source & Animation::SOURCE_DIFFLOCK) sa.src = mini::SimAnim::DIFFLOCK;
         else if (a.source & Animation::SOURCE_TORQUE) sa.src = mini::SimAnim::TORQUE;
+        else if (a.source & Animation::SOURCE_TURBO) sa.src = mini::SimAnim::TURBO;
         else if (a.source & Animation::SOURCE_HEADING) sa.src = mini::SimAnim::HEADING;
         else if (a.source & Animation::SOURCE_ROLL) sa.src = mini::SimAnim::ROLL;
         else if (a.source & Animation::SOURCE_PITCH) sa.src = mini::SimAnim::PITCH;
+        else if (a.source & Animation::SOURCE_AIRSPEED) sa.src = mini::SimAnim::AIRSPEED;
+        else if (a.source & Animation::SOURCE_VERTICAL_VELOCITY) sa.src = mini::SimAnim::VVI;
+        else if (a.source & Animation::SOURCE_ALTIMETER_100K) sa.src = mini::SimAnim::ALTIMETER_100K;
+        else if (a.source & Animation::SOURCE_ALTIMETER_10K) sa.src = mini::SimAnim::ALTIMETER_10K;
+        else if (a.source & Animation::SOURCE_ALTIMETER_1K) sa.src = mini::SimAnim::ALTIMETER_1K;
+        else if (a.source & Animation::SOURCE_ANGLE_OF_ATTACK) sa.src = mini::SimAnim::AOA;
+        else if (a.source & Animation::SOURCE_FLAP) sa.src = mini::SimAnim::FLAP;
+        else if (a.source & Animation::SOURCE_AIR_BRAKE) sa.src = mini::SimAnim::AIR_BRAKE;
+        else if (a.source & Animation::SOURCE_AILERON) sa.src = mini::SimAnim::AILERON;
+        else if (a.source & Animation::SOURCE_ELEVATOR) sa.src = mini::SimAnim::ELEVATOR;
+        else if (a.source & Animation::SOURCE_AIR_RUDDER) sa.src = mini::SimAnim::AIR_RUDDER;
+        else if (a.source & Animation::SOURCE_BOAT_RUDDER) sa.src = mini::SimAnim::BOAT_RUDDER;
+        else if (a.source & Animation::SOURCE_BOAT_THROTTLE) sa.src = mini::SimAnim::BOAT_THROTTLE;
+        else if (a.source & Animation::SOURCE_PERMANENT) sa.src = mini::SimAnim::PERMANENT;
+        else if (a.source & Animation::SOURCE_SIGNALSTALK) sa.src = mini::SimAnim::SIGNALSTALK;
         else if (a.source & (Animation::SOURCE_SHIFTERLIN | Animation::SOURCE_AUTOSHIFTERLIN)) sa.src = mini::SimAnim::SEQ_SHIFT;
         else if (a.source & Animation::SOURCE_EVENT)
         {
@@ -138,6 +154,10 @@ std::vector<mini::SimAnim> convertAnims(std::list<Animation> const& src)
             else if (ev.find("BLINK_WARN") != std::string::npos) sa.src = mini::SimAnim::EVT_BLINK_HZ;
             else if (ev.find("BEACON") != std::string::npos) sa.src = mini::SimAnim::EVT_BEACONS;
             else if (ev.find("PARKING_BRAKE") != std::string::npos) sa.src = mini::SimAnim::EVT_PARKBRAKE;
+            else if (ev.find("AIRBRAKE") != std::string::npos) sa.src = mini::SimAnim::EVT_AIRBRAKE;
+            else if (ev.find("FLAPS") != std::string::npos) sa.src = mini::SimAnim::EVT_FLAPS;
+            else if (ev.find("REVERSE") != std::string::npos) sa.src = mini::SimAnim::EVT_REVERSER;
+            else if (ev.find("HORN") != std::string::npos) sa.src = mini::SimAnim::EVT_HORN;
             else continue;
         }
         else
@@ -146,12 +166,17 @@ std::vector<mini::SimAnim> convertAnims(std::list<Animation> const& src)
             for (auto const& ms : a.motor_sources)
             {
                 if (ms.source & Animation::MotorSource::SOURCE_GEAR_FORWARD)
-                {
-                    sa.src = mini::SimAnim::GEAR_FORWARD;
-                    sa.param = (int)ms.motor;
-                    foundMotor = true;
-                    break;
-                }
+                { sa.src = mini::SimAnim::GEAR_FORWARD; sa.param = (int)ms.motor; foundMotor = true; break; }
+                if (ms.source & Animation::MotorSource::SOURCE_AERO_THROTTLE)
+                { sa.src = mini::SimAnim::AERO_THROTTLE; sa.param = (int)ms.motor; foundMotor = true; break; }
+                if (ms.source & Animation::MotorSource::SOURCE_AERO_RPM)
+                { sa.src = mini::SimAnim::AERO_RPM; sa.param = (int)ms.motor; foundMotor = true; break; }
+                if (ms.source & Animation::MotorSource::SOURCE_AERO_TORQUE)
+                { sa.src = mini::SimAnim::AERO_TORQUE; sa.param = (int)ms.motor; foundMotor = true; break; }
+                if (ms.source & Animation::MotorSource::SOURCE_AERO_PITCH)
+                { sa.src = mini::SimAnim::AERO_PITCH; sa.param = (int)ms.motor; foundMotor = true; break; }
+                if (ms.source & Animation::MotorSource::SOURCE_AERO_STATUS)
+                { sa.src = mini::SimAnim::AERO_STATUS; sa.param = (int)ms.motor; foundMotor = true; break; }
             }
             if (!foundMotor) continue;
         }
@@ -165,6 +190,7 @@ std::vector<mini::SimAnim> convertAnims(std::list<Animation> const& src)
         sa.auto_animate = (a.mode & Animation::MODE_AUTO_ANIMATE) != 0;
         sa.no_flip      = (a.mode & Animation::MODE_NO_FLIP) != 0;
         sa.bounce       = (a.mode & Animation::MODE_BOUNCE) != 0;
+        sa.event_lock   = (a.mode & Animation::MODE_EVENT_LOCK) != 0;
         sa.ratio = a.ratio;
         sa.lower = a.lower_limit;
         sa.upper = a.upper_limit;
@@ -175,7 +201,8 @@ std::vector<mini::SimAnim> convertAnims(std::list<Animation> const& src)
 
 void buildSingleRingWheel(Ctx& c, BaseWheel const& w, float radius, float spring, float damping,
                           std::string const& meshName = "", std::string const& matName = "",
-                          float rimRadius = 0.0f, bool sideLeft = true, float maxExt = 0.0f)
+                          float rimRadius = 0.0f, bool sideLeft = true, float maxExt = 0.0f,
+                          bool rimFromBeamDefaults = false)
 {
     int a1 = resolveNode(c, w.nodes[0]);
     int a2 = resolveNode(c, w.nodes[1]);
@@ -204,9 +231,10 @@ void buildSingleRingWheel(Ctx& c, BaseWheel const& w, float radius, float spring
 
     const float tyre_k = spring > 0 ? spring : 500000.0f;
     const float tyre_d = damping > 0 ? damping : 2000.0f;
-    const float rim_k = w.beam_defaults ? w.beam_defaults->springiness : 9000000.0f;
-    const float rim_d = w.beam_defaults ? w.beam_defaults->damping_constant : 12000.0f;
+    const float rim_k = rimFromBeamDefaults && w.beam_defaults ? w.beam_defaults->GetScaledSpringiness() : tyre_k;
+    const float rim_d = rimFromBeamDefaults && w.beam_defaults ? w.beam_defaults->GetScaledDamping() : tyre_d;
     int rig = resolveNode(c, w.rigidity_node);
+    bool rigSide1 = (rig >= 0) && (dist(c.R->nodes[rig], n1) < dist(c.R->nodes[rig], n2));
     for (unsigned i = 0; i < w.num_rays; i++)
     {
         int outer = base + i * 2, inner = outer + 1;
@@ -222,7 +250,7 @@ void buildSingleRingWheel(Ctx& c, BaseWheel const& w, float radius, float spring
         addBeam(c, inner, next_inner, rim_k, rim_d);
         addBeam(c, inner, next_outer, rim_k, rim_d);
         if (rig >= 0)
-            addBeam(c, rig, (i == 0 || true) ? outer : inner, tyre_k, tyre_d, true);
+            addBeam(c, rig, rigSide1 ? outer : inner, tyre_k, tyre_d, true);
     }
 
     mini::SimWheel sw;
@@ -245,7 +273,7 @@ void buildTwoRingWheel2(Ctx& c, Wheel2 const& w, float global_minimass)
 {
     if (w.rim_radius <= 0.01f || w.tyre_radius <= w.rim_radius + 0.01f)
     {
-        buildSingleRingWheel(c, w, w.tyre_radius, w.tyre_springiness, w.tyre_damping);
+        buildSingleRingWheel(c, w, w.tyre_radius, w.tyre_springiness, w.tyre_damping, "", "", 0.0f, true, 0.0f, true);
         return;
     }
     int a1 = resolveNode(c, w.nodes[0]);
@@ -330,7 +358,10 @@ void buildTwoRingWheel2(Ctx& c, Wheel2 const& w, float global_minimass)
         addBeam(c, t_i, r_no, tk, td);
         addBeam(c, a1, t_o, tk, td);
         addBeam(c, a2, t_i, tk, td);
-        if (rig >= 0) addBeam(c, rig, r_o, rk, rd, true);
+        if (rig >= 0) {
+            bool rSide1 = dist(c.R->nodes[rig], n1) < dist(c.R->nodes[rig], n2);
+            addBeam(c, rig, rSide1 ? r_o : r_i, rk, rd, true);
+        }
     }
 
     mini::SimWheel sw;
@@ -516,6 +547,9 @@ mini::RigModel SpawnMini(Document& doc, int* out_warnings, std::string const& se
     R.name = doc.name;
     R.disable_default_sounds = doc.disable_default_sounds;
     R.lockgroup_default_nolock = doc.lockgroup_default_nolock;
+    R.forward_commands = doc.forward_commands;
+    R.import_commands = doc.import_commands;
+    R.rescuer = doc.rescuer;
     Ctx c; c.R = &R;
 
     std::vector<Document::Module*> mods;
@@ -560,7 +594,12 @@ mini::RigModel SpawnMini(Document& doc, int* out_warnings, std::string const& se
             mini::SimNode s;
             s.x = n.position.x; s.y = n.position.y; s.z = n.position.z;
             s.name = n.id.Str();
-            if (n.node_defaults && n.node_defaults->friction >= 0.0f) s.friction = n.node_defaults->friction;
+            if (n.node_defaults)
+            {
+                if (n.node_defaults->friction >= 0.0f) s.friction = n.node_defaults->friction;
+                if (n.node_defaults->volume > 0.0f) s.volume = n.node_defaults->volume;
+                if (n.node_defaults->surface > 0.0f) s.surface = n.node_defaults->surface;
+            }
             s.minimass = n.default_minimass ? n.default_minimass->min_mass_Kg : global_minimass;
             s.lockgroup = R.lockgroup_default_nolock ? Lockgroup::LOCKGROUP_NOLOCK : Lockgroup::LOCKGROUP_DEFAULT;
             if (n.node_defaults && n.node_defaults->load_weight >= 0.0f)
@@ -574,6 +613,7 @@ mini::RigModel SpawnMini(Document& doc, int* out_warnings, std::string const& se
                 if (n._has_load_weight_override) { s.override_mass = true; s.override_weight = n.load_weight_override; }
             }
             if (opts & Node::OPTION_c_NO_GROUND_CONTACT) s.no_ground_contact = true;
+            if (opts & Node::OPTION_b_EXTRA_BUOYANCY) s.buoyancy = 10000.0f;
             R.nodes.push_back(s);
             if (n.id.IsTypeNamed()) c.named[n.id.Str()] = (int)idx;
         }
@@ -655,9 +695,9 @@ mini::RigModel SpawnMini(Document& doc, int* out_warnings, std::string const& se
         for (Wheel2& w : mp->wheels2)
             buildTwoRingWheel2(c, w, global_minimass);
         for (MeshWheel& w : mp->meshwheels)
-            buildSingleRingWheel(c, w, w.tyre_radius, w.spring, w.damping, w.mesh_name, w.material_name, w.rim_radius, w.side != RoR::WheelSide::RIGHT, 0.0f);
+            buildSingleRingWheel(c, w, w.tyre_radius, w.spring, w.damping, w.mesh_name, w.material_name, w.rim_radius, w.side != RoR::WheelSide::RIGHT, 0.0f, false);
         for (MeshWheel2& w : mp->meshwheels2)
-            buildSingleRingWheel(c, w, w.tyre_radius, w.spring, w.damping, w.mesh_name, w.material_name, w.rim_radius, w.side != RoR::WheelSide::RIGHT, 0.15f);
+            buildSingleRingWheel(c, w, w.tyre_radius, w.spring, w.damping, w.mesh_name, w.material_name, w.rim_radius, w.side != RoR::WheelSide::RIGHT, 0.15f, true);
         for (FlexBodyWheel& w : mp->flexbodywheels)
             buildFlexBodyWheel(c, w, global_minimass);
     }
@@ -708,6 +748,8 @@ mini::RigModel SpawnMini(Document& doc, int* out_warnings, std::string const& se
             if ((s.options & Shock::OPTION_m_METRIC) && origL > 1e-4f) { sb /= origL; lb /= origL; }
             R.beams[bi].L *= s.precompression;
             R.beams[bi].shock_kind = 1;
+            if (s.options & Shock::OPTION_L_ACTIVE_LEFT)  { R.beams[bi].shock_active = -1; R.has_active_shocks = true; }
+            if (s.options & Shock::OPTION_R_ACTIVE_RIGHT) { R.beams[bi].shock_active =  1; R.has_active_shocks = true; }
             R.beams[bi].shortbound = sb; R.beams[bi].longbound = lb;
             mini::SimShock sk;
             sk.sbd_spring = s.beam_defaults ? s.beam_defaults->springiness : 9000000.0f;
@@ -861,6 +903,15 @@ mini::RigModel SpawnMini(Document& doc, int* out_warnings, std::string const& se
             mini::SimAnimator sa; sa.beam_idx = bi; sa.factor = an.lenghtening_factor;
             sa.short_limit = an.short_limit; sa.long_limit = an.long_limit;
             if (an.flags & Animator::OPTION_AIRSPEED) sa.flags |= mini::SimAnimator::F_AIRSPEED;
+            if (an.flags & Animator::OPTION_VERTICAL_VELOCITY) sa.flags |= mini::SimAnimator::F_VVI;
+            if (an.flags & Animator::OPTION_ALTIMETER_100K) sa.flags |= mini::SimAnimator::F_ALT_100K;
+            if (an.flags & Animator::OPTION_ALTIMETER_10K)  sa.flags |= mini::SimAnimator::F_ALT_10K;
+            if (an.flags & Animator::OPTION_ALTIMETER_1K)   sa.flags |= mini::SimAnimator::F_ALT_1K;
+            if (an.flags & Animator::OPTION_ANGLE_OF_ATTACK) sa.flags |= mini::SimAnimator::F_AOA;
+            if (an.flags & Animator::OPTION_FLAP) sa.flags |= mini::SimAnimator::F_FLAP;
+            if (an.flags & Animator::OPTION_AIR_BRAKE) sa.flags |= mini::SimAnimator::F_AIRBRAKE;
+            if (an.flags & Animator::OPTION_BOAT_RUDDER) sa.flags |= mini::SimAnimator::F_BRUDDER;
+            if (an.flags & Animator::OPTION_BOAT_THROTTLE) sa.flags |= mini::SimAnimator::F_BTHROTTLE;
             if (an.flags & Animator::OPTION_ROLL) sa.flags |= mini::SimAnimator::F_ROLL;
             if (an.flags & Animator::OPTION_PITCH) sa.flags |= mini::SimAnimator::F_PITCH;
             if (an.flags & Animator::OPTION_BRAKES) sa.flags |= mini::SimAnimator::F_BRAKES;
@@ -878,6 +929,11 @@ mini::RigModel SpawnMini(Document& doc, int* out_warnings, std::string const& se
             if (an.flags & Animator::OPTION_DIFFLOCK) sa.flags |= mini::SimAnimator::F_DIFFLOCK;
             if (an.flags & Animator::OPTION_SHORT_LIMIT) sa.flags |= mini::SimAnimator::F_SHORT_LIM;
             if (an.flags & Animator::OPTION_LONG_LIMIT) sa.flags |= mini::SimAnimator::F_LONG_LIM;
+            if (an.aero_animator.flags & AeroAnimator::OPTION_THROTTLE) { sa.flags |= mini::SimAnimator::F_AERO_THROTTLE; sa.param = (int)an.aero_animator.engine_idx; }
+            if (an.aero_animator.flags & AeroAnimator::OPTION_RPM)      { sa.flags |= mini::SimAnimator::F_AERO_RPM; sa.param = (int)an.aero_animator.engine_idx; }
+            if (an.aero_animator.flags & AeroAnimator::OPTION_TORQUE)   { sa.flags |= mini::SimAnimator::F_AERO_TORQUE; sa.param = (int)an.aero_animator.engine_idx; }
+            if (an.aero_animator.flags & AeroAnimator::OPTION_PITCH)    { sa.flags |= mini::SimAnimator::F_AERO_PITCH; sa.param = (int)an.aero_animator.engine_idx; }
+            if (an.aero_animator.flags & AeroAnimator::OPTION_STATUS)   { sa.flags |= mini::SimAnimator::F_AERO_STATUS; sa.param = (int)an.aero_animator.engine_idx; }
             R.animators.push_back(sa);
         }
         for (const Trigger& tr : mp->triggers)
@@ -889,13 +945,23 @@ mini::RigModel SpawnMini(Document& doc, int* out_warnings, std::string const& se
             mini::SimTrigger st;
             st.n1 = n1; st.n2 = n2; st.refL = rL;
             st.short_limit = tr.contraction_trigger_limit; st.long_limit = tr.expansion_trigger_limit;
+            if (tr.options & Trigger::OPTION_c_COMMAND_STYLE) { st.short_limit = std::fabs(st.short_limit - 1.0f); st.long_limit -= 1.0f; }
             st.short_action = tr.shortbound_trigger_action; st.long_action = tr.longbound_trigger_action;
-            st.boundary_timer = tr.boundary_timer;
+            st.boundary_timer = tr.boundary_timer > 0.0f ? tr.boundary_timer : 1.0f;
             if (tr.options & Trigger::OPTION_c_COMMAND_STYLE) st.opts |= mini::SimTrigger::O_CMD_STYLE;
             if (tr.options & Trigger::OPTION_x_START_DISABLED) st.opts |= mini::SimTrigger::O_START_DIS;
             if (tr.options & Trigger::OPTION_b_KEY_BLOCKER) st.opts |= mini::SimTrigger::O_KEY_BLOCK;
+            if (tr.options & Trigger::OPTION_B_TRIGGER_BLOCKER) st.opts |= mini::SimTrigger::O_TRIG_BLOCK;
+            if (tr.options & Trigger::OPTION_A_INV_TRIGGER_BLOCKER) st.opts |= mini::SimTrigger::O_INV_TRIG_BLOCK;
+            if (tr.options & Trigger::OPTION_s_CMD_NUM_SWITCH) st.opts |= mini::SimTrigger::O_CMD_SWITCH;
+            if (tr.options & Trigger::OPTION_h_UNLOCKS_HOOK_GROUP) st.opts |= mini::SimTrigger::O_HOOK_UNLOCK;
+            if (tr.options & Trigger::OPTION_H_LOCKS_HOOK_GROUP) st.opts |= mini::SimTrigger::O_HOOK_LOCK;
             if (tr.options & Trigger::OPTION_t_CONTINUOUS) st.opts |= mini::SimTrigger::O_CONTINUOUS;
             if (tr.options & Trigger::OPTION_E_ENGINE_TRIGGER) st.opts |= mini::SimTrigger::O_ENGINE_TRIG;
+            if (!(tr.options & (Trigger::OPTION_B_TRIGGER_BLOCKER | Trigger::OPTION_A_INV_TRIGGER_BLOCKER |
+                                Trigger::OPTION_h_UNLOCKS_HOOK_GROUP | Trigger::OPTION_H_LOCKS_HOOK_GROUP |
+                                Trigger::OPTION_E_ENGINE_TRIGGER)) && tr.longbound_trigger_action == -1)
+                st.opts |= mini::SimTrigger::O_CMD_BLOCKER;
             R.triggers.push_back(st);
         }
 
@@ -977,15 +1043,15 @@ mini::RigModel SpawnMini(Document& doc, int* out_warnings, std::string const& se
         }
     }
 
+    std::unordered_map<int, std::pair<float, float>> sharedCabUV;
     for (Document::Module* mp : mods)
     {
         for (Submesh const& sm : mp->submeshes)
         {
-            std::unordered_map<int, std::pair<float, float>> uv;
             for (Texcoord const& tc : sm.texcoords)
             {
                 int idx = resolveNode(c, tc.node);
-                if (idx >= 0) uv[idx] = {tc.u, tc.v};
+                if (idx >= 0) sharedCabUV[idx] = {tc.u, tc.v};
             }
             for (Cab const& cab : sm.cab_triangles)
             {
@@ -995,16 +1061,18 @@ mini::RigModel SpawnMini(Document& doc, int* out_warnings, std::string const& se
                 if (n0 < 0 || n1 < 0 || n2 < 0 || n0 == n1 || n1 == n2 || n0 == n2) continue;
                 mini::SimTri t;
                 t.n0 = n0; t.n1 = n1; t.n2 = n2; t.backmesh = sm.backmesh;
+                t.contact = (cab.options & (Cab::OPTION_c_CONTACT | Cab::OPTION_p_10xTOUGHER | Cab::OPTION_u_INVULNERABLE)) != 0;
                 t.buoyant = (cab.options & Cab::OPTION_b_BUOYANT) != 0;
                 t.buoy_no_drag = (cab.options & Cab::OPTION_s_BUOYANT_NO_DRAG) != 0;
                 t.buoy_only_drag = (cab.options & Cab::OPTION_r_BUOYANT_ONLY_DRAG) != 0;
-                auto i0 = uv.find(n0), i1 = uv.find(n1), i2 = uv.find(n2);
-                if (i0 != uv.end()) { t.u0 = i0->second.first; t.v0 = i0->second.second; }
-                if (i1 != uv.end()) { t.u1 = i1->second.first; t.v1 = i1->second.second; }
-                if (i2 != uv.end()) { t.u2 = i2->second.first; t.v2 = i2->second.second; }
+                auto i0 = sharedCabUV.find(n0), i1 = sharedCabUV.find(n1), i2 = sharedCabUV.find(n2);
+                if (i0 != sharedCabUV.end()) { t.u0 = i0->second.first; t.v0 = i0->second.second; }
+                if (i1 != sharedCabUV.end()) { t.u1 = i1->second.first; t.v1 = i1->second.second; }
+                if (i2 != sharedCabUV.end()) { t.u2 = i2->second.first; t.v2 = i2->second.second; }
                 R.submesh_tris.push_back(t);
             }
         }
+        if (!mp->submesh_groundmodel.empty()) R.submesh_groundmodel = mp->submesh_groundmodel[0];
         for (ManagedMaterial const& mm : mp->managedmaterials)
         {
             mini::ManagedMat out;
@@ -1092,6 +1160,10 @@ mini::RigModel SpawnMini(Document& doc, int* out_warnings, std::string const& se
             { sp.beacon_type = 'r'; sp.br = 1.0f; sp.bg = 0.08f; sp.bb = 0.08f; }
             else if (pr.special == RigDef::SpecialProp::LIGHTBAR)
             { sp.beacon_type = 'p'; R.is_police = true; }
+            else if (pr.special == RigDef::SpecialProp::AERO_PROP_SPIN)
+            { sp.is_aero_spin = true; }
+            else if (pr.special == RigDef::SpecialProp::AERO_PROP_BLADE)
+            { sp.is_aero_blade = true; }
             if (pr.special == RigDef::SpecialProp::DASHBOARD_LEFT || pr.special == RigDef::SpecialProp::DASHBOARD_RIGHT)
             {
                 sp.has_dashboard = true;
@@ -1213,8 +1285,25 @@ mini::RigModel SpawnMini(Document& doc, int* out_warnings, std::string const& se
         if (!mp->fusedrag.empty() && !R.nodes.empty())
         {
             const auto& fd = mp->fusedrag.back();
-            float areaK = std::max(0.0f, fd.area_coefficient * std::max(0.5f, fd.approximate_width));
+            int nf = resolveNode(c, fd.front_node);
+            int nb = resolveNode(c, fd.rear_node);
+            if (nb < 0) nb = nf;
+            float width = fd.approximate_width;
+            if (fd.autocalc)
+            {
+                float zmin = 1e9f, zmax = -1e9f, ymin = 1e9f, ymax = -1e9f;
+                for (const auto& nd : R.nodes)
+                {
+                    if (nd.tyre) continue;
+                    zmin = std::fmin(zmin, nd.z); zmax = std::fmax(zmax, nd.z);
+                    ymin = std::fmin(ymin, nd.y); ymax = std::fmax(ymax, nd.y);
+                }
+                width = std::max(0.1f, (zmax - zmin) * (ymax - ymin) * std::max(0.05f, fd.area_coefficient));
+            }
             R.has_fusedrag = true;
+            R.fusedrag_front = nf; R.fusedrag_back = nb;
+            R.fusedrag_width = width; R.fusedrag_airfoil = fd.airfoil_name;
+            float areaK = std::max(0.0f, fd.area_coefficient * std::max(0.5f, width));
             R.fusedrag_area_k = (0.5f * 1.2f * 0.08f * areaK) / (float)R.nodes.size();
         }
         if (!mp->set_collision_range.empty())
@@ -1231,6 +1320,7 @@ mini::RigModel SpawnMini(Document& doc, int* out_warnings, std::string const& se
                 if (sw.n[k] < 0) { okW = false; break; }
             }
             if (!okW) continue;
+            for (int k = 0; k < 8; k++) sw.tex_coords[k] = w.tex_coords[k];
             sw.control = (char)w.control_surface;
             sw.chord_point = w.chord_point;
             sw.min_def = w.min_deflection;
@@ -1249,6 +1339,7 @@ mini::RigModel SpawnMini(Document& doc, int* out_warnings, std::string const& se
             sab.ox = ab.offset.x; sab.oy = ab.offset.y; sab.oz = ab.offset.z;
             sab.width = ab.width; sab.height = ab.height;
             sab.max_ang = ab.max_inclination_angle; sab.lift_k = ab.lift_coefficient;
+            sab.tx1 = ab.texcoord_x1; sab.ty1 = ab.texcoord_y1; sab.tx2 = ab.texcoord_x2; sab.ty2 = ab.texcoord_y2;
             if (sab.ref >= 0 && sab.nx >= 0 && sab.ny >= 0) R.airbrakes.push_back(sab);
         }
         for (const auto& pp : mp->pistonprops)
@@ -1258,6 +1349,7 @@ mini::RigModel SpawnMini(Document& doc, int* out_warnings, std::string const& se
             sap.axis = resolveNode(c, pp.axis_node);
             sap.couple = resolveNode(c, pp.couple_node);
             for (int k = 0; k < 4; k++) sap.tips[k] = resolveNode(c, pp.blade_tip_nodes[k]);
+            sap.num_blades = (sap.tips[2] < 0) ? 2 : ((sap.tips[3] < 0) ? 3 : 4);
             sap.power_kw = pp.turbine_power_kW; sap.pitch = pp.pitch;
             sap.is_piston = true; sap.airfoil_name = pp.airfoil;
             if (sap.ref >= 0 && sap.axis >= 0) R.aeroprops.push_back(sap);
@@ -1269,7 +1361,8 @@ mini::RigModel SpawnMini(Document& doc, int* out_warnings, std::string const& se
             sap.axis = resolveNode(c, tp.axis_node);
             sap.couple = resolveNode(c, tp.couple_node);
             for (int k = 0; k < 4; k++) sap.tips[k] = resolveNode(c, tp.blade_tip_nodes[k]);
-            sap.power_kw = tp.turbine_power_kW; sap.is_piston = false; sap.airfoil_name = tp.airfoil;
+            sap.num_blades = (sap.tips[2] < 0) ? 2 : ((sap.tips[3] < 0) ? 3 : 4);
+            sap.power_kw = tp.turbine_power_kW; sap.pitch = -10.0f; sap.is_piston = false; sap.airfoil_name = tp.airfoil;
             if (sap.ref >= 0 && sap.axis >= 0) R.aeroprops.push_back(sap);
         }
         for (const auto& tj : mp->turbojets)
@@ -1280,6 +1373,9 @@ mini::RigModel SpawnMini(Document& doc, int* out_warnings, std::string const& se
             stj.side  = resolveNode(c, tj.side_node);
             stj.reversible = (tj.is_reversable != 0);
             stj.dry_thrust = tj.dry_thrust; stj.wet_thrust = tj.wet_thrust;
+            stj.front_diam = tj.front_diameter > 0.05f ? tj.front_diameter : 0.8f;
+            stj.back_diam  = tj.back_diameter  > 0.05f ? tj.back_diameter  : 0.8f;
+            stj.nozzle_len = tj.nozzle_length  > 0.05f ? tj.nozzle_length  : 0.8f;
             if (stj.front >= 0 && stj.back >= 0) R.turbojets.push_back(stj);
         }
         for (const auto& sp : mp->screwprops)
@@ -1501,12 +1597,15 @@ mini::RigModel SpawnMini(Document& doc, int* out_warnings, std::string const& se
         if (!n.tyre && !(R.minimass_skip_loaded && n.loaded) && n.mass < n.minimass)
             n.mass = n.minimass;
 
-    float min_y = 1e9f;
-    for (const mini::SimNode& n : R.nodes) min_y = std::min(min_y, n.y);
-    const float lift = 0.05f - min_y;
-    for (mini::SimNode& n : R.nodes) n.y += lift;
-    if (R.has_cinecam) R.cinecam_y += lift;
-    for (mini::SimCinecam& sc : R.cinecams) sc.y += lift;
+    for (size_t ai = 0; ai < R.aeroprops.size(); ai++)
+    {
+        const auto& ap = R.aeroprops[ai];
+        if (ap.ref < 0 || ap.tips[0] < 0 || ap.ref >= (int)R.nodes.size() || ap.tips[0] >= (int)R.nodes.size()) continue;
+        float scale = dist(R.nodes[ap.ref], R.nodes[ap.tips[0]]) / 2.25f;
+        for (auto& pr : R.props)
+            if (pr.ref == ap.ref && (pr.is_aero_spin || pr.is_aero_blade))
+            { pr.aero_engine_idx = (int)ai; pr.aero_scale = scale; }
+    }
 
     if (tuneup)
     {
