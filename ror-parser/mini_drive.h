@@ -227,7 +227,8 @@ public:
     }
     void toggleContact() { contact_ = !contact_; }
     void setContact(bool c) { contact_ = c; }
-    void setStarter(bool s) { starter_ = (s && contact_ && !running_); }
+    bool submerged_ = false;
+    void setStarter(bool s) { starter_ = (s && contact_ && !running_ && !submerged_); }
     void startEngine()
     {
         offStart();
@@ -244,6 +245,7 @@ public:
         if (gearbox_mode_ == GB_AUTO) autoselect_ = NEUTRAL;
     }
     void stopEngine() { running_ = false; }
+    void setSubmerged(bool s) { submerged_ = s; if (s && !electric_) { running_ = false; starter_ = false; cur_rpm_ = std::min(cur_rpm_, 120.0f); } }
     void setGearboxMode(GearboxMode m)
     {
         gearbox_mode_ = m;
@@ -383,7 +385,7 @@ public:
         // заглохание
         if (!electric_ && running_ && cur_rpm_ < stall_rpm_) running_ = false;
         // запуск стартером (порт Engine::UpdateEngine)
-        if (contact_ && !running_)
+        if (contact_ && !running_ && !submerged_)
         {
             if (electric_) { if (starter_) running_ = true; }
             else

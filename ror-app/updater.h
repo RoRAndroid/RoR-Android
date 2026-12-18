@@ -77,6 +77,8 @@ public:
                     for (const auto& rel : arr.arr)
                     {
                         if (rel.type != repo::JsonVal::J_OBJ) continue;
+                        const auto* dr = rel.get("draft");
+                        if (dr && dr->type == repo::JsonVal::J_BOOL && dr->bval) continue;
                         const auto* assets = rel.get("assets");
                         if (!assets || assets->type != repo::JsonVal::J_ARR) continue;
                         std::string rUrl, rApk;

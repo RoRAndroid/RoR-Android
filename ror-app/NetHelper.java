@@ -279,6 +279,7 @@ public class NetHelper {
             c.setConnectTimeout(15000);
             c.setReadTimeout(30000);
             c.setRequestProperty("User-Agent", "Rigs of Rods Client/2026.01");
+            if (cur.contains("api.github.com")) c.setRequestProperty("Accept", "application/vnd.github+json");
             int code = c.getResponseCode();
             if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
                 String loc = c.getHeaderField("Location");
@@ -569,12 +570,28 @@ public class NetHelper {
             Intent intent = new Intent(Intent.ACTION_VIEW);
             intent.setDataAndType(apkUri, "application/vnd.android.package-archive");
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            if (intent.resolveActivity(act.getPackageManager()) == null) return "ERR:No package installer";
             act.startActivity(intent);
             return "OK";
         } catch (Throwable e) {
             return "ERR:" + e.toString();
         }
     }
+
+    public static void openUrl(final Activity act, final String url) {
+        if (act == null || url == null || url.isEmpty()) return;
+        act.runOnUiThread(new Runnable() {
+            @Override public void run() {
+                try {
+                    Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    act.startActivity(i);
+                } catch (Throwable ignored) {}
+            }
+        });
+    }
+
+    public static void openSafPicker(Activity act) { openSafFolder(act); }
 
     public static long getCurBytes() { return dlCurBytes; }
     public static long getTotalBytes() { return dlTotalBytes; }

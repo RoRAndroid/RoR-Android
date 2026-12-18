@@ -277,6 +277,23 @@ int32_t onInput(android_app*, AInputEvent* e)
 
 } // namespace
 
+void PlatformOpenUrl(const std::string& url)
+{
+    if (!g.vm || !g.netCls || !g.app || !g.app->activity || url.empty()) return;
+    JNIEnv* env = nullptr; bool att = false;
+    if (g.vm->GetEnv((void**)&env, JNI_VERSION_1_6) == JNI_EDETACHED) {
+        if (g.vm->AttachCurrentThread(&env, nullptr) != 0) return;
+        att = true;
+    }
+    if (jmethodID mid = env->GetStaticMethodID(g.netCls, "openUrl", "(Landroid/app/Activity;Ljava/lang/String;)V")) {
+        jstring ju = env->NewStringUTF(url.c_str());
+        env->CallStaticVoidMethod(g.netCls, mid, g.app->activity->clazz, ju);
+        env->DeleteLocalRef(ju);
+    }
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    if (att) g.vm->DetachCurrentThread();
+}
+
 bool PlatformHttpGet(const std::string& url, std::string& outBody, std::string& outErr)
 {
     if (!g.vm || !g.netCls || !g.mHttpGet) { outErr = "NetHelper not ready"; return false; }

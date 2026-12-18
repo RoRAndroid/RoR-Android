@@ -565,15 +565,13 @@ mini::RigModel SpawnMini(Document& doc, int* out_warnings, std::string const& se
     }
     for (auto const& kv : doc.user_modules)
         if (kv.first.rfind("__addon_", 0) == 0) mods.push_back(kv.second.get());
-    if (R.section_config.empty() && !moduleHasWheels(doc.root_module.get()) && !doc.user_modules.empty())
-    {
-        for (auto const& kv : doc.user_modules)
-            if (moduleHasWheels(kv.second.get()))
-            {
-                mods.push_back(kv.second.get());
-                R.section_config = kv.first;
-                break;
-            }
+    if (R.section_config.empty() && !doc.user_modules.empty()) {
+        if (!moduleHasWheels(doc.root_module.get()))
+            for (auto const& kv : doc.user_modules)
+                if (kv.first.rfind("__addon_", 0) != 0 && moduleHasWheels(kv.second.get())) { mods.push_back(kv.second.get()); R.section_config = kv.first; break; }
+        if (R.section_config.empty())
+            for (auto const& kv : doc.user_modules)
+                if (kv.first.rfind("__addon_", 0) != 0) { mods.push_back(kv.second.get()); R.section_config = kv.first; break; }
     }
 
     float global_minimass = 50.0f;

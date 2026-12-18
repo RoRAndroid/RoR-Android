@@ -14,9 +14,7 @@ namespace ogremesh {
 
 struct MeshVert
 {
-    float x = 0, y = 0, z = 0;
-    float nx = 0, ny = 1, nz = 0;
-    float u = 0, v = 0;
+    float x = 0, y = 0, z = 0, nx = 0, ny = 1, nz = 0, u = 0, v = 0, u1 = 0, v1 = 0, r = 1, g = 1, b = 1, a = 1;
 };
 
 struct RawSubMesh
@@ -106,36 +104,36 @@ inline bool ParseGeometry(const uint8_t* data, size_t start, size_t end, std::ve
         pos = subEnd;
     }
 
+    bool hasUV0 = false, hasUV1 = false;
     out.assign(vCount, MeshVert{});
     for (const Elem& e : elems)
     {
-        if (e.sem != 1 && e.sem != 4 && (e.sem != 7 || e.idx != 0)) continue;
+        if (e.sem != 1 && e.sem != 4 && e.sem != 5 && (e.sem != 7 || e.idx > 1)) continue;
         size_t dataOff = 0; uint16_t vSize = 0; bool found = false;
-        for (const auto& b : bufs)
-            if (b.first == e.src) { vSize = b.second.first; dataOff = b.second.second; found = true; break; }
+        for (const auto& b : bufs) if (b.first == e.src) { vSize = b.second.first; dataOff = b.second.second; found = true; break; }
         if (!found || vSize == 0) continue;
+        if (e.sem == 7 && e.idx == 0) hasUV0 = true;
+        if (e.sem == 7 && e.idx == 1) hasUV1 = true;
 
         for (uint32_t i = 0; i < vCount; i++)
         {
             size_t vp = dataOff + (size_t)i * vSize + e.off;
-            if (e.sem == 1 && e.type == 2 && vp + 12 <= end)
-            {
-                out[i].x = F32(data + vp); out[i].y = F32(data + vp + 4); out[i].z = F32(data + vp + 8);
+            if (e.sem == 1 && e.type == 2 && vp + 12 <= end) { out[i].x = F32(data+vp); out[i].y = F32(data+vp+4); out[i].z = F32(data+vp+8); }
+            else if (e.sem == 4 && e.type == 2 && vp + 12 <= end) { out[i].nx = F32(data+vp); out[i].ny = F32(data+vp+4); out[i].nz = F32(data+vp+8); }
+            else if (e.sem == 5) {
+                if ((e.type == 4 || e.type == 9) && vp + 4 <= end) { out[i].r=data[vp]/255.f; out[i].g=data[vp+1]/255.f; out[i].b=data[vp+2]/255.f; out[i].a=data[vp+3]/255.f; }
+                else if (e.type == 10 && vp + 4 <= end) { out[i].b=data[vp]/255.f; out[i].g=data[vp+1]/255.f; out[i].r=data[vp+2]/255.f; out[i].a=data[vp+3]/255.f; }
+                else if ((e.type == 2 || e.type == 3) && vp + 12 <= end) { out[i].r=F32(data+vp); out[i].g=F32(data+vp+4); out[i].b=F32(data+vp+8); out[i].a=(e.type==3 && vp+16<=end)?F32(data+vp+12):1.f; }
             }
-            else if (e.sem == 4 && e.type == 2 && vp + 12 <= end)
-            {
-                out[i].nx = F32(data + vp); out[i].ny = F32(data + vp + 4); out[i].nz = F32(data + vp + 8);
-            }
-            else if (e.sem == 7 && e.type == 0 && vp + 4 <= end)
-            {
-                out[i].u = F32(data + vp); out[i].v = 0.0f;
-            }
-            else if (e.sem == 7 && (e.type == 1 || e.type == 2 || e.type == 3) && vp + 8 <= end)
-            {
-                out[i].u = F32(data + vp); out[i].v = F32(data + vp + 4);
+            else if (e.sem == 7) {
+                float tu = 0, tv = 0;
+                if (e.type == 0 && vp + 4 <= end) tu = F32(data+vp);
+                else if ((e.type == 1 || e.type == 2 || e.type == 3) && vp + 8 <= end) { tu = F32(data+vp); tv = F32(data+vp+4); }
+                if (e.idx == 0) { out[i].u = tu; out[i].v = tv; } else { out[i].u1 = tu; out[i].v1 = tv; }
             }
         }
     }
+    if (!hasUV0 && hasUV1) for (auto& mv : out) { mv.u = mv.u1; mv.v = mv.v1; }
     return true;
 }
 
@@ -211,8 +209,20 @@ inline bool ParseOgreMesh(const uint8_t* data, size_t size, RawMesh& out)
             }
             pos = sp;
 
-            if (opType == 4 && !rawIdx.empty())
+            if (!rawIdx.empty() && (opType == 4 || opType == 5 || opType == 6))
             {
+                if (opType == 5 && rawIdx.size() >= 3) {
+                    std::vector<uint32_t> tri;
+                    for (size_t k = 0; k + 2 < rawIdx.size(); k++) {
+                        uint32_t a=rawIdx[k], b=rawIdx[k+1], c=rawIdx[k+2]; if (a==b||b==c||a==c) continue;
+                        if (k&1) { tri.push_back(b); tri.push_back(a); tri.push_back(c); } else { tri.push_back(a); tri.push_back(b); tri.push_back(c); }
+                    }
+                    rawIdx = std::move(tri);
+                } else if (opType == 6 && rawIdx.size() >= 3) {
+                    std::vector<uint32_t> tri;
+                    for (size_t k = 1; k + 1 < rawIdx.size(); k++) { tri.push_back(rawIdx[0]); tri.push_back(rawIdx[k]); tri.push_back(rawIdx[k+1]); }
+                    rawIdx = std::move(tri);
+                }
                 const std::vector<MeshVert>& srcV = useShared ? sharedVerts : localVerts;
                 if (!srcV.empty())
                 {
@@ -311,16 +321,10 @@ inline M3 EulerDegXYZ(float rxDeg, float ryDeg, float rzDeg)
 
 struct SubMatInfo
 {
-    unsigned texId = 0;
-    unsigned texIdOn = 0;
-    float cr = 1.0f, cg = 1.0f, cb = 1.0f, ca = 1.0f;
-    bool hasEmissive = false;
-    bool isRenderdash = false;
-    int vcamIdx = -1;
-    bool alphaTest = false;
-    bool transparent = false;
-    bool doubleSided = false;
-    int flareIdx = -1;
+    unsigned texId = 0, texIdOn = 0;
+    float cr = 1, cg = 1, cb = 1, ca = 1, scrollU = 0, scrollV = 0;
+    bool hasEmissive = false, isRenderdash = false, alphaTest = false, transparent = false, doubleSided = false, vertexColor = false;
+    int vcamIdx = -1, flareIdx = -1;
 };
 
 inline float EvalAnimValue(const mini::SimAnim& a, const mini::RigSim& sim)
@@ -333,7 +337,7 @@ inline float EvalAnimValue(const mini::SimAnim& a, const mini::RigSim& sim)
     case mini::SimAnim::BRAKES:         v = -sim.brakeInput(); break;
     case mini::SimAnim::CLUTCH:         v = -std::fabs(1.0f - sim.clutch()); break;
     case mini::SimAnim::PARKING:        v = sim.controls.handbrake ? -1.0f : 0.0f; break;
-    case mini::SimAnim::SPEEDO:         v = -(sim.speedMs() * 3.6f / std::fmax(10.0f, sim.speedoMaxKph())) * 3.0f; break;
+    case mini::SimAnim::SPEEDO:         v = -(sim.speedMs() / std::fmax(10.0f, sim.speedoMaxKph())) * 3.0f; break;
     case mini::SimAnim::TACHO:          v = -(sim.engineRpm() / std::fmax(100.0f, sim.engineMaxRpm())); break;
     case mini::SimAnim::GEAR_NEUTRAL:   v = (sim.gear() == 0) ? 1.0f : 0.0f; break;
     case mini::SimAnim::GEAR_REVERSE:   v = (sim.gear() < 0) ? 1.0f : 0.0f; break;
@@ -624,15 +628,16 @@ struct FlexRuntime
             if (si < subMats.size()) fs.mat = subMats[si];
             fs.indices = src.indices;
             fs.locs.resize(src.verts.size());
-            fs.dynVerts.resize(src.verts.size() * 8);
+            fs.dynVerts.resize(src.verts.size() * 12);
 
             for (size_t vi = 0; vi < src.verts.size(); vi++)
             {
                 const MeshVert& mv = src.verts[vi];
                 mini::V3 wp = orient.mul({mv.x, mv.y, mv.z}) + pos;
                 mini::V3 wn = mini::norm(orient.mul({mv.nx, mv.ny, mv.nz}));
-                fs.dynVerts[vi * 8 + 6] = mv.u;
-                fs.dynVerts[vi * 8 + 7] = mv.v;
+                fs.dynVerts[vi * 12 + 6] = mv.u; fs.dynVerts[vi * 12 + 7] = mv.v;
+                fs.dynVerts[vi * 12 + 8] = mv.r; fs.dynVerts[vi * 12 + 9] = mv.g;
+                fs.dynVerts[vi * 12 + 10] = mv.b; fs.dynVerts[vi * 12 + 11] = mv.a;
 
                 auto& loc = fs.locs[vi];
                 bool usedForvert = false;
@@ -736,15 +741,16 @@ struct FlexRuntime
             if (si < subMats.size()) fs.mat = subMats[si];
             fs.indices = src.indices;
             fs.locs.resize(src.verts.size());
-            fs.dynVerts.resize(src.verts.size() * 8);
+            fs.dynVerts.resize(src.verts.size() * 12);
 
             for (size_t vi = 0; vi < src.verts.size(); vi++)
             {
                 const MeshVert& mv = src.verts[vi];
                 mini::V3 wp = orient.mul({mv.x, mv.y, mv.z}) + pos;
                 mini::V3 wn = mini::norm(orient.mul({mv.nx, mv.ny, mv.nz}));
-                fs.dynVerts[vi * 8 + 6] = mv.u;
-                fs.dynVerts[vi * 8 + 7] = mv.v;
+                fs.dynVerts[vi * 12 + 6] = mv.u; fs.dynVerts[vi * 12 + 7] = mv.v;
+                fs.dynVerts[vi * 12 + 8] = mv.r; fs.dynVerts[vi * 12 + 9] = mv.g;
+                fs.dynVerts[vi * 12 + 10] = mv.b; fs.dynVerts[vi * 12 + 11] = mv.a;
 
                 auto& loc = fs.locs[vi];
                 int n0 = forset[0]; float d0 = 1e30f;
@@ -816,7 +822,7 @@ struct FlexRuntime
                     p = nodes[l.ref].pos + l.lc;
                     n = l.ln;
                 }
-                float* d = &fs.dynVerts[i * 8];
+                float* d = &fs.dynVerts[i * 12];
                 d[0] = p.x; d[1] = p.y; d[2] = p.z;
                 d[3] = n.x; d[4] = n.y; d[5] = n.z;
             }

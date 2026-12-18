@@ -86,7 +86,7 @@ private:
     enum State { MENU, DRIVE };
     enum MenuTab { TAB_VEHICLES = 0, TAB_MAPS = 1, TAB_MULTI = 2, TAB_REPO = 3, TAB_SETTINGS = 4 };
     enum SpawnMode { SP_REPLACE = 0, SP_ADD = 1, SP_AI_LOOP = 2, SP_AI_CHASE = 3 };
-    enum CamMode { CAM_CHASE = 0, CAM_CINE = 1, CAM_WHEEL = 2, CAM_TOP = 3, CAM_COUNT = 4 };
+    enum CamMode { CAM_CHASE = 0, CAM_CINE = 1, CAM_WHEEL = 2, CAM_TOP = 3, CAM_FREE = 4, CAM_COUNT = 5 };
     struct Rect { float x, y, w, h; bool hit(float px, float py) const { return px >= x && px <= x + w && py >= y && py <= y + h; } };
     enum BtnStyle { ST_DEFAULT = 0, ST_GAS, ST_BRAKE, ST_HAND, ST_GEAR, ST_ACCENT, ST_DANGER };
     struct Btn { Rect r; std::string label; int id; int style = ST_DEFAULT; };
@@ -114,6 +114,10 @@ private:
         B_MAP_TOG, B_MAP_ZOOM, B_CAM_CTR,
         B_SET_INV_X, B_SET_INV_Y, B_SET_STEER, B_SET_SLOWMO, B_SET_CAM_MODE, B_SET_LANG, B_SET_MENUMUSIC, B_SET_DASH, B_SET_GFX, B_GFX_BACK, B_GFX_SCALE, B_GFX_DIST, B_GFX_SPLAT, B_GFX_LIGHTS, B_GFX_PART, B_GFX_MIRROR, B_SET_AUTOUPD, B_SET_UPD_NOW, B_UPD_ACTION, B_SET_RADIAL, B_RAD_ACT, B_RAD_CAR, B_SET_HUD_EDIT, B_ELEV_UP, B_ELEV_DN, B_RUD_L, B_RUD_R, B_FLAPS, B_AIRBRAKE, B_REVERSER, B_AERO_IGN,
         B_HUD_PRESET, B_HUD_SZ_M, B_HUD_SZ_P, B_HUD_RESET, B_HUD_DONE,
+        B_MENU_TIME_TOG, B_TIME_M1H, B_TIME_P1H, B_TIME_DAY, B_TIME_DUSK, B_TIME_NIGHT, B_TIME_SPD, B_GFX_PRESET,
+        B_HUD_COMPACT, B_DEL_CAR, B_PARK_TOG, B_CHAR_TOG, B_CHAR_JUMP,
+        B_SAVE_STATE, B_LOAD_STATE, B_RACE_TOG, B_TP_NEXT, B_MENU_BG_NEXT, B_OPEN_GITHUB,
+        B_SET_AUTOGEAR, B_SET_DBGHUD, B_SET_CHAR, B_SET_BGBTN, B_SET_REPODIR, B_PICK_SAF,
         B_REPO_DL_BASE = 1500,
         B_CMD_HOLD_BASE = 2000,
         B_BIND_ROW_BASE = 2200,
@@ -136,7 +140,10 @@ private:
         float fov1stDeg = 66.0f;
         float fov3rdDeg = 60.0f;
         int fpsLimit = 60;
-        int timeOfDay = 0; // 0=DAY, 1=DUSK, 2=NIGHT
+        int timeOfDay = 0;
+        float timeOfDayHours = 12.0f, timeSpeed = 0.0f;
+        int gfxPreset = 2;
+        bool timeHoursLoaded = false;
         bool camInvertX = false;
         bool camInvertY = false;
         int steerMode = 0; // 0=DIRECT, 1=ROR SPEED, 2=PHYSICS FFB
@@ -158,6 +165,11 @@ private:
         bool gfxSplat = true, gfxLights = true, gfxParticles = true, gfxMirrors = true;
         bool spawnEngineOn = true;
         bool enableKeyboard = true;
+        bool classicAutoGear = false;
+        bool showHudDebug = true;
+        bool enableCharacter = true;
+        bool showBgSwitchBtn = true;
+        bool repoUseModsDir = true;
         std::string mpHost = "127.0.0.1";
         int mpPort = 12000;
         std::string mpUser = "AndroidPlayer";
@@ -206,6 +218,7 @@ private:
         bool assetsDirty = false;
         int gearMode = 1;
         bool unstable = false;
+        float spawnCamRad = 4.5f;
         int audioId = -1;
         int prevGear = 1;
         bool prevHandbrake = false;
@@ -273,15 +286,27 @@ private:
     void pollMapLoad();
     void rebuildPairCaches();
 
+    struct SkyState {
+        float lightDir[3], lightCol[3], ambCol[3], skyTop[3], skyHor[3], sunDir[3], sunCol[3], fogCol[3];
+        float fogDist = 2500.0f, headBoost = 1.0f;
+    };
+    struct VisTerrSub { int instIdx = 0, subIdx = 0; unsigned texId = 0, vbo = 0; float dist2 = 0; bool alphaTest = false, doubleSided = false; };
+    SkyState computeSkyState() const;
+    void applyGfxPreset(int preset);
+    void ensureSceneFbo(int w, int h);
+    void drawSkyDome(const SkyState& sky, const float* P);
+    void drawWaterSurface(const SkyState& sky, float wx, float wz, float wy);
+    void drawColoredTexBatch(const float* verts12, int vertCount, const uint16_t* idx, int idxCount, unsigned texId, bool emissive);
     void drawTexturedBatch(const float* verts, const uint16_t* idx, int idxCount, unsigned texId,
                            float r, float g, float b, float a, bool alphaTest, int vertCount = -1, const float* modelMat = nullptr);
     void drawStaticSub(unsigned vbo, unsigned ibo, int idxCount, unsigned texId, const float* matMvp,
-                       float r, float g, float b, float a, bool alphaTest, const float* modelMat = nullptr);
+                       float r, float g, float b, float a, bool alphaTest, const float* modelMat = nullptr,
+                       bool hasVertCol = false, bool useVertCol = false, float scrollU = 0.0f, float scrollV = 0.0f);
     void drawFlares3D(const Actor& a);
     void uploadDynVBO(const void* data, size_t bytes);
     void uploadDynIBO(const void* data, size_t bytes);
-    void drawTerrainSurface(const float* matMvp, float amb, float headPow);
-    void drawTerrain();
+    void drawTerrainSurface(const float* matMvp, const SkyState& sky, float headPow);
+    void drawTerrain(const SkyState& sky);
     void renderSurveyMapFBO();
     void drawSurveyMap();
     int btnIdToHudSlot(int id) const;
@@ -301,6 +326,11 @@ private:
     void line3(float x0, float y0, float z0, float x1, float y1, float z1, float r, float g, float b);
     void drawScene(double dt);
     void stepPhysics(double dt);
+    void deleteActiveActor();
+    bool saveGameState();
+    bool loadGameState();
+    void initRaceGates();
+    void drawBobAndWorldMarkers(double dt);
 
     bool projectWorld(float wx, float wy, float wz, float& sx, float& sy, float& dist) const;
     int pickNode(const Actor& a, float px, float py, float maxRad, float& outSX, float& outSY, float& outDist) const;
@@ -331,6 +361,7 @@ private:
     std::vector<std::string> chatLog_;
     float chatTimer_ = 0.0f;
     double netClockSec_ = 0.0;
+    uint32_t charStreamId_ = 0; double lastCharSendSec_ = 0.0;
     std::vector<rorai::Waypoint> waypoints_;
     bool recWaypoints_ = false;
     float lastWpX_ = 0.0f, lastWpZ_ = 0.0f;
@@ -377,19 +408,33 @@ private:
     bool keys_[256] = {false};
     bool handbrakeToggle_ = false;
 
-    bool gfxReady_ = false;
-    unsigned prog3d_ = 0, progUI_ = 0, progTexUI_ = 0, progTex_ = 0, progTerr_ = 0;
-    int loc3Pos_ = 0, loc3Col_ = 0, loc3Mvp_ = 0, loc3Amb_ = 0, loc3HeadPos_ = 0, loc3HeadDir_ = 0, loc3HeadRange_ = 0, loc3HeadPow_ = 0;
+    bool showMenuTimeBar_ = false, gfxReady_ = false, topHudCollapsed_ = false;
+    bool onFoot_ = false, bobGrounded_ = true;
+    float bobX_ = 0, bobY_ = 0, bobZ_ = 0, bobVy_ = 0, bobYaw_ = 0, bobPhase_ = 0;
+    unsigned bobTex_ = 0;
+    int menuBgIdx_ = -1, raceNextIdx_ = 0, tpIdx_ = 0;
+    bool raceActive_ = false;
+    double raceTimer_ = 0.0, raceBest_ = 0.0;
+    struct RaceGate { float x = 0, y = 0, z = 0; std::string name; };
+    std::vector<RaceGate> raceGates_;
+    unsigned prog3d_ = 0, progUI_ = 0, progTexUI_ = 0, progTex_ = 0, progTerr_ = 0, progSky_ = 0, progWater_ = 0;
+    int loc3Pos_ = 0, loc3Col_ = 0, loc3Mvp_ = 0, loc3AmbCol_ = 0, loc3CamPos_ = 0, loc3FogCol_ = 0, loc3FogDist_ = 0;
+    int loc3HeadPos_ = 0, loc3HeadDir_ = 0, loc3HeadRange_ = 0, loc3HeadPow_ = 0;
     int locUIPos_ = 0, locUICol_ = 0, locUIScr_ = 0;
     int locTUIPos_ = 0, locTUIUV_ = 0, locTUICol_ = 0, locTUIScr_ = 0, locTUITex_ = 0, locTUIFlipY_ = 0;
     float uiFlipY_ = 1.0f;
-    unsigned sceneFbo_ = 0, sceneTex_ = 0, sceneRbo_ = 0;
-    int sceneFboW_ = 0, sceneFboH_ = 0;
-    int locTexPos_ = 0, locTexNorm_ = 0, locTexUV_ = 0, locTexMvp_ = 0, locTexModel_ = 0, locTexSamp_ = 0, locTexCol_ = 0, locTexAlpha_ = 0;
-    int locTexAmb_ = 0, locTexEmissive_ = 0, locTexHeadPos_ = 0, locTexHeadDir_ = 0, locTexHeadRange_ = 0, locTexHeadPow_ = 0;
+    unsigned sceneFbo_ = 0, sceneTex_ = 0, sceneRbo_ = 0; int sceneFboW_ = 0, sceneFboH_ = 0;
+    int locTexPos_ = 0, locTexNorm_ = 0, locTexUV_ = 0, locTexVertCol_ = -1, locTexMvp_ = 0, locTexModel_ = 0, locTexSamp_ = 0;
+    int locTexCol_ = 0, locTexAlpha_ = 0, locTexUseVertCol_ = -1, locTexUVScroll_ = -1, locTexLightDir_ = -1, locTexLightCol_ = -1, locTexAmbCol_ = -1, locTexEmissive_ = 0;
+    int locTexHeadPos_ = 0, locTexHeadDir_ = 0, locTexHeadRange_ = 0, locTexHeadPow_ = 0, locTexCamPos_ = -1, locTexFogCol_ = -1, locTexFogDist_ = -1;
     int locTerrPos_ = 0, locTerrNorm_ = 0, locTerrUV_ = 0, locTerrMvp_ = 0, locTerrWorld_ = 0;
     int locTerrSplat_ = 0, locTerrLayers_[5] = {0,0,0,0,0}, locTerrScales012_ = 0, locTerrScales34_ = 0;
-    int locTerrHasSplat_ = 0, locTerrNumDet_ = 0, locTerrAmb_ = 0, locTerrHeadPos_ = 0, locTerrHeadDir_ = 0, locTerrHeadRange_ = 0, locTerrHeadPow_ = 0;
+    int locTerrHasSplat_ = 0, locTerrNumDet_ = 0, locTerrLightDir_ = -1, locTerrLightCol_ = -1, locTerrAmbCol_ = -1;
+    int locTerrHeadPos_ = 0, locTerrHeadDir_ = 0, locTerrHeadRange_ = 0, locTerrHeadPow_ = 0, locTerrCamPos_ = -1, locTerrFogCol_ = -1, locTerrFogDist_ = -1;
+    int locSkyPos_ = 0, locSkyMvp_ = 0, locSkyTop_ = 0, locSkyHor_ = 0, locSkySunDir_ = 0, locSkySunCol_ = 0;
+    int locWatPos_ = 0, locWatMvp_ = 0, locWatCam_ = 0, locWatTime_ = 0, locWatSunDir_ = 0, locWatSkyCol_ = 0, locWatLightCol_ = 0, locWatFogCol_ = 0, locWatFogDist_ = 0;
+    std::vector<VisTerrSub> visOpaque_, visTransp_;
+    std::vector<float> batchVerts_; std::vector<uint16_t> batchIdx_;
     unsigned whiteTex_ = 0, renderdashTex_ = 0, glowTex_ = 0, menuBgTex_ = 0, dynVbo_ = 0, dynIbo_ = 0;
     int menuBgW_ = 1280, menuBgH_ = 720;
     bool menuBgTried_ = false;
@@ -414,6 +459,7 @@ private:
     std::vector<int> transpIdx_;
     float mvp_[16] = {0};
     float camEye_[3] = {0, 2, 8}, camRight_[3] = {1, 0, 0}, camUp_[3] = {0, 1, 0}, camFwd_[3] = {0, 0, -1};
+    float freeCamPos_[3] = {0, 4, 0}, freeCamSpd_ = 18.0f;
 
     std::vector<Actor> actors_;
     std::vector<mini::ActorPairCache> pairCaches_;

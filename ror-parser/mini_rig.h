@@ -916,7 +916,7 @@ public:
 
     float minX = 0, maxX = 0, minY = 0, maxY = 0, minZ = 0, maxZ = 0;
 
-    void init(const RigModel& m, const TerrainField* terr = nullptr, float spawnX = 0.0f, float spawnZ = 0.0f, bool start_engine = true, float spawnYawDeg = 0.0f)
+    void init(const RigModel& m, const TerrainField* terr = nullptr, float spawnX = 0.0f, float spawnZ = 0.0f, bool start_engine = true, float spawnYawDeg = 0.0f, float spawnY = -1e9f)
     {
         terrain = terr;
         nodes_.clear(); beams_.clear(); wheels_.clear(); submesh_tris_.clear();
@@ -946,6 +946,7 @@ public:
         if (total_mass_ < 100.0f) total_mass_ = 1000.0f;
         shocks_ = m.shocks;
         speedo_max_kph_ = m.speedo_max_kph > 1.0f ? m.speedo_max_kph : 140.0f;
+        air_intake_node_ = (m.cam_center >= 0 && m.cam_center < (int)nodes_.size()) ? m.cam_center : 0;
         std::vector<int> beamRemap(m.beams.size(), -1);
         for (size_t bi = 0; bi < m.beams.size(); bi++)
         {
@@ -1337,7 +1338,7 @@ public:
         }
 
         if (std::fabs(spawnYawDeg) > 1e-3f) rotateSpawnYaw(spawnYawDeg, spawnX, spawnZ);
-        placeOnSurface(spawnX, spawnZ);
+        placeOnSurface(spawnX, spawnZ, spawnY);
         if (!cine_tracks_.empty())
         {
             float ox2, oy2, oz2, fx2, fy2, fz2, ux2, uy2, uz2, rx2, ry2, rz2;
@@ -1368,7 +1369,7 @@ public:
         updateBounds();
     }
 
-    void placeOnSurface(float refX, float refZ)
+    void placeOnSurface(float refX, float refZ, float spawnY = -1e9f)
     {
         if (nodes_.empty()) return;
         float minNodeY = 1e9f, maxNodeY = -1e9f;
@@ -1387,7 +1388,9 @@ public:
             for (N& n : nodes_) if (!n.immovable) n.pos.y += dy;
             return;
         }
-        float baseGround = terrain->sampleSurfaceBelow(refX, refZ, terrain->sampleTop(refX, refZ, 40.0f) + 0.5f, true);
+        float gy0 = 0.0f; V3 gn0{0,1,0}; terrain->sample(refX, refZ, gy0, gn0);
+        float topLim = (spawnY > gy0 + 0.5f) ? (spawnY + 3.0f) : (terrain->sampleTop(refX, refZ, 250.0f) + 0.5f);
+        float baseGround = terrain->sampleSurfaceBelow(refX, refZ, topLim, true);
         float verticalOffset = (baseGround + 0.06f) - minNodeY;
         if (terrain->hasWater)
         {
@@ -1627,6 +1630,7 @@ public:
 
         const bool useTerr = (terrain && terrain->active);
         const bool useWater = (useTerr && terrain->hasWater);
+        water_contact_ = false;
         const float waterY = useWater ? terrain->waterY : -1e9f;
 
         float bx0 = 1e9f, by0 = 1e9f, bz0 = 1e9f, bx1 = -1e9f, by1 = -1e9f, bz1 = -1e9f;
@@ -1666,10 +1670,15 @@ public:
             if (has_fusedrag_) { if (fusedrag_width_ > 0.0f) n.force += fuseDragVec; }
             else n.force += n.vel * (-drag_k_ * speed);
 
-            if (useWater && n.pos.y < waterY && !hasBuoyCabs)
+            if (useWater && n.pos.y < waterY)
             {
-                n.force -= n.vel * (10.0f * speed);
-                n.force.y += n.buoyancy;
+                water_contact_ = true;
+                if (!hasBuoyCabs)
+                {
+                    float sub = std::fmin(1.0f, std::fmax(0.0f, (waterY - n.pos.y) / 0.35f));
+                    n.force -= n.vel * (12.0f * speed * sub);
+                    n.force.y += n.buoyancy * sub;
+                }
             }
         }
         minX = bx0; minY = by0; minZ = bz0; maxX = bx1; maxY = by1; maxZ = bz1;
@@ -1752,7 +1761,7 @@ public:
                 if (an.flags & SimAnimator::F_ACCEL)    { cstate -= (acc_ + 0.06f); div++; }
                 if (an.flags & SimAnimator::F_CLUTCH)   { cstate -= std::fabs(1.0f - clutch()); div++; }
                 if (an.flags & SimAnimator::F_PARKING)  { cstate -= (controls.handbrake ? 1.0f : 0.0f); div++; }
-                if (an.flags & SimAnimator::F_SPEEDO)   { cstate -= (wheel_speed_ * 3.6f / std::fmax(10.0f, speedo_max_kph_)) * 3.0f; div++; }
+                if (an.flags & SimAnimator::F_SPEEDO)   { cstate -= (wheel_speed_ / std::fmax(10.0f, speedo_max_kph_)) * 3.0f; div++; }
                 if (an.flags & SimAnimator::F_TACHO)    { cstate -= (has_eng_ ? eng_.rpm() / std::fmax(100.0f, eng_.maxRpm()) : 0.0f); div++; }
                 if (an.flags & SimAnimator::F_TURBO)    { cstate -= (has_eng_ ? eng_.turboPsi() * 3.34f / 67.0f : 0.0f); div++; }
                 if (an.flags & SimAnimator::F_AIRSPEED) { cstate -= airspeedKnots() / 100.0f; div++; }
@@ -1957,8 +1966,8 @@ public:
                             float yield_length = b.maxpos / b.k;
                             float deform = diff + yield_length * (1.0f - b.plastic);
                             float Lold = b.L;
-                            b.L = std::fmax(0.1f, b.L + deform);
-                            slen = slen - (slen - b.maxpos) * 0.5f;
+                            b.L = std::fmax(b.ref * 0.25f, std::fmin(b.ref * 2.5f, b.L + deform));
+                            slen = slen - (slen - b.maxpos) * 0.65f;
                             len = slen;
                             if (b.L > 0.0f && Lold > b.L)
                             {
@@ -1971,15 +1980,15 @@ public:
                             float yield_length = b.maxneg / b.k;
                             float deform = diff + yield_length * (1.0f - b.plastic);
                             float Lold = b.L;
-                            b.L += deform;
-                            slen = slen - (slen - b.maxneg) * 0.5f;
+                            b.L = std::fmax(b.ref * 0.25f, std::fmin(b.ref * 2.5f, b.L + deform));
+                            slen = slen - (slen - b.maxneg) * 0.65f;
                             len = -slen;
                             if (Lold > 0.0f && b.L > Lold)
                             {
                                 b.maxneg *= b.L / Lold;
                                 b.minmax = std::fmin(std::fmin(b.maxpos, -b.maxneg), b.strength);
                             }
-                            b.strength -= deform * b.k;
+                            b.strength = std::fmax(b.minmax * 0.35f, b.strength - std::fmax(0.0f, deform) * b.k * 0.25f);
                         }
                     }
                     if (len > b.strength)
@@ -2020,7 +2029,7 @@ public:
         tyre_slip_avg_ = tyre_slip_avg_ * 0.992f + step_tyre_slip_ * 0.008f;
         step_tyre_slip_ = 0.0f;
         step_counter_++;
-        if (has_eng_) { driveInputs(dt); calcDifferentials(dt); calcWheels(dt); eng_.update(dt, (step_counter_ % 33) == 0); }
+        if (has_eng_) { bool subEng = useWater && !nodes_.empty() && air_intake_node_ >= 0 && air_intake_node_ < (int)nodes_.size() && nodes_[air_intake_node_].pos.y < waterY - 0.08f; eng_.setSubmerged(subEng); driveInputs(dt); calcDifferentials(dt); calcWheels(dt); eng_.update(dt, (step_counter_ % 33) == 0); }
         else applyWheels(dt);
         if (!wings_.empty() || !airbrakes_.empty() || !aeroprops_.empty() || !turbojets_.empty() || !screwprops_.empty() || hasBuoyCabs)
             stepAeroAndMarine(dt, useWater ? waterY : -1e9f, useWater);
@@ -3041,6 +3050,7 @@ private:
             {
                 float effPen = std::fmin(penetration - gm.solid_ground_level, 0.08f);
                 Freaction -= (0.8f * Vnormal - 0.2f * effPen / dt) * n.mass / dt;
+                Freaction = std::fmin(Freaction, n.mass * 380.0f / dt);
             }
             if (Freaction > 0.0f)
             {
@@ -3227,7 +3237,7 @@ private:
         }
         for (CmdState& cs : cmd_states_) cs.move_lock = false;
 
-        for (int k = 1; k <= 96; k++) cmd_key_val_[k] = cmd_key_input_[k];
+        for (int k = 1; k <= 96; k++) { float rate = (cmd_key_input_[k] > cmd_inertia_val_[k]) ? 4.5f : 6.0f; float d = cmd_key_input_[k] - cmd_inertia_val_[k]; if (std::fabs(d) <= rate * dt) cmd_inertia_val_[k] = cmd_key_input_[k]; else cmd_inertia_val_[k] += (d > 0 ? 1.0f : -1.0f) * rate * dt; cmd_key_val_[k] = cmd_inertia_val_[k]; }
 
         for (size_t ti = 0; ti < triggers_.size(); ti++)
         {
@@ -3675,7 +3685,8 @@ private:
     std::vector<SimAnimator> animators_;
     std::vector<TrigState> triggers_;
     std::vector<SimCommandKeyPair> cmd_pairs_;
-    float cmd_key_input_[97] = {0}, cmd_key_val_[97] = {0};
+    float cmd_key_input_[97] = {0}, cmd_key_val_[97] = {0}, cmd_inertia_val_[97] = {0};
+    int air_intake_node_ = 0; bool water_contact_ = false;
     bool cmd_key_blocked_[97] = {false};
     float cmd_pump_work_ = 0.0f;
     std::vector<HookState> hooks_;
@@ -3731,7 +3742,7 @@ inline void CollideVehicles(RigSim& A, RigSim& B, ActorPairCache& cache, bool re
     if (rebuild)
     {
         cache.pairs.clear();
-        const float r2 = (rad + 0.25f) * (rad + 0.25f);
+        const float r2 = (rad + 0.90f) * (rad + 0.90f);
         for (size_t i = 0; i < nA.size(); i++)
         {
             const V3& p = nA[i].pos;
@@ -3744,10 +3755,10 @@ inline void CollideVehicles(RigSim& A, RigSim& B, ActorPairCache& cache, bool re
                 if (dot(d, d) < r2)
                 {
                     cache.pairs.push_back({(int)i, (int)j});
-                    if (cache.pairs.size() >= 384) break;
+                    if (cache.pairs.size() >= 1024) break;
                 }
             }
-            if (cache.pairs.size() >= 384) break;
+            if (cache.pairs.size() >= 1024) break;
         }
     }
 
@@ -3828,6 +3839,55 @@ inline void CollideVehicles(RigSim& A, RigSim& B, ActorPairCache& cache, bool re
     };
     if (!A.colBoxes().empty()) collideBoxes(A, B);
     if (!B.colBoxes().empty()) collideBoxes(B, A);
+
+    auto collideCabs = [&](RigSim& CabOwner, RigSim& NodeOwner) {
+        auto& nC = CabOwner.nodesMut(); auto& nN = NodeOwner.nodesMut();
+        for (const auto& tr : CabOwner.submeshTris())
+        {
+            if (!tr.contact || tr.n0 < 0 || tr.n1 < 0 || tr.n2 < 0) continue;
+            if (tr.n0 >= (int)nC.size() || tr.n1 >= (int)nC.size() || tr.n2 >= (int)nC.size()) continue;
+            const V3& a = nC[tr.n0].pos; const V3& b = nC[tr.n1].pos; const V3& c = nC[tr.n2].pos;
+            float tx0 = std::fmin(a.x, std::fmin(b.x, c.x)) - 0.25f, tx1 = std::fmax(a.x, std::fmax(b.x, c.x)) + 0.25f;
+            float ty0 = std::fmin(a.y, std::fmin(b.y, c.y)) - 0.25f, ty1 = std::fmax(a.y, std::fmax(b.y, c.y)) + 0.25f;
+            float tz0 = std::fmin(a.z, std::fmin(b.z, c.z)) - 0.25f, tz1 = std::fmax(a.z, std::fmax(b.z, c.z)) + 0.25f;
+            if (tx1 < NodeOwner.minX || tx0 > NodeOwner.maxX || ty1 < NodeOwner.minY || ty0 > NodeOwner.maxY || tz1 < NodeOwner.minZ || tz0 > NodeOwner.maxZ) continue;
+            V3 ab = b - a, ac = c - a, cr = cross(ab, ac);
+            float crl = std::sqrt(dot(cr, cr));
+            if (crl < 1e-5f) continue;
+            V3 nrm = cr * (1.0f / crl);
+            float d00 = dot(ab, ab), d01 = dot(ab, ac), d11 = dot(ac, ac), den = d00 * d11 - d01 * d01;
+            if (std::fabs(den) < 1e-8f) continue;
+            V3 triVel = (nC[tr.n0].vel + nC[tr.n1].vel + nC[tr.n2].vel) * (1.0f / 3.0f);
+            for (auto& nd : nN)
+            {
+                if (nd.immovable || nd.no_ground_contact) continue;
+                if (nd.pos.x < tx0 || nd.pos.x > tx1 || nd.pos.y < ty0 || nd.pos.y > ty1 || nd.pos.z < tz0 || nd.pos.z > tz1) continue;
+                V3 ap = nd.pos - a;
+                float dist = dot(ap, nrm);
+                if (dist > 0.14f || dist < -0.24f) continue;
+                V3 proj = ap - nrm * dist;
+                float d20 = dot(proj, ab), d21 = dot(proj, ac);
+                float u = (d11 * d20 - d01 * d21) / den, v = (d00 * d21 - d01 * d20) / den;
+                if (u < -0.04f || v < -0.04f || (u + v) > 1.04f) continue;
+                float w0 = std::fmax(0.0f, 1.0f - u - v), w1 = std::fmax(0.0f, u), w2 = std::fmax(0.0f, v);
+                float ws = w0 + w1 + w2; if (ws > 1e-4f) { w0 /= ws; w1 /= ws; w2 /= ws; }
+                float pen = 0.14f - dist;
+                V3 rv = nd.vel - triVel;
+                float vn = dot(rv, nrm);
+                float fn = pen * 2200.0f * nd.mass - vn * 14.0f * nd.mass;
+                if (fn <= 0.0f) continue;
+                fn = std::fmin(fn, nd.mass * 1400.0f);
+                V3 fc = nrm * fn;
+                V3 vt = rv - nrm * vn;
+                float vtl = std::sqrt(dot(vt, vt));
+                if (vtl > 1e-5f) fc -= vt * (std::fmin(vtl * nd.mass * 30.0f, fn * 0.55f) / vtl);
+                nd.force += fc;
+                nC[tr.n0].force -= fc * w0; nC[tr.n1].force -= fc * w1; nC[tr.n2].force -= fc * w2;
+            }
+        }
+    };
+    if (!A.submeshTris().empty()) collideCabs(A, B);
+    if (!B.submeshTris().empty()) collideCabs(B, A);
 }
 
 inline void ClearLinksToActor(std::vector<RigSim*>& sims, int removedIdx)

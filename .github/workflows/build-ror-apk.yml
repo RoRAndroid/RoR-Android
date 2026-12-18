@@ -38,9 +38,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          VER_CODE=""
+          AAPT2=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name aapt2 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$AAPT2" ]; then
+            VER_CODE=$("$AAPT2" dump badging ror-android.apk 2>/dev/null | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" | head -n 1 || true)
+          fi
+          [ -z "$VER_CODE" ] && VER_CODE=$(git rev-list --count HEAD 2>/dev/null || echo 1001)
+          [ "$VER_CODE" -lt 1000 ] 2>/dev/null && VER_CODE=$((1000 + VER_CODE))
           gh release delete latest --cleanup-tag -y || true
           gh release create latest ror-android.apk --prerelease \
-            --title "Latest build" --notes "Automatic build of ${GITHUB_SHA::7} (branch ${GITHUB_REF_NAME})"
+            --title "Latest build v0.${VER_CODE}" \
+            --notes "Version: v0.${VER_CODE} | Automatic build of ${GITHUB_SHA::7} (branch ${GITHUB_REF_NAME})"
 
       - name: Push build log tail to ci-logs branch
         if: always()

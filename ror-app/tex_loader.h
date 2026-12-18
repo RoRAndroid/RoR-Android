@@ -22,16 +22,13 @@ namespace tex {
 
 struct MaterialInfo
 {
-    std::string name;
-    std::string diffuseTex;
-    std::string diffuseTexOn;
-    float dr = 1.0f, dg = 1.0f, db = 1.0f, da = 1.0f;
-    float er = 0.0f, eg = 0.0f, eb = 0.0f;
-    bool hasDiffuse = false;
-    bool hasEmissive = false;
-    bool transparent = false;
-    bool alphaTest = false;
-    bool doubleSided = false;
+    std::string name, parentName, diffuseTex, diffuseTexOn, diffuseAlias;
+    std::map<std::string, std::string> aliases;
+    float dr = 1, dg = 1, db = 1, da = 1, er = 0, eg = 0, eb = 0, scrollU = 0, scrollV = 0;
+    bool hasDiffuse = false, hasEmissive = false, hasShader = false;
+    bool transparent = false, alphaTest = false, doubleSided = false, vertexColor = false;
+    bool depthWriteExplicit = false, depthWriteOn = true;
+    bool hasOwnDiffuseTex = false, hasOwnDiffuseCol = false, hasOwnBlend = false, hasOwnAlphaRej = false, hasOwnCull = false;
     int alphaRejVal = 0;
 };
 
@@ -119,34 +116,39 @@ inline void Downsample2x(int& w, int& h, std::vector<uint8_t>& rgba)
     rgba.swap(out);
 }
 
+inline uint8_t ExtractMaskChan(uint32_t px, uint32_t mask)
+{
+    if (!mask) return 0;
+    uint32_t t = mask; int sh = 0;
+    while ((t & 1u) == 0) { t >>= 1; sh++; }
+    return (uint8_t)(((uint64_t)((px & mask) >> sh) * 255ull + (t >> 1)) / t);
+}
+
 inline bool DecodeDDS(const uint8_t* data, size_t size, int& outW, int& outH, bool& outAlpha, std::vector<uint8_t>& outRgba)
 {
     if (size < 128 || std::memcmp(data, "DDS ", 4) != 0) return false;
-    int h = (int)RdU32(data + 12);
-    int w = (int)RdU32(data + 16);
-    uint32_t mipCount = RdU32(data + 28);
-    uint32_t pfFlags = RdU32(data + 80);
+    int h = (int)RdU32(data + 12), w = (int)RdU32(data + 16);
+    uint32_t mipCount = std::max(1u, RdU32(data + 28)), pfFlags = RdU32(data + 80);
     const char* fourCC = (const char*)(data + 84);
     if (w <= 0 || h <= 0 || w > 8192 || h > 8192) return false;
 
-    size_t offset = 128;
-    int dxtKind = 0; // 1=DXT1, 3=DXT3, 5=DXT5
-    bool forceUncompRGBA = false, forceUncompBGRA = false;
+    size_t offset = 128; int dxtKind = 0; bool premul = false, forceRGBA = false, forceBGRA = false;
     if (pfFlags & 0x4)
     {
-        if (std::memcmp(fourCC, "DXT1", 4) == 0) dxtKind = 1;
-        else if (std::memcmp(fourCC, "DXT3", 4) == 0) dxtKind = 3;
-        else if (std::memcmp(fourCC, "DXT5", 4) == 0) dxtKind = 5;
-        else if (std::memcmp(fourCC, "DX10", 4) == 0)
+        if (!std::memcmp(fourCC, "DXT1", 4)) dxtKind = 1;
+        else if (!std::memcmp(fourCC, "DXT2", 4)) { dxtKind = 3; premul = true; }
+        else if (!std::memcmp(fourCC, "DXT3", 4)) dxtKind = 3;
+        else if (!std::memcmp(fourCC, "DXT4", 4)) { dxtKind = 5; premul = true; }
+        else if (!std::memcmp(fourCC, "DXT5", 4)) dxtKind = 5;
+        else if (!std::memcmp(fourCC, "DX10", 4))
         {
             if (size < 148) return false;
-            uint32_t dxgi = RdU32(data + 128);
-            offset = 148;
-            if (dxgi == 70 || dxgi == 71 || dxgi == 72) dxtKind = 1;
-            else if (dxgi == 73 || dxgi == 74 || dxgi == 75) dxtKind = 3;
-            else if (dxgi == 76 || dxgi == 77 || dxgi == 78) dxtKind = 5;
-            else if (dxgi == 28 || dxgi == 29) forceUncompRGBA = true;
-            else if (dxgi == 87 || dxgi == 88) forceUncompBGRA = true;
+            uint32_t dxgi = RdU32(data + 128); offset = 148;
+            if (dxgi >= 70 && dxgi <= 72) dxtKind = 1;
+            else if (dxgi >= 73 && dxgi <= 75) dxtKind = 3;
+            else if (dxgi >= 76 && dxgi <= 78) dxtKind = 5;
+            else if (dxgi == 28 || dxgi == 29) forceRGBA = true;
+            else if (dxgi == 87 || dxgi == 88) forceBGRA = true;
             else return false;
         }
         else return false;
@@ -157,120 +159,94 @@ inline bool DecodeDDS(const uint8_t* data, size_t size, int& outW, int& outH, bo
         size_t blkSize = (dxtKind == 1) ? 8 : 16;
         while ((w > 1024 || h > 1024) && mipCount > 1)
         {
-            size_t lvlBytes = (size_t)((w + 3) / 4) * (size_t)((h + 3) / 4) * blkSize;
-            if (offset + lvlBytes >= size) break;
-            offset += lvlBytes;
-            w = std::max(1, w / 2);
-            h = std::max(1, h / 2);
-            mipCount--;
+            size_t lb = (size_t)std::max(1, (w + 3) / 4) * (size_t)std::max(1, (h + 3) / 4) * blkSize;
+            if (offset + lb >= size) break;
+            offset += lb; w = std::max(1, w / 2); h = std::max(1, h / 2); mipCount--;
         }
-        int bxCount = (w + 3) / 4, byCount = (h + 3) / 4;
-        if (offset + (size_t)bxCount * (size_t)byCount * blkSize > size) return false;
-
-        outRgba.assign((size_t)w * (size_t)h * 4, 255);
-        const uint8_t* src = data + offset;
-        for (int by = 0; by < byCount; by++)
+        int bxC = std::max(1, (w + 3) / 4), byC = std::max(1, (h + 3) / 4);
+        if (offset + blkSize > size || offset + (size_t)bxC * byC * blkSize > size + blkSize * 4) return false;
+        outRgba.assign((size_t)w * h * 4, 255);
+        const uint8_t *src = data + offset, *end = data + size;
+        for (int by = 0; by < byC; by++) for (int bx = 0; bx < bxC; bx++)
         {
-            for (int bx = 0; bx < bxCount; bx++)
+            if (src + blkSize > end) break;
+            uint8_t blk[16][4];
+            if (dxtKind == 1) { DecodeDXTBlockColor(src, blk, true); src += 8; }
+            else if (dxtKind == 3)
             {
-                uint8_t blk[16][4];
-                if (dxtKind == 1)
-                {
-                    DecodeDXTBlockColor(src, blk, true);
-                    src += 8;
-                }
-                else if (dxtKind == 3)
-                {
-                    for (int i = 0; i < 8; i++)
-                    {
-                        uint8_t byte = src[i];
-                        blk[i * 2][3] = (uint8_t)((byte & 0x0F) * 17);
-                        blk[i * 2 + 1][3] = (uint8_t)((byte >> 4) * 17);
-                    }
-                    DecodeDXTBlockColor(src + 8, blk, false);
-                    src += 16;
-                }
-                else
-                {
-                    uint8_t a[8];
-                    a[0] = src[0]; a[1] = src[1];
-                    if (a[0] > a[1])
-                    {
-                        for (int k = 1; k <= 6; k++) a[k + 1] = (uint8_t)(((7 - k) * a[0] + k * a[1]) / 7);
-                    }
-                    else
-                    {
-                        for (int k = 1; k <= 4; k++) a[k + 1] = (uint8_t)(((5 - k) * a[0] + k * a[1]) / 5);
-                        a[6] = 0; a[7] = 255;
-                    }
-                    uint64_t abits = 0;
-                    for (int k = 0; k < 6; k++) abits |= ((uint64_t)src[2 + k]) << (k * 8);
-                    for (int i = 0; i < 16; i++) blk[i][3] = a[(abits >> (i * 3)) & 7];
-                    DecodeDXTBlockColor(src + 8, blk, false);
-                    src += 16;
-                }
-
-                for (int py = 0; py < 4; py++)
-                {
-                    int y = by * 4 + py; if (y >= h) continue;
-                    for (int px = 0; px < 4; px++)
-                    {
-                        int x = bx * 4 + px; if (x >= w) continue;
-                        uint8_t* dst = &outRgba[(size_t)(y * w + x) * 4];
-                        const uint8_t* s = blk[py * 4 + px];
-                        dst[0] = s[0]; dst[1] = s[1]; dst[2] = s[2]; dst[3] = s[3];
-                    }
+                for (int i = 0; i < 8; i++) { blk[i*2][3] = (src[i] & 0x0F)*17; blk[i*2+1][3] = (src[i] >> 4)*17; }
+                DecodeDXTBlockColor(src + 8, blk, false); src += 16;
+            }
+            else
+            {
+                uint8_t a[8] = {src[0], src[1]};
+                if (a[0] > a[1]) for (int k = 1; k <= 6; k++) a[k+1] = (uint8_t)(((7-k)*a[0]+k*a[1])/7);
+                else { for (int k = 1; k <= 4; k++) a[k+1] = (uint8_t)(((5-k)*a[0]+k*a[1])/5); a[6]=0; a[7]=255; }
+                uint64_t ab = 0; for (int k = 0; k < 6; k++) ab |= ((uint64_t)src[2+k]) << (k*8);
+                for (int i = 0; i < 16; i++) blk[i][3] = a[(ab >> (i*3)) & 7];
+                DecodeDXTBlockColor(src + 8, blk, false); src += 16;
+            }
+            for (int py = 0; py < 4; py++) { int y = by*4+py; if (y >= h) continue;
+                for (int px = 0; px < 4; px++) { int x = bx*4+px; if (x >= w) continue;
+                    uint8_t *d = &outRgba[(size_t)(y*w+x)*4], *q = blk[py*4+px], al = q[3];
+                    if (premul && al > 0 && al < 255) { d[0]=std::min(255,q[0]*255/al); d[1]=std::min(255,q[1]*255/al); d[2]=std::min(255,q[2]*255/al); }
+                    else { d[0]=q[0]; d[1]=q[1]; d[2]=q[2]; }
+                    d[3]=al;
                 }
             }
         }
     }
-    else if ((pfFlags & 0x40) || forceUncompRGBA || forceUncompBGRA)
+    else if ((pfFlags & 0x40) || forceRGBA || forceBGRA)
     {
-        uint32_t bpp = (forceUncompRGBA || forceUncompBGRA) ? 32 : RdU32(data + 88);
-        if (bpp != 24 && bpp != 32) return false;
-        size_t bytesPerPx = bpp / 8;
-        if (offset + (size_t)w * (size_t)h * bytesPerPx > size) return false;
-        uint32_t rMask = RdU32(data + 92), bMask = RdU32(data + 100), aMask = RdU32(data + 104);
-        bool bgr = forceUncompBGRA || (!forceUncompRGBA && (bMask == 0x000000FFu || rMask == 0x00FF0000u));
-        bool hasAlpha = (bpp == 32) && (forceUncompRGBA || forceUncompBGRA || ((pfFlags & 0x1) && aMask != 0));
-        outRgba.resize((size_t)w * (size_t)h * 4);
-        const uint8_t* src = data + offset;
-        for (size_t i = 0; i < (size_t)w * (size_t)h; i++)
-        {
-            uint8_t c0 = src[i * bytesPerPx + 0], c1 = src[i * bytesPerPx + 1], c2 = src[i * bytesPerPx + 2];
-            outRgba[i * 4 + 0] = bgr ? c2 : c0;
-            outRgba[i * 4 + 1] = c1;
-            outRgba[i * 4 + 2] = bgr ? c0 : c2;
-            outRgba[i * 4 + 3] = hasAlpha ? src[i * bytesPerPx + 3] : 255;
+        uint32_t bpp = (forceRGBA || forceBGRA) ? 32 : RdU32(data + 88);
+        if (bpp != 8 && bpp != 16 && bpp != 24 && bpp != 32) return false;
+        size_t bpx = bpp / 8;
+        if (offset + (size_t)w * h * bpx > size) return false;
+        uint32_t rm = RdU32(data+92), gm = RdU32(data+96), bm = RdU32(data+100), am = RdU32(data+104);
+        if (forceRGBA) { rm=0xFFu; gm=0xFF00u; bm=0xFF0000u; am=0xFF000000u; }
+        else if (forceBGRA) { bm=0xFFu; gm=0xFF00u; rm=0xFF0000u; am=0xFF000000u; }
+        else if (!rm && !gm && !bm) {
+            if (bpp==16) { rm=0xF800u; gm=0x07E0u; bm=0x001Fu; }
+            else if (bpp>=24) { rm=0xFF0000u; gm=0xFF00u; bm=0xFFu; }
+            else { rm=0xE0u; gm=0x1Cu; bm=0x03u; }
         }
+        bool hasA = ((pfFlags & 0x1) || forceRGBA || forceBGRA) && am;
+        outRgba.resize((size_t)w * h * 4);
+        const uint8_t* src = data + offset;
+        for (size_t i = 0; i < (size_t)w * h; i++)
+        {
+            uint32_t px = 0; for (size_t b = 0; b < bpx; b++) px |= ((uint32_t)src[i*bpx+b]) << (b*8);
+            outRgba[i*4+0] = ExtractMaskChan(px, rm); outRgba[i*4+1] = ExtractMaskChan(px, gm);
+            outRgba[i*4+2] = ExtractMaskChan(px, bm); outRgba[i*4+3] = hasA ? ExtractMaskChan(px, am) : 255;
+        }
+    }
+    else if (pfFlags & 0x2)
+    {
+        if (RdU32(data+88) != 8 || offset + (size_t)w*h > size) return false;
+        outRgba.resize((size_t)w*h*4); const uint8_t* src = data + offset;
+        for (size_t i = 0; i < (size_t)w*h; i++) { outRgba[i*4]=outRgba[i*4+1]=outRgba[i*4+2]=255; outRgba[i*4+3]=src[i]; }
     }
     else if (pfFlags & 0x20000)
     {
-        uint32_t bpp = RdU32(data + 88);
-        if (bpp != 8 && bpp != 16) return false;
-        size_t bytesPerPx = bpp / 8;
-        if (offset + (size_t)w * (size_t)h * bytesPerPx > size) return false;
-        outRgba.resize((size_t)w * (size_t)h * 4);
-        const uint8_t* src = data + offset;
-        for (size_t i = 0; i < (size_t)w * (size_t)h; i++)
-        {
-            uint8_t l = src[i * bytesPerPx];
-            outRgba[i * 4 + 0] = l;
-            outRgba[i * 4 + 1] = l;
-            outRgba[i * 4 + 2] = l;
-            outRgba[i * 4 + 3] = (bpp == 16) ? src[i * bytesPerPx + 1] : 255;
+        uint32_t bpp = RdU32(data+88); if (bpp != 8 && bpp != 16) return false;
+        size_t bpx = bpp/8; if (offset + (size_t)w*h*bpx > size) return false;
+        uint32_t rm = RdU32(data+92), am = RdU32(data+104);
+        outRgba.resize((size_t)w*h*4); const uint8_t* src = data + offset;
+        for (size_t i = 0; i < (size_t)w*h; i++) {
+            uint32_t px = (bpp==16) ? RdU16(src+i*2) : src[i];
+            uint8_t l = rm ? ExtractMaskChan(px, rm) : src[i*bpx];
+            uint8_t a = am ? ExtractMaskChan(px, am) : (bpp==16 ? src[i*bpx+1] : 255);
+            outRgba[i*4]=outRgba[i*4+1]=outRgba[i*4+2]=l; outRgba[i*4+3]=a;
         }
     }
     else return false;
 
     while (w > 1024 || h > 1024) Downsample2x(w, h, outRgba);
     outAlpha = false;
-    for (size_t i = 3; i < outRgba.size(); i += 4)
-        if (outRgba[i] < 250) { outAlpha = true; break; }
+    for (size_t i = 3; i < outRgba.size(); i += 4) if (outRgba[i] < 250) { outAlpha = true; break; }
     outW = w; outH = h;
     return true;
 }
-
 inline bool DecodeImage(const void* data, size_t size, int& outW, int& outH, bool& outAlpha, std::vector<uint8_t>& outRgba)
 {
     if (!data || size < 4) return false;
@@ -412,211 +388,146 @@ inline std::vector<std::string> TokenizeOgreLine(const std::string& line)
 
 inline void ParseOgreMaterialScript(const std::string& script, std::map<std::string, MaterialInfo>& out)
 {
-    std::istringstream iss(script);
-    std::string rawLine;
-    int depth = 0;
-    bool inMat = false;
-    bool pendingMat = false;
-    bool inBlkCmt = false;
-    MaterialInfo cur;
-    std::map<std::string, std::string> aliases;
-    std::string curUnit;
-    int techIdx = -1, passIdx = -1;
-    bool pendingTech = false, pendingPass = false;
-    std::unordered_set<std::string> seenInScript;
+    std::istringstream iss(script); std::string rawLine, curUnit, curAlias;
+    int depth = 0, techIdx = -1, passIdx = -1, progDepth = -1;
+    bool inMat = false, pendingMat = false, inBlk = false, pTech = false, pPass = false, pProg = false, p0Tex = false, uEnv = false, uNonDiff = false;
+    MaterialInfo cur; std::unordered_set<std::string> seen;
+    auto commit = [&]() { if (!cur.name.empty()) { std::string lk = LowerStr(cur.name); if (seen.insert(lk).second) out[lk] = cur; } };
 
     while (std::getline(iss, rawLine))
     {
-        std::string line;
-        bool inQ = false;
-        for (size_t i = 0; i < rawLine.size(); i++)
-        {
-            char c = rawLine[i];
-            char nx = (i + 1 < rawLine.size()) ? rawLine[i + 1] : 0;
-            if (inBlkCmt)
-            {
-                if (c == '*' && nx == '/') { inBlkCmt = false; i++; }
-                continue;
-            }
-            if (!inQ && c == '/' && nx == '*') { inBlkCmt = true; i++; continue; }
-            if (!inQ && c == '/' && nx == '/') break;
-            if (c == '"') inQ = !inQ;
-            line.push_back(c);
+        std::string line; bool inQ = false;
+        for (size_t i = 0; i < rawLine.size(); i++) {
+            char c = rawLine[i], nx = (i+1 < rawLine.size()) ? rawLine[i+1] : 0;
+            if (inBlk) { if (c=='*' && nx=='/') { inBlk = false; i++; } continue; }
+            if (!inQ && c=='/' && nx=='*') { inBlk = true; i++; continue; }
+            if (!inQ && c=='/' && nx=='/') break;
+            if (c=='"') inQ = !inQ; line.push_back(c);
         }
-
-        auto toks = TokenizeOgreLine(line);
-        if (toks.empty()) continue;
-
-        if (!inMat && !pendingMat && LowerStr(toks[0]) == "material" && toks.size() >= 2)
-        {
-            cur = MaterialInfo();
-            aliases.clear();
-            curUnit.clear();
-            techIdx = -1; passIdx = -1;
-            pendingTech = pendingPass = false;
-            std::string name = toks[1];
-            std::string parent;
-            for (size_t ti = 2; ti < toks.size(); ti++)
-            {
-                if (toks[ti] == ":" && ti + 1 < toks.size()) { parent = toks[ti + 1]; break; }
-            }
-            if (!parent.empty())
-            {
-                auto pit = out.find(LowerStr(parent));
-                if (pit != out.end()) cur = pit->second;
-            }
-            cur.name = name;
-            pendingMat = true;
-            for (const std::string& tk : toks)
-            {
-                if (tk == "{") { depth++; inMat = true; pendingMat = false; }
-                else if (tk == "}" && inMat)
-                {
-                    depth--;
-                    if (depth <= 0) { depth = 0; if (!cur.name.empty()) { std::string lk = LowerStr(cur.name); if (seenInScript.insert(lk).second) out[lk] = cur; } inMat = false; }
-                }
-            }
-            continue;
-        }
-
+        auto toks = TokenizeOgreLine(line); if (toks.empty()) continue;
         std::string kw = LowerStr(toks[0]);
-        if (inMat && depth == 1 && kw == "technique") { techIdx++; passIdx = -1; pendingTech = true; }
-        if (inMat && depth == 2 && kw == "pass")      { passIdx++; pendingPass = true; }
+        if (!inMat && !pendingMat && kw == "import") continue;
 
-        for (const std::string& tk : toks)
+        bool isAbs = (!inMat && !pendingMat && kw == "abstract" && toks.size() >= 3 && LowerStr(toks[1]) == "material");
+        bool isReg = (!inMat && !pendingMat && kw == "material" && toks.size() >= 2);
+        if (isAbs || isReg)
         {
-            if (tk == "{")
-            {
-                if (pendingMat) { inMat = true; pendingMat = false; }
-                if (pendingTech) pendingTech = false;
-                if (pendingPass) pendingPass = false;
-                depth++;
+            size_t ni = isAbs ? 2 : 1;
+            cur = MaterialInfo(); curUnit.clear(); curAlias.clear(); uEnv = uNonDiff = false;
+            techIdx = passIdx = progDepth = -1; pTech = pPass = pProg = p0Tex = false;
+            cur.name = toks[ni];
+            for (size_t ti = ni + 1; ti < toks.size(); ti++) if (toks[ti] == ":" && ti+1 < toks.size()) { cur.parentName = toks[ti+1]; break; }
+            pendingMat = true;
+            for (const auto& tk : toks) {
+                if (tk == "{") { depth++; inMat = true; pendingMat = false; }
+                else if (tk == "}" && inMat && --depth <= 0) { depth = 0; commit(); inMat = false; }
             }
-            else if (tk == "}")
-            {
-                depth--;
-                if (inMat && depth == 2) curUnit.clear();
-                if (inMat && depth <= 0)
-                {
-                    depth = 0;
-                    if (!cur.name.empty()) { std::string lk = LowerStr(cur.name); if (seenInScript.insert(lk).second) out[lk] = cur; }
-                    inMat = false;
-                }
-            }
-        }
-
-        if (!inMat) continue;
-        if (kw == "set_texture_alias" && toks.size() >= 3)
-        {
-            std::string ak = LowerStr(toks[1]), av = toks[2];
-            aliases[ak] = av;
-            if (cur.diffuseTex.empty() || ak.find("diff") != std::string::npos || ak.find("base") != std::string::npos)
-                cur.diffuseTex = av;
             continue;
         }
-        // Игнорируем 2-й и последующие technique/pass (specular add pass, shadow_caster и т.п.),
-        // чтобы не затирать базовую текстуру, diffuse и прозрачность!
-        if (techIdx > 0 || passIdx > 0) continue;
-
-        if (kw == "texture_unit")
-        {
-            curUnit = (toks.size() >= 2 && toks[1] != "{") ? LowerStr(toks[1]) : "";
+        if (inMat && depth == 1 && kw == "technique") { techIdx++; passIdx = -1; pTech = true; }
+        if (inMat && depth == 2 && kw == "pass")      { passIdx++; pPass = true; }
+        if (inMat && depth == 3 && (kw == "vertex_program_ref" || kw == "fragment_program_ref" || kw == "shadow_caster_vertex_program_ref")) { cur.hasShader = true; pProg = true; }
+        for (const auto& tk : toks) {
+            if (tk == "{") { if (pendingMat) { inMat=true; pendingMat=false; } pTech=pPass=false; if (pProg) { progDepth=depth+1; pProg=false; } depth++; }
+            else if (tk == "}") { if (progDepth>0 && depth==progDepth) progDepth=-1; depth--; if (inMat && depth==2) { curUnit.clear(); curAlias.clear(); uEnv=uNonDiff=false; } if (inMat && depth<=0) { depth=0; commit(); inMat=false; } }
         }
-        else if (kw == "texture" && toks.size() >= 2)
-        {
-            std::string tex = toks[1];
-            if (tex != "{")
-            {
-                auto ait = aliases.find(LowerStr(tex));
-                if (ait != aliases.end()) tex = ait->second;
-                bool isSpec = curUnit.find("spec") != std::string::npos || curUnit.find("norm") != std::string::npos || curUnit.find("bump") != std::string::npos;
-                bool isDiffUnit = !isSpec && (curUnit.empty() ||
-                    curUnit.find("diff") != std::string::npos ||
-                    curUnit.find("base") != std::string::npos ||
-                    curUnit.find("albedo") != std::string::npos ||
-                    curUnit.find("col") != std::string::npos);
-                if (cur.diffuseTex.empty() || isDiffUnit)
-                    cur.diffuseTex = tex;
-            }
+        if (!inMat || progDepth > 0) continue;
+        if (kw == "set_texture_alias" && toks.size() >= 3) {
+            std::string ak = LowerStr(toks[1]), av = toks[2]; cur.aliases[ak] = av;
+            if ((!cur.diffuseAlias.empty() && ak == cur.diffuseAlias) || ((ak.find("diff")!=std::string::npos || ak.find("base")!=std::string::npos || ak.find("albedo")!=std::string::npos || ak.find("main")!=std::string::npos) && ak.find("spec")==std::string::npos && ak.find("norm")==std::string::npos && ak.find("bump")==std::string::npos && ak.find("ao")==std::string::npos))
+            { cur.diffuseTex = av; cur.hasOwnDiffuseTex = true; }
+            continue;
         }
-        else if (kw == "anim_texture" && toks.size() >= 3)
-        {
-            // Формат 1: anim_texture base.png 2 0  -> base_0.png, base_1.png
-            // Формат 2: anim_texture f0.png f1.png 0 -> f0.png, f1.png
-            bool isNumFrames = (toks.size() >= 4 && !toks[2].empty() && std::isdigit((unsigned char)toks[2][0]) && toks[2].find('.') == std::string::npos);
-            if (isNumFrames)
-            {
-                std::string base = toks[1];
-                size_t dp = base.find_last_of('.');
-                if (dp != std::string::npos)
-                {
-                    cur.diffuseTex = base.substr(0, dp) + "_0" + base.substr(dp);
-                    cur.diffuseTexOn = base.substr(0, dp) + "_1" + base.substr(dp);
-                }
-                else
-                {
-                    cur.diffuseTex = base + "_0";
-                    cur.diffuseTexOn = base + "_1";
-                }
+        if (techIdx > 0 || (passIdx > 0 && (p0Tex || cur.hasOwnDiffuseTex))) continue;
+        if (kw == "texture_unit") {
+            curUnit = (toks.size()>=2 && toks[1]!="{") ? LowerStr(toks[1]) : ""; curAlias.clear();
+            uEnv = (curUnit.find("env")!=std::string::npos || curUnit.find("cube")!=std::string::npos);
+            uNonDiff = uEnv || curUnit.find("spec")!=std::string::npos || curUnit.find("norm")!=std::string::npos || curUnit.find("bump")!=std::string::npos || curUnit.find("aomap")!=std::string::npos || curUnit=="ao";
+        } else if (kw == "texture_alias" && toks.size() >= 2) curAlias = LowerStr(toks[1]);
+        else if (kw == "cubic_texture" || kw == "env_map") uEnv = uNonDiff = true;
+        else if (kw == "scroll_anim" && toks.size() >= 3 && !uNonDiff) { cur.scrollU = (float)std::atof(toks[1].c_str()); cur.scrollV = (float)std::atof(toks[2].c_str()); }
+        else if (kw == "texture" && toks.size() >= 2) {
+            std::string tx = toks[1];
+            if (tx != "{" && !uEnv) {
+                auto ait = cur.aliases.find(LowerStr(tx)); if (ait != cur.aliases.end()) tx = ait->second;
+                bool isDU = !uNonDiff && (curUnit.empty() || curUnit.find("diff")!=std::string::npos || curUnit.find("base")!=std::string::npos || curUnit.find("albedo")!=std::string::npos || curUnit.find("col")!=std::string::npos);
+                if (cur.diffuseTex.empty() || isDU) { cur.diffuseTex = tx; cur.hasOwnDiffuseTex = true; if (!curAlias.empty()) cur.diffuseAlias = curAlias; if (passIdx==0) p0Tex = true; }
             }
-            else
-            {
-                cur.diffuseTex = toks[1];
-                if (toks.size() >= 4 && toks[2].find('.') != std::string::npos) cur.diffuseTexOn = toks[2];
-            }
-        }
-        else if (kw == "diffuse" && toks.size() >= 4)
-        {
-            if (LowerStr(toks[1]) != "vertexcolour" && LowerStr(toks[1]) != "vertexcolor")
-            {
-                char* e1 = nullptr;
-                float r = std::strtof(toks[1].c_str(), &e1);
-                if (e1 != toks[1].c_str())
-                {
-                    cur.dr = std::max(0.0f, std::min(1.5f, r));
-                    cur.dg = std::max(0.0f, std::min(1.5f, (float)std::atof(toks[2].c_str())));
+        } else if (kw == "anim_texture" && toks.size() >= 3 && !uNonDiff) {
+            bool nf = (toks.size()>=4 && !toks[2].empty() && std::isdigit((unsigned char)toks[2][0]) && toks[2].find('.')==std::string::npos);
+            if (nf) { std::string b = toks[1]; size_t dp = b.find_last_of('.'); cur.diffuseTex = dp!=std::string::npos ? (b.substr(0,dp)+"_0"+b.substr(dp)) : (b+"_0"); cur.diffuseTexOn = dp!=std::string::npos ? (b.substr(0,dp)+"_1"+b.substr(dp)) : (b+"_1"); }
+            else { cur.diffuseTex = toks[1]; if (toks.size()>=4 && toks[2].find('.')!=std::string::npos) cur.diffuseTexOn = toks[2]; }
+            cur.hasOwnDiffuseTex = true;
+        } else if ((kw == "diffuse" || kw == "ambient") && toks.size() >= 2) {
+            std::string t1 = LowerStr(toks[1]);
+            if (t1 == "vertexcolour" || t1 == "vertexcolor") cur.vertexColor = true;
+            else if (kw == "diffuse" && toks.size() >= 4) {
+                char* e1 = nullptr; float r = std::strtof(toks[1].c_str(), &e1);
+                if (e1 != toks[1].c_str()) {
+                    cur.dr = std::max(0.0f, std::min(1.5f, r)); cur.dg = std::max(0.0f, std::min(1.5f, (float)std::atof(toks[2].c_str())));
                     cur.db = std::max(0.0f, std::min(1.5f, (float)std::atof(toks[3].c_str())));
-                    cur.da = (toks.size() >= 5) ? std::max(0.0f, std::min(1.0f, (float)std::atof(toks[4].c_str()))) : 1.0f;
-                    cur.hasDiffuse = true;
+                    cur.da = (toks.size()>=5) ? std::max(0.0f, std::min(1.0f, (float)std::atof(toks[4].c_str()))) : 1.0f;
+                    cur.hasDiffuse = cur.hasOwnDiffuseCol = true;
                 }
             }
-        }
-        else if (kw == "emissive" && toks.size() >= 4)
-        {
-            if (LowerStr(toks[1]) != "vertexcolour" && LowerStr(toks[1]) != "vertexcolor")
-            {
-                char* e1 = nullptr;
-                float r = std::strtof(toks[1].c_str(), &e1);
-                if (e1 != toks[1].c_str())
-                {
-                    cur.er = std::max(0.0f, std::min(1.5f, r));
-                    cur.eg = std::max(0.0f, std::min(1.5f, (float)std::atof(toks[2].c_str())));
-                    cur.eb = std::max(0.0f, std::min(1.5f, (float)std::atof(toks[3].c_str())));
-                    cur.hasEmissive = (cur.er + cur.eg + cur.eb > 0.05f);
-                }
+        } else if (kw == "emissive" && toks.size() >= 4 && LowerStr(toks[1]) != "vertexcolour" && LowerStr(toks[1]) != "vertexcolor") {
+            char* e1 = nullptr; float r = std::strtof(toks[1].c_str(), &e1);
+            if (e1 != toks[1].c_str()) {
+                cur.er = std::max(0.0f, std::min(1.5f, r)); cur.eg = std::max(0.0f, std::min(1.5f, (float)std::atof(toks[2].c_str())));
+                cur.eb = std::max(0.0f, std::min(1.5f, (float)std::atof(toks[3].c_str()))); cur.hasEmissive = (cur.er+cur.eg+cur.eb > 0.05f);
             }
-        }
-        else if (kw == "scene_blend" && toks.size() >= 2)
-        {
+        } else if (kw == "depth_write" && toks.size() >= 2) {
+            cur.depthWriteExplicit = true; cur.depthWriteOn = (LowerStr(toks[1]) != "off" && LowerStr(toks[1]) != "false");
+            if (cur.depthWriteOn) cur.transparent = false;
+        } else if (kw == "scene_blend" && toks.size() >= 2) {
             std::string b = LowerStr(toks[1]);
-            if ((b == "alpha_blend" || b == "add" || b == "src_alpha") && cur.alphaRejVal < 64)
-                cur.transparent = true;
-        }
-        else if (kw == "alpha_rejection")
-        {
-            cur.alphaTest = true;
-            for (size_t ti = 1; ti < toks.size(); ti++)
-            {
-                if (!toks[ti].empty() && std::isdigit((unsigned char)toks[ti][0]))
-                { cur.alphaRejVal = std::atoi(toks[ti].c_str()); break; }
+            if ((b == "alpha_blend" || b == "add" || b == "src_alpha") && cur.alphaRejVal < 64) {
+                cur.hasOwnBlend = true;
+                cur.transparent = !(cur.depthWriteExplicit && cur.depthWriteOn) && !(cur.hasShader && !cur.depthWriteExplicit);
             }
+        } else if (kw == "alpha_rejection") {
+            cur.alphaTest = cur.hasOwnAlphaRej = true;
+            for (size_t ti = 1; ti < toks.size(); ti++) if (!toks[ti].empty() && std::isdigit((unsigned char)toks[ti][0])) { cur.alphaRejVal = std::atoi(toks[ti].c_str()); break; }
             if (cur.alphaRejVal >= 64) cur.transparent = false;
-        }
-        else if (kw == "cull_hardware" && toks.size() >= 2 && LowerStr(toks[1]) == "none")
-        {
-            cur.doubleSided = true;
+        } else if (kw == "cull_hardware" && toks.size() >= 2) {
+            cur.hasOwnCull = true; cur.doubleSided = (LowerStr(toks[1]) == "none");
         }
     }
 }
 
+inline void ResolveMaterialNode(std::map<std::string, MaterialInfo>& mats, std::map<std::string, int>& st, const std::string& k, int dep)
+{
+    if (dep > 16 || st[k] != 0) return;
+    st[k] = 1;
+    auto it = mats.find(k); if (it == mats.end()) { st[k] = 2; return; }
+    MaterialInfo& m = it->second;
+    if (!m.parentName.empty()) {
+        std::string pk = LowerStr(m.parentName); auto pit = mats.find(pk);
+        if (pit != mats.end()) {
+            ResolveMaterialNode(mats, st, pk, dep + 1);
+            const MaterialInfo& p = pit->second;
+            if (!m.hasOwnDiffuseTex && m.diffuseTex.empty()) { m.diffuseTex = p.diffuseTex; m.diffuseTexOn = p.diffuseTexOn; }
+            if (m.diffuseAlias.empty()) m.diffuseAlias = p.diffuseAlias;
+            if (!m.hasOwnDiffuseCol && p.hasDiffuse) { m.dr = p.dr; m.dg = p.dg; m.db = p.db; m.da = p.da; m.hasDiffuse = true; }
+            if (!m.hasEmissive && p.hasEmissive) { m.er = p.er; m.eg = p.eg; m.eb = p.eb; m.hasEmissive = true; }
+            if (m.scrollU == 0 && m.scrollV == 0) { m.scrollU = p.scrollU; m.scrollV = p.scrollV; }
+            if (!m.hasOwnBlend && !m.depthWriteExplicit) { m.transparent = p.transparent; m.depthWriteExplicit = p.depthWriteExplicit; m.depthWriteOn = p.depthWriteOn; }
+            if (!m.hasOwnAlphaRej) { m.alphaTest = p.alphaTest; m.alphaRejVal = p.alphaRejVal; }
+            if (!m.hasOwnCull) m.doubleSided = p.doubleSided;
+            m.vertexColor = m.vertexColor || p.vertexColor; m.hasShader = m.hasShader || p.hasShader;
+        }
+    }
+    if (!m.diffuseAlias.empty()) { auto ait = m.aliases.find(m.diffuseAlias); if (ait != m.aliases.end()) m.diffuseTex = ait->second; }
+    for (const auto& akv : m.aliases) if (m.diffuseTex.empty() && (akv.first.find("diff")!=std::string::npos || akv.first.find("base")!=std::string::npos || akv.first.find("albedo")!=std::string::npos)) m.diffuseTex = akv.second;
+    if (m.depthWriteExplicit && m.depthWriteOn) m.transparent = false;
+    else if (m.hasShader && !m.depthWriteExplicit && m.da >= 0.99f && LowerStr(m.name).find("transparent") == std::string::npos) m.transparent = false;
+    st[k] = 2;
+}
+
+inline void ResolveMaterialInheritance(std::map<std::string, MaterialInfo>& mats)
+{
+    std::map<std::string, int> st; std::vector<std::string> ks; ks.reserve(mats.size());
+    for (const auto& kv : mats) ks.push_back(kv.first);
+    for (const auto& k : ks) ResolveMaterialNode(mats, st, k, 0);
+}
 } // namespace tex

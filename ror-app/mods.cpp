@@ -322,10 +322,13 @@ void ParseSkinFile(const std::string& raw, const std::string& srcPath, std::vect
             inBlock = false; pendingName.clear(); continue;
         }
         size_t eq = t.find('=');
-        if (eq == std::string::npos) continue;
-        std::string k = Lower(Trim(t.substr(0, eq)));
-        std::string v = Trim(t.substr(eq + 1));
-        if (k == "guid") cur.guid = Lower(v);
+        std::string k, v;
+        if (eq != std::string::npos) { k = Lower(Trim(t.substr(0, eq))); v = Trim(t.substr(eq + 1)); }
+        else { size_t sp = t.find_first_of(" \t"); if (sp == std::string::npos) continue; k = Lower(Trim(t.substr(0, sp))); v = Trim(t.substr(sp + 1)); }
+        if (k == "guid") {
+            std::string gv; for (char ch : v) if (ch != '{' && ch != '}') gv.push_back((char)std::tolower((unsigned char)ch));
+            gv = Trim(gv); if (!gv.empty()) cur.guid = cur.guid.empty() ? gv : (cur.guid + "|" + gv);
+        }
         else if (k == "preview" || k == "thumbnail") cur.thumbnail = v;
         else if (k == "replacetexture" || k == "replacematerial")
         {
@@ -423,9 +426,7 @@ void ParseVehicleMeta(const std::string& raw, ModEntry& out)
         }
         else if (l.rfind("section ", 0) == 0 || l.rfind("section\t", 0) == 0)
         {
-            std::string rest = Trim(clean.substr(7));
-            size_t sp = rest.find_first_of(" \t");
-            std::string secName = (sp == std::string::npos) ? rest : rest.substr(0, sp);
+            std::string secName = Trim(clean.substr(7));
             if (!secName.empty() && Lower(secName) != "default")
             {
                 bool dup = false;
@@ -673,7 +674,7 @@ bool LoadCacheFile(const std::vector<std::string>& dirs, std::unordered_map<std:
         std::string txt = ss.str();
         JsonReader jr{txt.data(), txt.data() + txt.size(), 0};
         JsonMini doc;
-        if (!jr.val(doc) || doc.i64("version") != 3) return false;
+        if (!jr.val(doc) || doc.i64("version") != 4) return false;
         const JsonMini* srcs = doc.get("sources");
         if (!srcs || srcs->type != JsonMini::J_ARR) return false;
         for (const auto& s : srcs->arr)
@@ -763,7 +764,7 @@ void SaveCacheFile(const std::vector<std::string>& dirs, const std::vector<Cache
     {
         std::ofstream f(*it + "/mods_cache.json", std::ios::binary);
         if (!f) continue;
-        f << "{\"version\":3,\"sources\":[";
+        f << "{\"version\":4,\"sources\":[";
         for (size_t i = 0; i < sources.size(); i++)
         {
             const auto& cs = sources[i];
@@ -1129,7 +1130,20 @@ ScanResult ScanMods(const std::vector<std::string>& dirs, bool ignoreCache)
         for (size_t si = 0; si < r.skins.size(); si++)
         {
             const SkinInfo& sk = r.skins[si];
-            if (!e.guid.empty() && !sk.guid.empty()) { if (sk.guid == e.guid) e.skinIndices.push_back((int)si); }
+            if (!e.guid.empty() && !sk.guid.empty()) {
+                bool matched = (sk.guid == e.guid);
+                if (!matched) {
+                    std::istringstream gss(sk.guid); std::string tok;
+                    while (std::getline(gss, tok, '|')) {
+                        for (size_t c0=0, c1=0; c0 <= tok.size(); c0 = c1 + 1) {
+                            c1 = tok.find(',', c0); if (c1 == std::string::npos) c1 = tok.size();
+                            if (Trim(tok.substr(c0, c1 - c0)) == e.guid) { matched = true; break; }
+                        }
+                        if (matched) break;
+                    }
+                }
+                if (matched) e.skinIndices.push_back((int)si);
+            }
             else if (sk.guid.empty() && sk.source == esrc) e.skinIndices.push_back((int)si);
         }
         for (size_t ai = 0; ai < r.addons.size(); ai++)
@@ -1192,16 +1206,28 @@ bool ReadModAsset(const ModEntry& e, const std::string& assetName, std::string& 
 
 void ReadModMaterials(const ModEntry& e, std::vector<std::string>& outScripts)
 {
-    outScripts.clear();
-    static const char* builtinMats[] = {
-        "ror_res/materials/ror.material", "ror_res/materials/general.material",
-        "ror_res/materials/runway.material", "ror_res/materials/eurosigns.material", "ror_res/materials/trafficlights.material"
+    outScripts.clear(); std::unordered_set<std::string> loaded;
+    auto addB = [&](const std::string& rel) {
+        if (!loaded.insert(Lower(rel)).second) return;
+        std::string txt; if (ReadBuiltinFile(rel, txt)) outScripts.push_back(std::move(txt));
     };
-    for (const char* bm : builtinMats) { std::string txt; if (ReadBuiltinFile(bm, txt)) outScripts.push_back(std::move(txt)); }
-    if (e.inner.empty()) CollectDirFilesByExt(DirName(e.source), ".material", outScripts);
-    else CollectZipFilesByExt(e.source, ".material", outScripts);
-    for (const std::string& pack : e.assetPacks)
-    {
+    static const char* bm[] = {"ror_res/materials/ror.material","ror_res/materials/general.material","ror_res/materials/runway.material","ror_res/materials/eurosigns.material","ror_res/materials/trafficlights.material","ror_res/managed_materials/texture/texture_manager.material"};
+    for (const char* p : bm) addB(p);
+    static const char* bDirs[] = {"ror_res/materials","ror_res/managed_materials","ror_res/managed_materials/texture","ror_res/managed_materials/flexmesh","ror_res/managed_materials/mesh"};
+#ifdef __ANDROID__
+    if (g_assetMgr) for (const char* bd : bDirs) if (AAssetDir* ad = AAssetManager_openDir(g_assetMgr, bd)) {
+        while (const char* fn = AAssetDir_getNextFileName(ad)) if (EndsWith(Lower(fn), ".material")) addB(std::string(bd)+"/"+fn);
+        AAssetDir_close(ad);
+    }
+#else
+    for (const char* bd : bDirs) {
+        std::string sub = std::string("ror-parser/rigs-of-rods/resources/") + (std::strlen(bd)>8 ? bd+8 : "");
+        size_t b4 = outScripts.size(); CollectDirFilesByExt(sub, ".material", outScripts);
+        if (outScripts.size() == b4) CollectDirFilesByExt("../" + sub, ".material", outScripts);
+    }
+#endif
+    if (e.inner.empty()) CollectDirFilesByExt(DirName(e.source), ".material", outScripts); else CollectZipFilesByExt(e.source, ".material", outScripts);
+    for (const std::string& pack : e.assetPacks) {
         if (EndsWith(Lower(pack), ".zip") || EndsWith(Lower(pack), ".skinzip")) CollectZipFilesByExt(pack, ".material", outScripts);
         else CollectDirFilesByExt(pack, ".material", outScripts);
     }

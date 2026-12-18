@@ -12,6 +12,7 @@ bool PlatformHttpGet(const std::string&, std::string&, std::string& e) { e = "ho
 bool PlatformHttpDownload(const std::string&, const std::string&, std::string& e) { e = "host stub"; return false; }
 void PlatformSyncTextBar(const TextBarSpec&) {}
 void PlatformHttpProgress(long long& c, long long& t) { c = 0; t = 0; }
+void PlatformOpenUrl(const std::string&) {}
 
 static void shot(const char* name, int W, int H)
 {

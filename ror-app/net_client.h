@@ -203,6 +203,12 @@ struct NetEvent
     int colour = 0;
 };
 
+struct RemoteCharData
+{
+    int source = 0; uint32_t streamid = 0; std::string username; int colour = 0;
+    float x = 0, y = 0, z = 0, yaw = 0, animTime = 0; std::string animMode; bool hasPos = false;
+};
+
 struct RemoteStreamData
 {
     bool updated = false;
@@ -310,7 +316,7 @@ public:
         state_.store(ST_OFFLINE);
         {
             std::lock_guard<std::mutex> lk(dataMtx_);
-            users_.clear(); remoteStreams_.clear(); sendQueue_.clear();
+            users_.clear(); remoteStreams_.clear(); remoteChars_.clear(); sendQueue_.clear();
         }
     }
 
@@ -411,6 +417,36 @@ public:
         for (const auto& kv : remoteStreams_)
             if (kv.second.hasPos) out.push_back(kv);
         return out;
+    }
+
+    std::vector<RemoteCharData> charsSnapshot()
+    {
+        std::lock_guard<std::mutex> lk(dataMtx_);
+        std::vector<RemoteCharData> out;
+        for (const auto& kv : remoteChars_) if (kv.second.hasPos) out.push_back(kv.second);
+        return out;
+    }
+
+    uint32_t registerCharStream(const std::string& name)
+    {
+        if (state_.load() != ST_CONNECTED) return 0;
+        uint32_t sid = nextStreamId_++;
+        StreamRegister reg{}; reg.type = 1; reg.status = 1;
+        reg.origin_sourceid = uid_; reg.origin_streamid = (int32_t)sid;
+        std::snprintf(reg.name, sizeof(reg.name), "%s", name.empty() ? "character" : name.c_str());
+        queuePacket(sid, MSG2_STREAM_REGISTER, sizeof(reg), &reg);
+        return sid;
+    }
+
+    void sendCharState(uint32_t sid, float x, float y, float z, float yaw, const char* animMode, float animTime)
+    {
+        if (state_.load() != ST_CONNECTED || sid == 0) return;
+        struct { int32_t cmd; float px, py, pz, qx, qy, qz, qw; char anim[256]; float atime; } msg{};
+        msg.cmd = 1; msg.px = x; msg.py = y; msg.pz = z;
+        msg.qy = std::sin(yaw * 0.5f); msg.qw = std::cos(yaw * 0.5f);
+        std::snprintf(msg.anim, sizeof(msg.anim), "%s", animMode ? animMode : "Idle_sway");
+        msg.atime = animTime;
+        queuePacket(sid, MSG2_STREAM_DATA_DISCARDABLE, (int)sizeof(msg), &msg);
     }
 
     std::vector<UserInfo> usersSnapshot()
@@ -672,6 +708,7 @@ private:
                 std::string uname = "Player";
                 for (size_t i = 0; i < users_.size(); i++)
                     if ((int)users_[i].uniqueid == h.source) { uname = users_[i].username; users_.erase(users_.begin() + i); break; }
+                for (auto it = remoteChars_.begin(); it != remoteChars_.end(); ) { if (it->second.source == h.source) it = remoteChars_.erase(it); else ++it; }
                 events_.push_back({NetEvent::EV_USER_LEAVE, h.source, 0, uname + " left", "", "", uname, 0});
             }
             else if (h.command == MSG2_UTF8_CHAT || h.command == MSG2_UTF8_PRIVCHAT)
@@ -706,14 +743,44 @@ private:
                         for (const auto& u : users_) if ((int)u.uniqueid == srcId || (int)u.uniqueid == h.source) { uname = u.username; col = u.colournum; break; }
                         events_.push_back({NetEvent::EV_STREAM_REG, srcId, sId, "", reg.name, uname, reg.sectionconfig, col});
                     }
+                    else if (reg.type == 1)
+                    {
+                        int srcId = (reg.origin_sourceid != 0) ? reg.origin_sourceid : h.source;
+                        uint32_t sId = (reg.origin_streamid != 0) ? (uint32_t)reg.origin_streamid : h.streamid;
+                        std::lock_guard<std::mutex> lk(dataMtx_);
+                        std::string uname = "Player"; int col = 0;
+                        for (const auto& u : users_) if ((int)u.uniqueid == srcId || (int)u.uniqueid == h.source) { uname = u.username; col = u.colournum; break; }
+                        RemoteCharData rc; rc.source = srcId; rc.streamid = sId; rc.username = uname; rc.colour = col;
+                        remoteChars_[StreamKey(srcId, sId)] = rc;
+                    }
                 }
             }
             else if (h.command == MSG2_STREAM_UNREGISTER)
             {
+                { std::lock_guard<std::mutex> lk(dataMtx_); remoteChars_.erase(StreamKey(h.source, h.streamid)); }
                 pushEvt({NetEvent::EV_STREAM_UNREG, h.source, h.streamid, "", "", "", "", 0});
             }
             else if ((h.command == MSG2_STREAM_DATA || h.command == MSG2_STREAM_DATA_DISCARDABLE) && h.source != uid_)
             {
+                {
+                    uint64_t ckey = StreamKey(h.source, h.streamid);
+                    std::lock_guard<std::mutex> lk(dataMtx_);
+                    auto cit = remoteChars_.find(ckey);
+                    if (cit != remoteChars_.end() && h.size >= 32) {
+                        struct { int32_t cmd; float px, py, pz, qx, qy, qz, qw; } ch{};
+                        std::memcpy(&ch, buf, sizeof(ch));
+                        if (ch.cmd == 1 && std::isfinite(ch.px) && std::isfinite(ch.py) && std::isfinite(ch.pz)) {
+                            cit->second.x = ch.px; cit->second.y = ch.py; cit->second.z = ch.pz;
+                            cit->second.yaw = std::atan2(2.0f*(ch.qw*ch.qy + ch.qx*ch.qz), 1.0f - 2.0f*(ch.qy*ch.qy + ch.qz*ch.qz));
+                            cit->second.hasPos = true;
+                            if (h.size >= 32 + 260) {
+                                char am[256]; std::memcpy(am, buf + 32, 256); am[255] = 0; cit->second.animMode = am;
+                                std::memcpy(&cit->second.animTime, buf + 32 + 256, 4);
+                            }
+                        }
+                        continue;
+                    }
+                }
                 if (h.size >= sizeof(VehicleState) + 12)
                 {
                     uint64_t key = StreamKey(h.source, h.streamid);
@@ -796,6 +863,7 @@ private:
     std::vector<UserInfo> users_;
     std::vector<NetEvent> events_;
     std::map<uint64_t, RemoteStreamData> remoteStreams_;
+    std::map<uint64_t, RemoteCharData> remoteChars_;
 
     std::thread connThread_, sendThread_, recvThread_;
 

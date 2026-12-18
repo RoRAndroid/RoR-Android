@@ -20,6 +20,7 @@
 bool PlatformHttpGet(const std::string& url, std::string& outBody, std::string& outErr);
 bool PlatformHttpDownload(const std::string& url, const std::string& destPath, std::string& outErr);
 void PlatformHttpProgress(long long& outCur, long long& outTotal);
+void PlatformOpenUrl(const std::string& url);
 
 namespace repo {
 
@@ -219,6 +220,8 @@ struct RepoItem
     long long lastUpdate = 0;
     float ratingAvg = 0.0f;
     int ratingCount = 0;
+    int viewCount = 0;
+    std::string description, categoryName;
 };
 
 enum SortMode { SORT_UPDATE = 0, SORT_DOWNLOADS = 1, SORT_RATING = 2, SORT_TITLE = 3 };
@@ -318,6 +321,7 @@ public:
                         it.lastUpdate = r.i64("last_update");
                         it.ratingAvg = r.flt("rating_avg");
                         it.ratingCount = (int)r.i64("rating_count");
+                        it.viewCount = (int)r.i64("view_count");
                         if (const JsonVal* cf = r.get("custom_fields"))
                             it.authors = cf->str("authors");
                         resItems->push_back(std::move(it));
@@ -372,6 +376,17 @@ public:
                 if (json::Parse(body, doc) && (res = doc.get("resource")) &&
                     (arr = res->get("current_files")) && arr->type == JsonVal::J_ARR)
                 {
+                    std::string rawDesc = res->str("description");
+                    if (rawDesc.empty()) rawDesc = res->str("tag_line");
+                    std::string cleanDesc; bool inB = false, inH = false;
+                    for (char ch : rawDesc) {
+                        if (ch == '[') { inB = true; continue; }
+                        if (ch == ']' && inB) { inB = false; continue; }
+                        if (ch == '<') { inH = true; continue; }
+                        if (ch == '>' && inH) { inH = false; continue; }
+                        if (!inB && !inH) cleanDesc.push_back(ch == '\r' ? ' ' : ch);
+                    }
+                    { std::lock_guard<std::mutex> lk(mtx_); pendingDetailDesc_ = std::move(cleanDesc); }
                     for (const auto& f : arr->arr)
                     {
                         RepoFile rf;
@@ -457,6 +472,8 @@ public:
             if (pendingDetailOk_ && pendingFiles_)
             {
                 files_ = std::move(*pendingFiles_);
+                if (selectedItemIdx_ >= 0 && selectedItemIdx_ < (int)items_.size() && !pendingDetailDesc_.empty())
+                    items_[selectedItemIdx_].description = pendingDetailDesc_;
                 status_ = files_.empty() ? "No downloadable files" : "Select a file to install";
             }
             else status_ = "Details error: " + pendingDetailErr_;
@@ -609,7 +626,7 @@ private:
         thumbRunning_.store(false);
     }
 
-    std::string thumbDir_;
+    std::string thumbDir_, pendingDetailDesc_;
     std::mutex thumbMtx_;
     std::atomic<bool> thumbRunning_{false}, thumbStop_{false};
     std::thread thumbThread_;

@@ -84,7 +84,7 @@ for f in "$ROR_SRC/resources/textures/"*; do
   [ -f "$f" ] || continue
   bn="$(basename "$f")"
   case "$bn" in
-    *.psd|*_bk.*|*_dn.*|*_fr.*|*_lf.*|*_rt.*|*_up.*|perlinvolume.dds|character.dds) continue ;;
+    *.psd|*_bk.*|*_dn.*|*_fr.*|*_lf.*|*_rt.*|*_up.*|perlinvolume.dds) continue ;;
     *) cp "$f" "$WORK/assets/ror_res/textures/" 2>/dev/null || true ;;
   esac
 done
