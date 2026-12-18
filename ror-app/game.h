@@ -118,8 +118,9 @@ private:
         B_HUD_COMPACT, B_DEL_CAR, B_PARK_TOG, B_CHAR_TOG, B_CHAR_JUMP,
         B_SAVE_STATE, B_LOAD_STATE, B_OPEN_ORIG_GITHUB, B_TP_NEXT, B_MENU_BG_NEXT, B_OPEN_GITHUB,
         B_SET_AUTOGEAR, B_SET_DBGHUD, B_SET_CHAR, B_SET_BGBTN, B_SET_REPODIR, B_PICK_SAF, B_SET_RACE_PENALTY,
-        B_COL_BACK, B_COL_THEME, B_COL_TEXT, B_COL_RESET, B_HUD_COLOR,
+        B_COL_BACK, B_COL_THEME, B_COL_TEXT, B_COL_TEXT_HEX, B_COL_RESET, B_HUD_COLOR, B_HUD_HEX,
         B_COL_ST_BASE = 1450,
+        B_COL_HEX_BASE = 1460,
         B_REPO_DL_BASE = 1500,
         B_CMD_HOLD_BASE = 2000,
         B_BIND_ROW_BASE = 2200,
@@ -134,7 +135,7 @@ private:
         HS_MENU, HS_RESET, HS_RESET_POS, HS_SLOWMO, HS_CAM, HS_CAM_CTR, HS_WIRE, HS_GRAB, HS_MAP, HS_CTRL, HS_CMD,
         HS_COUNT
     };
-    struct HudSlotCfg { bool custom = false; float cx = 0.5f, cy = 0.5f, scale = 1.0f; int colorIdx = 0; };
+    struct HudSlotCfg { bool custom = false; float cx = 0.5f, cy = 0.5f, scale = 1.0f; int colorIdx = 0; uint32_t hexColor = 0; };
     struct AppSettings
     {
         float btnScale = 1.0f;
@@ -157,8 +158,10 @@ private:
         bool rorDrag = false;
         bool vividTheme = false;
         int btnTheme = 0;
-        int styleColors[7] = {0, 1, 2, 3, 4, 5, 2};
+        int styleColors[7] = {0, 1, 2, 3, 4, 5, 6};
+        uint32_t styleHex[7] = {0, 0, 0, 0, 0, 0, 0};
         int btnTextColor = 0;
+        uint32_t textHex = 0;
         bool enableSound = true;
         bool menuMusic = true;
         bool langRu = false;
@@ -354,6 +357,7 @@ private:
     bool showGfxMenu_ = false;
     bool showColorMenu_ = false;
     float repoListScroll_ = 0.0f;
+    int hexEditTarget_ = -1;
     int captureBindIdx_ = -1;
     double lightAnimSec_ = 0.0;
     rornet::NetClient net_;
