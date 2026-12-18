@@ -1,8 +1,8 @@
-run: 50347919312  commit: 1a41ae67d45c8c646fe96d4843b48a66c92587ad  status: success
+run: 50352010196  commit: d9a2e4e933757c492950708755bc7889032cabb0  status: success
 Cloning into '/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods'...
-drwxr-xr-x 13 root root 20480 Dec 18 17:19 /usr/include/OGRE
+drwxr-xr-x 13 root root 20480 Dec 18 17:41 /usr/include/OGRE
 lrwxrwxrwx 1 root root 3 Dec 17  2025 /usr/include/OIS -> ois
-drwxr-xr-x 2 root root 4096 Dec 18 17:19 /usr/include/fmt
+drwxr-xr-x 2 root root 4096 Dec 18 17:41 /usr/include/fmt
 -- android-25 is an alias for android-24. Adjusting ANDROID_PLATFORM to match.
 -- The C compiler identification is Clang 21.0.0
 -- The CXX compiler identification is Clang 21.0.0
@@ -16,22 +16,22 @@ drwxr-xr-x 2 root root 4096 Dec 18 17:19 /usr/include/fmt
 -- Check for working CXX compiler: /usr/local/lib/android/sdk/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++ - skipped
 -- Detecting CXX compile features
 -- Detecting CXX compile features - done
--- Configuring done (39.5s)
+-- Configuring done (12.3s)
 -- Generating done (0.0s)
 -- Build files have been written to: /home/runner/work/RoR-Android/RoR-Android/apk-work/build-arm64-v8a
 [1/18] Building C object CMakeFiles/native_app_glue.dir/usr/local/lib/android/sdk/ndk/30.0.16248370/sources/android/native_app_glue/android_native_app_glue.c.o
-[2/18] Building C object CMakeFiles/miniz.dir/third_party/miniz.c.o
-[3/18] Linking C static library libminiz.a
-[4/18] Linking C static library libnative_app_glue.a
-[5/18] Building CXX object CMakeFiles/ror_drive.dir/android_main.cpp.o
-[6/18] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/stubs.cpp.o
+[2/18] Linking C static library libnative_app_glue.a
+[3/18] Building C object CMakeFiles/miniz.dir/third_party/miniz.c.o
+[4/18] Linking C static library libminiz.a
+[5/18] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/stubs.cpp.o
+[6/18] Building CXX object CMakeFiles/ror_drive.dir/android_main.cpp.o
 [7/18] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rig_loader.cpp.o
-[8/18] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/ogre_min.cpp.o
-[9/18] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/apk-work/keyword_str.cpp.o
-[10/18] Building CXX object CMakeFiles/ror_drive.dir/mods.cpp.o
-[11/18] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/resources/rig_def_fileformat/RigDef_Node.cpp.o
-[12/18] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/resources/rig_def_fileformat/RigDef_File.cpp.o
-[13/18] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/mini_spawner.cpp.o
+[8/18] Building CXX object CMakeFiles/ror_drive.dir/mods.cpp.o
+[9/18] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/ogre_min.cpp.o
+[10/18] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/apk-work/keyword_str.cpp.o
+[11/18] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/mini_spawner.cpp.o
+[12/18] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/resources/rig_def_fileformat/RigDef_Node.cpp.o
+[13/18] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/resources/rig_def_fileformat/RigDef_File.cpp.o
 [14/18] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/resources/rig_def_fileformat/RigDef_SequentialImporter.cpp.o
 [15/18] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/resources/rig_def_fileformat/RigDef_Validator.cpp.o
 [16/18] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/resources/rig_def_fileformat/RigDef_Parser.cpp.o
@@ -50,7 +50,7 @@ drwxr-xr-x 2 root root 4096 Dec 18 17:19 /usr/include/fmt
 -- Check for working CXX compiler: /usr/local/lib/android/sdk/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++ - skipped
 -- Detecting CXX compile features
 -- Detecting CXX compile features - done
--- Configuring done (2.1s)
+-- Configuring done (1.4s)
 -- Generating done (0.0s)
 -- Build files have been written to: /home/runner/work/RoR-Android/RoR-Android/apk-work/build-x86_64
 [1/18] Building C object CMakeFiles/native_app_glue.dir/usr/local/lib/android/sdk/ndk/30.0.16248370/sources/android/native_app_glue/android_native_app_glue.c.o
@@ -59,13 +59,13 @@ drwxr-xr-x 2 root root 4096 Dec 18 17:19 /usr/include/fmt
 [4/18] Linking C static library libminiz.a
 [5/18] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/stubs.cpp.o
 [6/18] Building CXX object CMakeFiles/ror_drive.dir/android_main.cpp.o
-[7/18] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/ogre_min.cpp.o
-[8/18] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rig_loader.cpp.o
+[7/18] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rig_loader.cpp.o
+[8/18] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/ogre_min.cpp.o
 [9/18] Building CXX object CMakeFiles/ror_drive.dir/mods.cpp.o
 [10/18] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/apk-work/keyword_str.cpp.o
-[11/18] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/mini_spawner.cpp.o
-[12/18] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/resources/rig_def_fileformat/RigDef_Node.cpp.o
-[13/18] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/resources/rig_def_fileformat/RigDef_File.cpp.o
+[11/18] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/resources/rig_def_fileformat/RigDef_Node.cpp.o
+[12/18] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/resources/rig_def_fileformat/RigDef_File.cpp.o
+[13/18] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/mini_spawner.cpp.o
 [14/18] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/resources/rig_def_fileformat/RigDef_SequentialImporter.cpp.o
 [15/18] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/resources/rig_def_fileformat/RigDef_Validator.cpp.o
 [16/18] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/resources/rig_def_fileformat/RigDef_Parser.cpp.o
@@ -84,4 +84,4 @@ WARNING: java.lang.System::loadLibrary has been called by org.conscrypt.NativeLi
 WARNING: Use --enable-native-access=ALL-UNNAMED to avoid a warning for callers in this module
 WARNING: Restricted methods will be blocked in a future release unless native access is enabled
 
-Готово: /home/runner/work/RoR-Android/RoR-Android/ror-android.apk v0.1052 (code=1052, 94M)
+Готово: /home/runner/work/RoR-Android/RoR-Android/ror-android.apk v0.1053 (code=1053, 94M)
