@@ -422,6 +422,7 @@ void Game::loadSettings()
             else if (k == "enableCharacter") cfg_.enableCharacter = (v == "1");
             else if (k == "showBgBtn") cfg_.showBgSwitchBtn = (v == "1");
             else if (k == "repoUseModsDir") cfg_.repoUseModsDir = (v == "1");
+            else if (k == "raceResetPenalty") cfg_.raceResetPenalty = (std::atoi(v.c_str()) != 0);
             else if (k == "camInvertX") cfg_.camInvertX = (std::atoi(v.c_str()) != 0);
             else if (k == "camInvertY") cfg_.camInvertY = (std::atoi(v.c_str()) != 0);
             else if (k == "steerMode") cfg_.steerMode = std::min(2, std::max(0, std::atoi(v.c_str())));
@@ -506,6 +507,7 @@ void Game::saveSettings() const
           << "enableCharacter=" << (cfg_.enableCharacter ? 1 : 0) << "\n"
           << "showBgBtn=" << (cfg_.showBgSwitchBtn ? 1 : 0) << "\n"
           << "repoUseModsDir=" << (cfg_.repoUseModsDir ? 1 : 0) << "\n"
+          << "raceResetPenalty=" << (cfg_.raceResetPenalty ? 1 : 0) << "\n"
           << "camInvertX=" << (cfg_.camInvertX ? 1 : 0) << "\n"
           << "camInvertY=" << (cfg_.camInvertY ? 1 : 0) << "\n"
           << "steerMode=" << cfg_.steerMode << "\n"
@@ -3698,7 +3700,7 @@ void Game::layout()
             }
             else
             {
-                float maxScroll = std::max(0.0f, (30 * rowH + 64 * sc_) - (listBottom - listTop));
+                float maxScroll = std::max(0.0f, (31 * rowH + 64 * sc_) - (listBottom - listTop));
                 scroll_ = std::min(std::max(scroll_, 0.0f), maxScroll);
                 float bw = 44 * sc_, bh2 = 25 * sc_, rx = W_ - m - bw * 2 - 12 * sc_;
                 auto addPair = [&](int idx, int idM, int idP) {
@@ -3742,6 +3744,7 @@ void Game::layout()
                 addToggle(27, B_PICK_SAF, ru ? "ВЫБРАТЬ" : "SELECT");
                 addToggle(28, B_OPEN_GITHUB, "PORT");
                 addToggle(29, B_OPEN_ORIG_GITHUB, "ORIG");
+                addToggle(30, B_SET_RACE_PENALTY, cfg_.raceResetPenalty ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
             }
         }
     }
@@ -3874,8 +3877,14 @@ void Game::buttonPressed(int id)
             act.sim.course = cfg_.enableCourse;
             act.sim.drag_mode = cfg_.rorDrag ? mini::RigSim::DRAG_ROR : mini::RigSim::DRAG_AREA;
             act.sim.steer_mode = (mini::RigSim::SteerMode)cfg_.steerMode;
-            act.sim.init(act.model, terrain_.loaded ? &terrain_.field : nullptr, sx, sz, cfg_.spawnEngineOn, terrain_.loaded ? terrain_.startYaw : 0.0f);
-            act.unstable = false; accum_ = 0;
+            act.sim.init(act.model, terrain_.loaded ? &terrain_.field : nullptr, sx, sz, cfg_.spawnEngineOn, terrain_.loaded ? terrain_.startYaw : 0.0f, terrain_.loaded ? terrain_.startY : -1e9f);
+            act.unstable = false; accum_ = 0; handbrakeToggle_ = false;
+            act.gearMode = 1; act.sim.controls = mini::Controls{};
+            { auto s0 = act.sim.stats(); act.spawnCamRad = std::min(18.0f, std::max(3.2f, 0.5f * std::sqrt((s0.max_x-s0.min_x)*(s0.max_x-s0.min_x)+(s0.max_y-s0.min_y)*(s0.max_y-s0.min_y)+(s0.max_z-s0.min_z)*(s0.max_z-s0.min_z)))); }
+            if (cfg_.raceResetPenalty && activeRaceIdx_ >= 0) {
+                activeRaceIdx_ = -1; raceNextIdx_ = 0; prevRaceCpIdx_ = -1; raceTimer_ = 0.0; raceLapTimer_ = 0.0;
+                status_ = cfg_.langRu ? "Гонка отменена (штраф за сброс)" : "Race aborted (reset penalty)";
+            }
             act.prevGear = act.sim.gear();
             act.aeroThrottle = 0.0f; act.airbrakeState = 0.0f;
             act.starterTimer = cfg_.spawnEngineOn ? 0.55f : 0.0f;
@@ -3902,6 +3911,10 @@ void Game::buttonPressed(int id)
             }
             act.unstable = false; accum_ = 0; camSmoothInit_ = false;
             act.prevGear = act.sim.gear();
+            if (cfg_.raceResetPenalty && activeRaceIdx_ >= 0) {
+                activeRaceIdx_ = -1; raceNextIdx_ = 0; prevRaceCpIdx_ = -1; raceTimer_ = 0.0; raceLapTimer_ = 0.0;
+                status_ = cfg_.langRu ? "Гонка отменена (штраф за сброс)" : "Race aborted (reset penalty)";
+            }
         }
         break;
     case B_SLOWMO_TOG:
@@ -4091,6 +4104,7 @@ void Game::buttonPressed(int id)
     case B_SET_BGBTN: cfg_.showBgSwitchBtn = !cfg_.showBgSwitchBtn; saveSettings(); break;
     case B_SET_REPODIR: cfg_.repoUseModsDir = !cfg_.repoUseModsDir; saveSettings(); break;
     case B_PICK_SAF: if (requestStorage) requestStorage(); break;
+    case B_SET_RACE_PENALTY: cfg_.raceResetPenalty = !cfg_.raceResetPenalty; saveSettings(); break;
     case B_SAVE_STATE: saveGameState(); break;
     case B_LOAD_STATE: loadGameState(); break;
     case B_TP_NEXT:
@@ -5039,7 +5053,7 @@ void Game::drawSettingsTab(float listTop, float listBottom, float m)
         return;
     }
 
-    float contentH = 30.0f * rowH + 64 * sc_, viewH = std::max(1.0f, listBottom - listTop);
+    float contentH = 31.0f * rowH + 64 * sc_, viewH = std::max(1.0f, listBottom - listTop);
     float maxScroll = std::max(0.0f, contentH - viewH);
     scroll_ = std::min(std::max(scroll_, 0.0f), maxScroll);
 
@@ -5080,8 +5094,9 @@ void Game::drawSettingsTab(float listTop, float listBottom, float m)
     drawRow(listTop, 27, ru ? "Выбрать SAF папку модов" : "Pick SAF Mods Folder", storageOk ? (ru ? "Выбрана" : "Active") : (ru ? "Выбрать" : "Pick"));
     drawRow(listTop, 28, ru ? "GitHub нашего порта" : "Port GitHub", "RoRAndroid/RoR-Android");
     drawRow(listTop, 29, ru ? "GitHub оригинала RoR" : "Original RoR GitHub", "RigsOfRods/rigs-of-rods");
+    drawRow(listTop, 30, ru ? "Штраф за сброс (гонка)" : "Race Reset Penalty", cfg_.raceResetPenalty ? (ru ? "Отмена гонки" : "Cancel Race") : (ru ? "Выкл" : "Off"));
 
-    float py = listTop + 30 * rowH + 6 * sc_ - scroll_;
+    float py = listTop + 31 * rowH + 6 * sc_ - scroll_;
     if (py >= listTop && py + 50 * sc_ <= listBottom)
     {
         text(m, py, TrStr(ru, "Button Preview:", "Предпросмотр кнопки:"), 1.35f * sc_, 0.75f, 0.85f, 0.95f);

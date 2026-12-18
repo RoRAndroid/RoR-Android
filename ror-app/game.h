@@ -117,7 +117,7 @@ private:
         B_MENU_TIME_TOG, B_TIME_M1H, B_TIME_P1H, B_TIME_DAY, B_TIME_DUSK, B_TIME_NIGHT, B_TIME_SPD, B_GFX_PRESET,
         B_HUD_COMPACT, B_DEL_CAR, B_PARK_TOG, B_CHAR_TOG, B_CHAR_JUMP,
         B_SAVE_STATE, B_LOAD_STATE, B_OPEN_ORIG_GITHUB, B_TP_NEXT, B_MENU_BG_NEXT, B_OPEN_GITHUB,
-        B_SET_AUTOGEAR, B_SET_DBGHUD, B_SET_CHAR, B_SET_BGBTN, B_SET_REPODIR, B_PICK_SAF,
+        B_SET_AUTOGEAR, B_SET_DBGHUD, B_SET_CHAR, B_SET_BGBTN, B_SET_REPODIR, B_PICK_SAF, B_SET_RACE_PENALTY,
         B_COL_BACK, B_COL_THEME, B_COL_TEXT, B_COL_RESET, B_HUD_COLOR,
         B_COL_ST_BASE = 1450,
         B_REPO_DL_BASE = 1500,
@@ -175,6 +175,7 @@ private:
         bool enableCharacter = true;
         bool showBgSwitchBtn = true;
         bool repoUseModsDir = true;
+        bool raceResetPenalty = true;
         std::string mpHost = "127.0.0.1";
         int mpPort = 12000;
         std::string mpUser = "AndroidPlayer";
