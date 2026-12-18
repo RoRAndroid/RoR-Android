@@ -37,7 +37,9 @@ jobs:
             echo "CI Signing WARNING: ROR_KEYSTORE_B64 secret is EMPTY, generating random keystore!" | tee -a build.log
           fi
           sed -i 's/\r$//' ror-app/build_apk.sh
-          bash ror-app/build_apk.sh 2>&1 | tee build.log
+          bash ror-app/build_apk.sh 2>&1 | tee -a build.log
+          APKSIGNER=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)
+          [ -n "$APKSIGNER" ] && "$APKSIGNER" verify --print-certs ror-android.apk 2>&1 | grep -E "SHA-256|DN:" | tee -a build.log || true # CI Signing cert check
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
