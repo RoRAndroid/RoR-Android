@@ -5794,7 +5794,7 @@ void Game::drawScene(double dt)
             const auto& nodes = a.sim.nodes();
             for (const auto& b : a.sim.beams())
             {
-                if (b.broken || b.disabled) continue;
+                if (b.broken || b.disabled || b.is_virtual) continue;
                 bool tyre = nodes[b.n1].tyre || nodes[b.n2].tyre;
                 if (!showWire_ && tyre) continue;
                 const auto& p = nodes[b.n1].pos; const auto& q = nodes[b.n2].pos;

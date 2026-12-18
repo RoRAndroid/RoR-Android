@@ -233,6 +233,15 @@ void buildSingleRingWheel(Ctx& c, BaseWheel const& w, float radius, float spring
     const float tyre_d = damping > 0 ? damping : 2000.0f;
     const float rim_k = rimFromBeamDefaults && w.beam_defaults ? w.beam_defaults->GetScaledSpringiness() : tyre_k;
     const float rim_d = std::fmax(tyre_d, rimFromBeamDefaults && w.beam_defaults ? w.beam_defaults->GetScaledDamping() : tyre_d);
+    int wShockIdx = -1;
+    if (rimFromBeamDefaults && w.beam_defaults)
+    {
+        mini::SimShock sk;
+        sk.sbd_spring = (w.beam_defaults->GetScaledSpringiness() > 0.0f) ? w.beam_defaults->GetScaledSpringiness() : 9000000.0f;
+        sk.sbd_damp = std::fmax(tyre_d, (w.beam_defaults->GetScaledDamping() > 0.0f) ? w.beam_defaults->GetScaledDamping() : 12000.0f);
+        wShockIdx = (int)c.R->shocks.size();
+        c.R->shocks.push_back(sk);
+    }
     int rig = resolveNode(c, w.rigidity_node);
     bool rigSide1 = (rig >= 0) && (dist(c.R->nodes[rig], n1) < dist(c.R->nodes[rig], n2));
     for (unsigned i = 0; i < w.num_rays; i++)
@@ -240,9 +249,9 @@ void buildSingleRingWheel(Ctx& c, BaseWheel const& w, float radius, float spring
         int outer = base + i * 2, inner = outer + 1;
         int next_outer = base + ((i + 1) % w.num_rays) * 2, next_inner = next_outer + 1;
         int b0 = addBeam(c, a1, outer, tyre_k, tyre_d);
-        if (b0 >= 0) { c.R->beams[b0].shock_kind = 1; c.R->beams[b0].shortbound = 0.66f; c.R->beams[b0].longbound = maxExt; }
+        if (b0 >= 0) { c.R->beams[b0].shock_kind = 1; c.R->beams[b0].shock_idx = wShockIdx; c.R->beams[b0].shortbound = 0.66f; c.R->beams[b0].longbound = maxExt; }
         int b1 = addBeam(c, a2, inner, tyre_k, tyre_d);
-        if (b1 >= 0) { c.R->beams[b1].shock_kind = 1; c.R->beams[b1].shortbound = 0.66f; c.R->beams[b1].longbound = maxExt; }
+        if (b1 >= 0) { c.R->beams[b1].shock_kind = 1; c.R->beams[b1].shock_idx = wShockIdx; c.R->beams[b1].shortbound = 0.66f; c.R->beams[b1].longbound = maxExt; }
         addBeam(c, a2, outer, tyre_k, tyre_d);
         addBeam(c, a1, inner, tyre_k, tyre_d);
         addBeam(c, outer, inner, rim_k, rim_d);

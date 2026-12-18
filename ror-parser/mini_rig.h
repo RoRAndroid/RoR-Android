@@ -857,7 +857,7 @@ public:
     enum SteerMode { STEER_DIRECT = 0, STEER_ROR_SPEED = 1, STEER_PHYSICS_FFB = 2 };
     struct N { V3 pos, vel, force; float mass; bool tyre; bool rim; bool immovable; bool no_ground_contact; bool cab_node; float friction; float volume; float surface; float buoyancy; int lockgroup; bool is_contacter; std::string name; };
     struct B { int n1, n2; float k, d, L, ref; bool hydro, dir, speed; uint16_t aero_mix = 0; float hspeed;
-              bool is_rope = false, is_support = false; int shock_kind = 0, shock_idx = -1, shock_active = 0; float shortbound = 0.0f, longbound = 4.0f;
+              bool is_rope = false, is_support = false, is_virtual = false; int shock_kind = 0, shock_idx = -1, shock_active = 0; float shortbound = 0.0f, longbound = 4.0f;
               bool deformable = false, broken = false, disabled = false;
               int detacher_group = 0;
               float maxpos = 1e30f, maxneg = -1e30f, minmax = 1e30f, strength = 1e30f, plastic = 0, stress = 0;
@@ -936,7 +936,7 @@ public:
         hooks_.clear(); ropables_ = m.ropables; ties_.clear(); ropes_.clear();
         animators_.clear(); triggers_.clear();
         active_grab = GrabPin(); pinned_grabs.clear(); last_grab_force_ = 0.0f;
-        total_mass_ = 0.0f; cmd_pump_work_ = 0.0f; spawn_settle_ticks_ = 120; pending_detach_grp_ = 0;
+        total_mass_ = 0.0f; cmd_pump_work_ = 0.0f; spawn_settle_ticks_ = 400; pending_detach_grp_ = 0;
 
         for (const SimNode& s : m.nodes)
         {
@@ -958,9 +958,8 @@ public:
         for (size_t bi = 0; bi < m.beams.size(); bi++)
         {
             const SimBeam& b = m.beams[bi];
-            if (b.is_virtual) continue;
             B nb{b.n1, b.n2, b.k, b.d, b.L, b.L, b.hydro, b.hydro_dir, b.hydro_speed_coupled, b.hydro_aero, b.hydro_speed};
-            nb.is_rope = b.is_rope; nb.is_support = b.is_support;
+            nb.is_rope = b.is_rope; nb.is_support = b.is_support; nb.is_virtual = b.is_virtual;
             nb.shock_kind = b.shock_kind; nb.shock_idx = b.shock_idx; nb.shock_active = b.shock_active;
             nb.shortbound = b.shortbound; nb.longbound = b.longbound; nb.detacher_group = b.detacher_group;
             if (b.deformable)
@@ -990,7 +989,7 @@ public:
         for (const B& b : beams_)
         {
             if (!b.disabled && !b.broken) { node_any_beams[b.n1]++; node_any_beams[b.n2]++; }
-            if (!b.disabled && !b.broken && !b.is_rope && !b.is_support && b.shock_kind == 0)
+            if (!b.disabled && !b.broken && !b.is_virtual && !b.is_rope && !b.is_support && b.shock_kind == 0)
             { node_active_beams_[b.n1]++; node_active_beams_[b.n2]++; }
         }
 
@@ -1399,7 +1398,7 @@ public:
         float gy0 = 0.0f; V3 gn0{0,1,0}; terrain->sample(refX, refZ, gy0, gn0);
         float topLim = (spawnY > gy0 + 0.5f) ? (spawnY + 3.0f) : (terrain->sampleTop(refX, refZ, 250.0f) + 0.5f);
         float baseGround = terrain->sampleSurfaceBelow(refX, refZ, topLim, true);
-        float verticalOffset = (baseGround + 0.015f) - minNodeY;
+        float verticalOffset = (baseGround + 0.06f) - minNodeY;
         if (terrain->hasWater)
         {
             float wl = (terrain->waterY + 0.06f) - minNodeY;
@@ -1410,7 +1409,7 @@ public:
         {
             if (n.no_ground_contact) continue;
             float gy = terrain->sampleSurfaceBelow(n.pos.x, n.pos.z, maxLim, false);
-            float need = (gy + 0.015f) - (n.pos.y + verticalOffset);
+            float need = (gy + 0.06f) - (n.pos.y + verticalOffset);
             if (need > 0.0f) verticalOffset += need;
         }
         for (N& n : nodes_) if (!n.immovable) n.pos.y += verticalOffset;
@@ -1512,12 +1511,12 @@ public:
         for (auto& sl : slidenodes_) sl.broken = false;
         for (auto& rs : rotators_) rs.angle = 0.0f;
         pending_detach_grp_ = 0;
-        spawn_settle_ticks_ = 120;
+        spawn_settle_ticks_ = 400;
         if (has_eng_) { eng_.setSubmerged(false); if (!eng_.running() && eng_.contact()) eng_.startEngine(); }
         broken_ = 0;
         node_active_beams_.assign(nodes_.size(), 0);
         for (const B& b : beams_)
-            if (!b.disabled && !b.broken && !b.is_rope && !b.is_support && b.shock_kind == 0)
+            if (!b.disabled && !b.broken && !b.is_virtual && !b.is_rope && !b.is_support && b.shock_kind == 0)
             { node_active_beams_[b.n1]++; node_active_beams_[b.n2]++; }
         for (W& w : wheels_) { w.speed = 0; w.avg_speed = 0; w.last_retorque = 0; w.last_torque = 0; w.torque = 0; w.detached = false; }
         for (auto& cs : cmd_states_) cs = CmdState{};
@@ -1676,7 +1675,7 @@ public:
             if (!n.immovable)
             {
                 n.vel += n.force * (1.0f / n.mass) * dt;
-                if (spawn_settle_ticks_ > 20) n.vel = n.vel * 0.96f;
+                if (spawn_settle_ticks_ > 250) n.vel = n.vel * 0.995f;
                 n.pos += n.vel * dt;
             }
             bx0 = std::fmin(bx0, n.pos.x); by0 = std::fmin(by0, n.pos.y); bz0 = std::fmin(bz0, n.pos.z);
