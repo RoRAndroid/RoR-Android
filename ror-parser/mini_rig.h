@@ -948,7 +948,13 @@ public:
         if (total_mass_ < 100.0f) total_mass_ = 1000.0f;
         shocks_ = m.shocks;
         speedo_max_kph_ = m.speedo_max_kph > 1.0f ? m.speedo_max_kph : 140.0f;
-        air_intake_node_ = (m.cam_center >= 0 && m.cam_center < (int)nodes_.size()) ? m.cam_center : 0;
+        if (m.cam_center >= 0 && m.cam_center < (int)nodes_.size()) air_intake_node_ = m.cam_center;
+        else {
+            int topN = 0; float topY = -1e9f;
+            for (int ni = 0; ni < (int)nodes_.size(); ni++)
+                if (!nodes_[ni].tyre && !nodes_[ni].rim && nodes_[ni].pos.y > topY) { topY = nodes_[ni].pos.y; topN = ni; }
+            air_intake_node_ = topN;
+        }
         std::vector<int> beamRemap(m.beams.size(), -1);
         for (size_t bi = 0; bi < m.beams.size(); bi++)
         {
@@ -1687,7 +1693,8 @@ public:
                 if (!hasBuoyCabs)
                 {
                     float sub = std::fmin(1.0f, std::fmax(0.0f, (waterY - n.pos.y) / 0.35f));
-                    n.force -= n.vel * (12.0f * speed * sub);
+                    float wDrag = std::fmin(12.0f * speed * sub, 0.35f * n.mass / dt);
+                    n.force -= n.vel * wDrag;
                     n.force.y += n.buoyancy * sub;
                 }
             }
@@ -2040,7 +2047,7 @@ public:
         tyre_slip_avg_ = tyre_slip_avg_ * 0.992f + step_tyre_slip_ * 0.008f;
         step_tyre_slip_ = 0.0f;
         step_counter_++;
-        if (has_eng_) { bool subEng = useWater && !nodes_.empty() && air_intake_node_ >= 0 && air_intake_node_ < (int)nodes_.size() && nodes_[air_intake_node_].pos.y < waterY - 0.08f; eng_.setSubmerged(subEng); driveInputs(dt); calcDifferentials(dt); calcWheels(dt); eng_.update(dt, (step_counter_ % 33) == 0); }
+        if (has_eng_) { bool subEng = useWater && !isBoat() && !hasBuoyCabs && !nodes_.empty() && air_intake_node_ >= 0 && air_intake_node_ < (int)nodes_.size() && nodes_[air_intake_node_].pos.y < waterY - 0.15f; eng_.setSubmerged(subEng); driveInputs(dt); calcDifferentials(dt); calcWheels(dt); eng_.update(dt, (step_counter_ % 33) == 0); }
         else applyWheels(dt);
         if (!wings_.empty() || !airbrakes_.empty() || !aeroprops_.empty() || !turbojets_.empty() || !screwprops_.empty() || hasBuoyCabs)
             stepAeroAndMarine(dt, useWater ? waterY : -1e9f, useWater);
@@ -3586,7 +3593,7 @@ private:
             }
             w.speed = spd / (float)num;
             if (w.radius > 0.01f) w.net_rp += (w.speed / w.radius) * dt;
-            w.avg_speed = w.avg_speed * 0.99f + w.speed * 0.1f;
+            w.avg_speed = w.avg_speed * 0.90f + w.speed * 0.10f;
             speed_sum += std::fabs(w.speed); speed_cnt++;
             if (w.prop == 1)
             {
@@ -3853,6 +3860,7 @@ inline void CollideVehicles(RigSim& A, RigSim& B, ActorPairCache& cache, bool re
 
     auto collideCabs = [&](RigSim& CabOwner, RigSim& NodeOwner) {
         auto& nC = CabOwner.nodesMut(); auto& nN = NodeOwner.nodesMut();
+        V3 cabCtr{(CabOwner.minX + CabOwner.maxX) * 0.5f, (CabOwner.minY + CabOwner.maxY) * 0.5f, (CabOwner.minZ + CabOwner.maxZ) * 0.5f};
         for (const auto& tr : CabOwner.submeshTris())
         {
             if (!tr.contact || tr.n0 < 0 || tr.n1 < 0 || tr.n2 < 0) continue;
@@ -3866,6 +3874,8 @@ inline void CollideVehicles(RigSim& A, RigSim& B, ActorPairCache& cache, bool re
             float crl = std::sqrt(dot(cr, cr));
             if (crl < 1e-5f) continue;
             V3 nrm = cr * (1.0f / crl);
+            V3 triCtr = (a + b + c) * (1.0f / 3.0f);
+            if (dot(triCtr - cabCtr, nrm) < -0.02f) nrm = nrm * -1.0f;
             float d00 = dot(ab, ab), d01 = dot(ab, ac), d11 = dot(ac, ac), den = d00 * d11 - d01 * d01;
             if (std::fabs(den) < 1e-8f) continue;
             V3 triVel = (nC[tr.n0].vel + nC[tr.n1].vel + nC[tr.n2].vel) * (1.0f / 3.0f);
@@ -3875,7 +3885,7 @@ inline void CollideVehicles(RigSim& A, RigSim& B, ActorPairCache& cache, bool re
                 if (nd.pos.x < tx0 || nd.pos.x > tx1 || nd.pos.y < ty0 || nd.pos.y > ty1 || nd.pos.z < tz0 || nd.pos.z > tz1) continue;
                 V3 ap = nd.pos - a;
                 float dist = dot(ap, nrm);
-                if (dist > 0.14f || dist < -0.24f) continue;
+                if (dist > 0.14f || dist < -0.22f) continue;
                 V3 proj = ap - nrm * dist;
                 float d20 = dot(proj, ab), d21 = dot(proj, ac);
                 float u = (d11 * d20 - d01 * d21) / den, v = (d00 * d21 - d01 * d20) / den;

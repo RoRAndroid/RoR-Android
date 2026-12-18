@@ -2750,7 +2750,7 @@ bool Game::spawnVehicle(size_t index, bool addToScene, rorai::AIMode aiMode, int
     a.sim.course = cfg_.enableCourse;
     a.sim.drag_mode = cfg_.rorDrag ? mini::RigSim::DRAG_ROR : mini::RigSim::DRAG_AREA;
     a.sim.steer_mode = (mini::RigSim::SteerMode)cfg_.steerMode;
-    float spawnY = terrain_.loaded ? (onFoot_ ? (bobY_ + 2.5f) : (addToScene ? (tgtY_ + 3.0f) : terrain_.startY)) : -1e9f;
+    float spawnY = terrain_.loaded ? (onFoot_ ? (bobY_ + 2.5f) : (addToScene ? (tgtY_ + 1.2f) : terrain_.startY)) : -1e9f;
     a.sim.init(a.model, terrain_.loaded ? &terrain_.field : nullptr, spawnX, spawnZ, cfg_.spawnEngineOn, terrain_.loaded ? terrain_.startYaw : 0.0f, spawnY);
     auto loadAfl = [&](const std::string& af) {
         if (af.empty()) return;
@@ -2899,6 +2899,7 @@ void Game::initRaceGates()
 bool Game::saveGameState()
 {
     std::string dir = !writableTerrainsDir_.empty() ? writableTerrainsDir_ : (!writableModsDir_.empty() ? writableModsDir_ : (dirs_.empty() ? "." : dirs_[0]));
+    mkdir(dir.c_str(), 0777);
     std::string path = dir + "/quicksave.rorsave";
     std::ofstream f(path, std::ios::out | std::ios::trunc);
     if (!f) { status_ = "Save failed: cannot write " + path; return false; }
@@ -2978,6 +2979,9 @@ bool Game::loadGameState()
         if (!spawnVehicle((size_t)ei, si > 0, rorai::AI_OFF, skIdx, sa.sec)) continue;
         Actor& act = actors_.back();
         act.gearMode = sa.gm;
+        if (act.sim.hasEngine() && !sa.cont && act.sim.engineContact()) act.sim.toggleContact();
+        if (act.sim.hasEngine() && !sa.run && act.sim.engineRunning()) act.sim.quickStartEngine();
+        while (act.sim.headlightMode() != (sa.hl % 3)) act.sim.toggleHeadlights();
         auto& nds = act.sim.nodesMut();
         for (size_t i=0; i<nds.size() && i*6+5<sa.npos.size(); i++) {
             nds[i].pos = {sa.npos[i*6], sa.npos[i*6+1], sa.npos[i*6+2]};
