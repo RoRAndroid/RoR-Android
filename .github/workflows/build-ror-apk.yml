@@ -16,6 +16,8 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Install tools and header-only deps
         run: sudo apt-get update && sudo apt-get install -y ninja-build zip libogre-1.12-dev libfmt-dev libois-dev angelscript-dev
