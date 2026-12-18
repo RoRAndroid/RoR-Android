@@ -242,6 +242,44 @@ std::string SanitizeAscii(const std::string& s)
     return out;
 }
 
+struct BtnSwatch { float br, bg, bb, ar, ag, ab; const char* en; const char* ru; };
+static constexpr int kNumBtnSwatches = 12;
+static const BtnSwatch kBtnSwatches[kNumBtnSwatches] = {
+    {0.15f, 0.19f, 0.24f, 0.46f, 0.55f, 0.68f, "Default", "Станд."},
+    {0.10f, 0.34f, 0.22f, 0.24f, 0.88f, 0.52f, "Emerald", "Изумруд"},
+    {0.38f, 0.12f, 0.16f, 0.94f, 0.30f, 0.36f, "Crimson", "Красный"},
+    {0.38f, 0.24f, 0.08f, 0.96f, 0.62f, 0.18f, "Amber",   "Янтарь"},
+    {0.10f, 0.26f, 0.36f, 0.28f, 0.82f, 0.96f, "Cyan",    "Голубой"},
+    {0.12f, 0.20f, 0.38f, 0.34f, 0.62f, 0.98f, "Blue",    "Синий"},
+    {0.26f, 0.13f, 0.38f, 0.76f, 0.42f, 0.98f, "Violet",  "Фиолет."},
+    {0.36f, 0.11f, 0.26f, 0.95f, 0.34f, 0.68f, "Pink",    "Розовый"},
+    {0.35f, 0.29f, 0.06f, 0.96f, 0.82f, 0.22f, "Gold",    "Золото"},
+    {0.18f, 0.34f, 0.08f, 0.56f, 0.94f, 0.24f, "Lime",    "Лайм"},
+    {0.07f, 0.08f, 0.11f, 0.32f, 0.36f, 0.44f, "Stealth", "Тёмный"},
+    {0.30f, 0.34f, 0.40f, 0.86f, 0.90f, 0.96f, "Frost",   "Светлый"}
+};
+static const int kThemeStyleMap[7][7] = {
+    {0, 1, 2, 3, 4, 5, 2},
+    {0, 0, 0, 0, 0, 0, 0},
+    {10, 4, 7, 6, 4, 5, 7},
+    {10, 1, 2, 8, 2, 3, 2},
+    {10, 9, 3, 8, 1, 1, 2},
+    {6, 4, 7, 6, 5, 6, 2},
+    {10, 10, 10, 10, 10, 10, 2}
+};
+const char* BtnThemeName(int th, bool ru)
+{
+    static const char* en[8] = {"Vivid", "Classic", "Cyber", "Racing", "Forest", "Purple", "Stealth", "Custom"};
+    static const char* r[8]  = {"Яркая", "Класс.", "Кибер", "Гоночн.", "Лесная", "Фиолет.", "Тёмная", "Своя"};
+    return (ru ? r : en)[th & 7];
+}
+const char* BtnTextColName(int tc, bool ru)
+{
+    static const char* en[5] = {"White", "Cyan", "Gold", "Green", "Pink"};
+    static const char* r[5]  = {"Белый", "Голубой", "Золотой", "Зелёный", "Розовый"};
+    return (ru ? r : en)[(tc >= 0 && tc < 5) ? tc : 0];
+}
+
 const char* KeyActionName(int a)
 {
     static const char* kNames[Game::KA_COUNT] = {
@@ -364,6 +402,7 @@ void Game::loadSettings()
         std::ifstream f(d + "/ror_settings.cfg");
         if (!f) continue;
         std::string line;
+        bool hasBtnTheme = false;
         while (std::getline(f, line))
         {
             size_t eq = line.find('=');
@@ -391,20 +430,28 @@ void Game::loadSettings()
             else if (k == "hudPreset") cfg_.hudPreset = std::min(3, std::max(0, std::atoi(v.c_str())));
             else if (k.rfind("hud_", 0) == 0)
             {
-                int pi = -1, si = -1; float cx = 0.5f, cy = 0.5f, sc = 1.0f;
+                int pi = -1, si = -1, cidx = 0; float cx = 0.5f, cy = 0.5f, sc = 1.0f;
+                int nf = std::sscanf(v.c_str(), "%f,%f,%f,%d", &cx, &cy, &sc, &cidx);
                 if (std::sscanf(k.c_str() + 4, "%d_%d", &pi, &si) == 2 &&
-                    pi >= 0 && pi < 4 && si >= 0 && si < HS_COUNT &&
-                    std::sscanf(v.c_str(), "%f,%f,%f", &cx, &cy, &sc) == 3)
+                    pi >= 0 && pi < 4 && si >= 0 && si < HS_COUNT && nf >= 3)
                 {
                     cfg_.hudPresets[pi][si].custom = true;
                     cfg_.hudPresets[pi][si].cx = std::min(0.98f, std::max(0.02f, cx));
                     cfg_.hudPresets[pi][si].cy = std::min(0.98f, std::max(0.02f, cy));
                     cfg_.hudPresets[pi][si].scale = std::min(2.2f, std::max(0.45f, sc));
+                    cfg_.hudPresets[pi][si].colorIdx = std::max(0, std::min(kNumBtnSwatches, cidx));
                 }
             }
             else if (k == "course") cfg_.enableCourse = (std::atoi(v.c_str()) != 0);
             else if (k == "rorDrag") cfg_.rorDrag = (std::atoi(v.c_str()) != 0);
             else if (k == "vividTheme") cfg_.vividTheme = (std::atoi(v.c_str()) != 0);
+            else if (k == "btnTheme") { cfg_.btnTheme = std::max(0, std::min(7, std::atoi(v.c_str()))); hasBtnTheme = true; }
+            else if (k == "btnTextCol") cfg_.btnTextColor = std::max(0, std::min(4, std::atoi(v.c_str())));
+            else if (k == "btnStyleCol") {
+                int scs[7]{};
+                if (std::sscanf(v.c_str(), "%d,%d,%d,%d,%d,%d,%d", &scs[0],&scs[1],&scs[2],&scs[3],&scs[4],&scs[5],&scs[6]) == 7)
+                    for (int i = 0; i < 7; i++) cfg_.styleColors[i] = std::max(0, std::min(kNumBtnSwatches - 1, scs[i]));
+            }
             else if (k == "enableSound") cfg_.enableSound = (std::atoi(v.c_str()) != 0);
             else if (k == "menuMusic") cfg_.menuMusic = (std::atoi(v.c_str()) != 0);
             else if (k == "lang") cfg_.langRu = (v == "ru" || v == "1");
@@ -430,6 +477,10 @@ void Game::loadSettings()
                 int idx = std::atoi(k.c_str() + 5), kc = std::atoi(v.c_str());
                 if (idx >= 0 && idx < KA_COUNT && kc > 0 && kc < 256) cfg_.keyBinds[idx] = kc;
             }
+        }
+        if (!hasBtnTheme) {
+            cfg_.btnTheme = cfg_.vividTheme ? 0 : 1;
+            for (int i = 0; i < 7; i++) cfg_.styleColors[i] = kThemeStyleMap[cfg_.btnTheme][i];
         }
         return;
     }
@@ -464,6 +515,9 @@ void Game::saveSettings() const
           << "course=" << (cfg_.enableCourse ? 1 : 0) << "\n"
           << "rorDrag=" << (cfg_.rorDrag ? 1 : 0) << "\n"
           << "vividTheme=" << (cfg_.vividTheme ? 1 : 0) << "\n"
+          << "btnTheme=" << cfg_.btnTheme << "\n"
+          << "btnTextCol=" << cfg_.btnTextColor << "\n"
+          << "btnStyleCol=" << cfg_.styleColors[0]<<","<<cfg_.styleColors[1]<<","<<cfg_.styleColors[2]<<","<<cfg_.styleColors[3]<<","<<cfg_.styleColors[4]<<","<<cfg_.styleColors[5]<<","<<cfg_.styleColors[6] << "\n"
           << "enableSound=" << (cfg_.enableSound ? 1 : 0) << "\n"
           << "menuMusic=" << (cfg_.menuMusic ? 1 : 0) << "\n"
           << "lang=" << (cfg_.langRu ? "ru" : "en") << "\n"
@@ -488,7 +542,7 @@ void Game::saveSettings() const
         for (int pi = 0; pi < 4; pi++)
             for (int si = 0; si < HS_COUNT; si++)
                 if (cfg_.hudPresets[pi][si].custom)
-                    f << "hud_" << pi << "_" << si << "=" << cfg_.hudPresets[pi][si].cx << "," << cfg_.hudPresets[pi][si].cy << "," << cfg_.hudPresets[pi][si].scale << "\n";
+                    f << "hud_" << pi << "_" << si << "=" << cfg_.hudPresets[pi][si].cx << "," << cfg_.hudPresets[pi][si].cy << "," << cfg_.hudPresets[pi][si].scale << "," << cfg_.hudPresets[pi][si].colorIdx << "\n";
         if (f.good()) return;
     }
 }
@@ -2806,7 +2860,7 @@ bool Game::spawnVehicle(size_t index, bool addToScene, rorai::AIMode aiMode, int
     cursorX_ = W_ * 0.5f; cursorY_ = H_ * 0.45f;
     float fx, fz; cur.sim.forward(fx, fz);
     chaseYaw_ = std::atan2(fz, fx); camYaw_ = 0; camPitch_ = 0.35f; camSmoothInit_ = false;
-    camDist_ = 8.0f;
+    camDist_ = 9.5f;
     state_ = DRIVE;
 
     char b[220];
@@ -3268,8 +3322,8 @@ void Game::layout()
 
         if (editHudMode_)
         {
-            float th = 26 * sc_, gap = 5 * sc_, tw = std::min(84.0f * sc_, (W_ - 2 * m - gap * 4) / 5.0f);
-            float totW = tw * 5 + gap * 4;
+            float th = 26 * sc_, gap = 4 * sc_, tw = std::min(74.0f * sc_, (W_ - 2 * m - gap * 5) / 5.65f);
+            float totW = tw * 5.65f + gap * 5;
             float tx = (W_ - totW) * 0.5f, ty = row3y + topH + 6 * sc_;
             editHudBarY_ = ty;
             static const char* pNames[4] = {"PRESET: DEF", "PRESET: P1", "PRESET: P2", "PRESET: P3"};
@@ -3279,9 +3333,11 @@ void Game::layout()
             tx += tw * 0.85f + gap;
             btns_.push_back({{tx, ty, tw * 0.85f, th}, "SIZE +", B_HUD_SZ_P, ST_DEFAULT});
             tx += tw * 0.85f + gap;
-            btns_.push_back({{tx, ty, tw * 0.9f, th}, "RESET", B_HUD_RESET, ST_DANGER});
-            tx += tw * 0.9f + gap;
-            btns_.push_back({{tx, ty, tw * 1.0f, th}, "SAVE", B_HUD_DONE, ST_GAS});
+            btns_.push_back({{tx, ty, tw * 0.90f, th}, "COLOR", B_HUD_COLOR, ST_HAND});
+            tx += tw * 0.90f + gap;
+            btns_.push_back({{tx, ty, tw * 0.90f, th}, "RESET", B_HUD_RESET, ST_DANGER});
+            tx += tw * 0.90f + gap;
+            btns_.push_back({{tx, ty, tw * 1.00f, th}, "SAVE", B_HUD_DONE, ST_GAS});
         }
         else if (showCtrlPanel_ && act)
         {
@@ -3621,6 +3677,25 @@ void Game::layout()
                 addGT(9, B_SET_TOD, cfg_.timeOfDay==0?(ru?"ДЕНЬ":"DAY"):(cfg_.timeOfDay==1?(ru?"ЗАКАТ":"DUSK"):(ru?"НОЧЬ":"NIGHT")));
                 char spb[16]; std::snprintf(spb,sizeof(spb),"%.0fx",cfg_.timeSpeed); addGT(10, B_TIME_SPD, spb);
             }
+            else if (showColorMenu_)
+            {
+                btns_.push_back({{m, listTop, 110*sc_, 32*sc_}, TrStr(ru,"< BACK","< НАЗАД"), B_COL_BACK, ST_DEFAULT});
+                btns_.push_back({{W_ - m - 110*sc_, listTop, 110*sc_, 32*sc_}, TrStr(ru,"RESET","СБРОС"), B_COL_RESET, ST_DANGER});
+                float cTop = listTop + 38*sc_, maxScroll = std::max(0.f, 9.f*rowH - std::max(1.f, listBottom - cTop));
+                scroll_ = std::min(std::max(scroll_, 0.f), maxScroll);
+                float bw = 44*sc_, bh2 = 25*sc_, rx = W_ - m - bw*2 - 12*sc_;
+                auto addCTog = [&](int i, int id, const std::string& l, int stl) {
+                    float y = cTop + i*rowH - scroll_;
+                    if (y < cTop - 1 || y + (rowH - 4*sc_) > listBottom + 1) return;
+                    btns_.push_back({{rx, y + 2.5f*sc_, bw*2 + 8*sc_, bh2}, l, id, stl});
+                };
+                addCTog(0, B_COL_THEME, BtnThemeName(cfg_.btnTheme, ru), ST_ACCENT);
+                for (int st = 0; st < 7; st++) {
+                    int ci = (cfg_.btnTheme == 7) ? cfg_.styleColors[st] : kThemeStyleMap[std::max(0, std::min(6, cfg_.btnTheme))][st];
+                    addCTog(1 + st, B_COL_ST_BASE + st, (ru ? kBtnSwatches[ci].ru : kBtnSwatches[ci].en), st);
+                }
+                addCTog(8, B_COL_TEXT, BtnTextColName(cfg_.btnTextColor, ru), ST_DEFAULT);
+            }
             else
             {
                 float maxScroll = std::max(0.0f, (30 * rowH + 64 * sc_) - (listBottom - listTop));
@@ -3646,7 +3721,7 @@ void Game::layout()
                 addToggle(6, B_SET_SLOWMO, cfg_.autoSlowMo ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
                 addToggle(7, B_SET_OBS, cfg_.enableCourse ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
                 addToggle(8, B_SET_DRAG, cfg_.rorDrag ? "ROR" : "AREA");
-                addToggle(9, B_SET_THEME, cfg_.vividTheme ? (ru ? "ЯРКИЕ" : "VIVID") : (ru ? "КЛАСС." : "CALM"));
+                addToggle(9, B_SET_THEME, ru ? "ЦВЕТА" : "COLORS");
                 addToggle(10, B_SET_SOUND, cfg_.enableSound ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "MUTED"));
                 addToggle(11, B_SET_ENG_SPAWN, cfg_.spawnEngineOn ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
                 addToggle(12, B_SET_KBD, cfg_.enableKeyboard ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
@@ -3847,14 +3922,15 @@ void Game::buttonPressed(int id)
     case B_RESCAN: rescan(true); break;
     case B_PERM: if (requestStorage) requestStorage(); break;
 
-    case B_TAB_VEH:   activeInputReq_ = 0; menuTab_ = TAB_VEHICLES; showBindsMenu_ = false; showGfxMenu_ = false; captureBindIdx_ = -1; scroll_ = 0; break;
-    case B_TAB_MAPS:  activeInputReq_ = 0; menuTab_ = TAB_MAPS; showBindsMenu_ = false; showGfxMenu_ = false; captureBindIdx_ = -1; scroll_ = 0; break;
-    case B_TAB_MULTI: activeInputReq_ = 0; 
-        menuTab_ = TAB_MULTI; showBindsMenu_ = false; showGfxMenu_ = false; captureBindIdx_ = -1; scroll_ = 0;
+    case B_TAB_VEH:   activeInputReq_ = 0; menuTab_ = TAB_VEHICLES; showBindsMenu_ = false; showGfxMenu_ = false; showColorMenu_ = false; captureBindIdx_ = -1; scroll_ = 0; break;
+    case B_TAB_MAPS:  activeInputReq_ = 0; menuTab_ = TAB_MAPS; showBindsMenu_ = false; showGfxMenu_ = false; showColorMenu_ = false; captureBindIdx_ = -1; scroll_ = 0; break;
+    case B_TAB_MULTI: activeInputReq_ = 0;
+        menuTab_ = TAB_MULTI; showBindsMenu_ = false; showGfxMenu_ = false; showColorMenu_ = false; captureBindIdx_ = -1; scroll_ = 0;
         if (net_.servers_.empty() && !net_.listBusy()) net_.refreshServers();
         break;
     case B_TAB_REPO:
-        menuTab_ = TAB_REPO; showBindsMenu_ = false; showGfxMenu_ = false; captureBindIdx_ = -1; scroll_ = 0;
+        menuTab_ = TAB_REPO; showBindsMenu_ = false; showGfxMenu_ = false; showColorMenu_ = false; captureBindIdx_ = -1;
+        scroll_ = repo_.inDetail() ? 0.0f : repoListScroll_;
         if (!repo_.loaded() && !repo_.busy()) repo_.refreshList();
         break;
     case B_TAB_SET:   activeInputReq_ = 0; menuTab_ = TAB_SETTINGS; captureBindIdx_ = -1; scroll_ = 0; break;
@@ -3884,12 +3960,12 @@ void Game::buttonPressed(int id)
     case B_MP_COL: cfg_.mpCollisions = !cfg_.mpCollisions; saveSettings(); break;
     case B_CHAT_TOG: chatTimer_ = 8.0f; activeInputReq_ = 7; inputFocusNonce_++; break;
     case B_SPAWN_MODE: spawnMode_ = (spawnMode_ + 1) % 4; break;
-    case B_REPO_REF: repo_.closeDetail(); repo_.refreshList(); scroll_ = 0; break;
-    case B_REPO_CAT: repo_.cycleCategory(); scroll_ = 0; break;
-    case B_REPO_SORT: repo_.cycleSort(); scroll_ = 0; break;
+    case B_REPO_REF: repo_.closeDetail(); repo_.refreshList(); scroll_ = 0; repoListScroll_ = 0; break;
+    case B_REPO_CAT: repo_.cycleCategory(); scroll_ = 0; repoListScroll_ = 0; break;
+    case B_REPO_SORT: repo_.cycleSort(); scroll_ = 0; repoListScroll_ = 0; break;
     case B_REPO_SRCH: activeInputReq_ = 6; inputFocusNonce_++; break;
-    case B_REPO_CLR: repo_.search_.clear(); repo_.applyFilterAndSort(); scroll_ = 0; repoSearchRev_++; break;
-    case B_REPO_BACK: repo_.closeDetail(); scroll_ = 0; break;
+    case B_REPO_CLR: repo_.search_.clear(); repo_.applyFilterAndSort(); scroll_ = 0; repoListScroll_ = 0; repoSearchRev_++; break;
+    case B_REPO_BACK: repo_.closeDetail(); if (!repo_.inDetail()) scroll_ = repoListScroll_; break;
     case B_AI_TOG:
         if (!actors_.empty())
         {
@@ -3943,7 +4019,20 @@ void Game::buttonPressed(int id)
         break;
     case B_SET_OBS: cfg_.enableCourse = !cfg_.enableCourse; saveSettings(); break;
     case B_SET_DRAG: cfg_.rorDrag = !cfg_.rorDrag; saveSettings(); break;
-    case B_SET_THEME: cfg_.vividTheme = !cfg_.vividTheme; saveSettings(); break;
+    case B_SET_THEME: showColorMenu_ = true; showBindsMenu_ = false; showGfxMenu_ = false; scroll_ = 0; break;
+    case B_COL_BACK: showColorMenu_ = false; scroll_ = 0; break;
+    case B_COL_RESET:
+        cfg_.btnTheme = 0; cfg_.vividTheme = true; cfg_.btnTextColor = 0;
+        for (int i = 0; i < 7; i++) cfg_.styleColors[i] = kThemeStyleMap[0][i];
+        saveSettings();
+        break;
+    case B_COL_THEME:
+        cfg_.btnTheme = (cfg_.btnTheme + 1) % 7;
+        cfg_.vividTheme = (cfg_.btnTheme != 1);
+        for (int i = 0; i < 7; i++) cfg_.styleColors[i] = kThemeStyleMap[cfg_.btnTheme][i];
+        saveSettings();
+        break;
+    case B_COL_TEXT: cfg_.btnTextColor = (cfg_.btnTextColor + 1) % 5; saveSettings(); break;
     case B_SET_SOUND: cfg_.enableSound = !cfg_.enableSound; sound_.setEnabled(cfg_.enableSound); saveSettings(); break;
     case B_SET_MENUMUSIC: cfg_.menuMusic = !cfg_.menuMusic; sound_.setMenuMusicEnabled(cfg_.menuMusic); saveSettings(); break;
     case B_SET_LANG: cfg_.langRu = !cfg_.langRu; saveSettings(); break;
@@ -4045,6 +4134,27 @@ void Game::buttonPressed(int id)
         cfg_.hudPreset = (cfg_.hudPreset + 1) % 4;
         saveSettings();
         break;
+    case B_HUD_COLOR:
+        if (editHudSel_ >= 0 && editHudSel_ < HS_COUNT)
+        {
+            if (cfg_.hudPreset == 0) cfg_.hudPreset = 1;
+            int p = cfg_.hudPreset;
+            auto& hc = cfg_.hudPresets[p][editHudSel_];
+            if (!hc.custom)
+            {
+                for (const Btn& bt : btns_)
+                {
+                    if (btnIdToHudSlot(bt.id) == editHudSel_)
+                    {
+                        hc.cx = (bt.r.x + bt.r.w * 0.5f) / (float)W_;
+                        hc.cy = (bt.r.y + bt.r.h * 0.5f) / (float)H_;
+                        hc.scale = 1.0f; hc.custom = true; break;
+                    }
+                }
+            }
+            if (hc.custom) hc.colorIdx = (hc.colorIdx + 1) % (kNumBtnSwatches + 1);
+        }
+        break;
     case B_HUD_SZ_M:
     case B_HUD_SZ_P:
         if (editHudSel_ >= 0 && editHudSel_ < HS_COUNT)
@@ -4132,7 +4242,18 @@ void Game::buttonPressed(int id)
         if (!actors_.empty()) { std::vector<mini::RigSim*> s; for (auto& a : actors_) s.push_back(&a.sim); mini::ToggleRopes(s, activeActor_); }
         break;
     default:
-        if (id >= B_REPO_DL_BASE && id < B_REPO_DL_BASE + 20)
+        if (id >= B_COL_ST_BASE && id < B_COL_ST_BASE + 7)
+        {
+            int st = id - B_COL_ST_BASE;
+            if (cfg_.btnTheme != 7) {
+                int pt = std::max(0, std::min(6, cfg_.btnTheme));
+                for (int i = 0; i < 7; i++) cfg_.styleColors[i] = kThemeStyleMap[pt][i];
+                cfg_.btnTheme = 7; cfg_.vividTheme = true;
+            }
+            cfg_.styleColors[st] = (cfg_.styleColors[st] + 1) % kNumBtnSwatches;
+            saveSettings();
+        }
+        else if (id >= B_REPO_DL_BASE && id < B_REPO_DL_BASE + 20)
         {
             int fi = id - B_REPO_DL_BASE;
             bool isMap = repo_.isSelectedTerrain();
@@ -4309,7 +4430,7 @@ void Game::touch(int id, int action, float x, float y)
             {
                 if (!b.r.hit(x, y)) continue;
                 if (b.id == B_HUD_PRESET || b.id == B_HUD_SZ_M || b.id == B_HUD_SZ_P ||
-                    b.id == B_HUD_RESET || b.id == B_HUD_DONE)
+                    b.id == B_HUD_COLOR || b.id == B_HUD_RESET || b.id == B_HUD_DONE)
                 { t.owner = 1; t.btn = b.id; break; }
                 int sl = btnIdToHudSlot(b.id);
                 if (sl >= 0)
@@ -4481,7 +4602,7 @@ void Game::touch(int id, int action, float x, float y)
                 float listBottom = H_ - 72 * sc_;
                 int row = (int)((y - listTop + scroll_) / rowH);
                 if (y >= listTop && y <= listBottom && row >= 0 && row < (int)repo_.filtered_.size())
-                { scroll_ = 0; repo_.openResource(repo_.filtered_[row], dirs_); }
+                { repoListScroll_ = scroll_; scroll_ = 0; repo_.openResource(repo_.filtered_[row], dirs_); }
             }
             else if (menuTab_ == TAB_MULTI && mpSubTab_ == 0 && !net_.listBusy() && net_.state() == rornet::NetClient::ST_OFFLINE)
             {
@@ -4563,7 +4684,17 @@ bool Game::back()
     {
         showGfxMenu_ = false; scroll_ = 0; return true;
     }
+    if (state_ == MENU && menuTab_ == TAB_SETTINGS && showColorMenu_)
+    {
+        showColorMenu_ = false; scroll_ = 0; return true;
+    }
     if (state_ == MENU && activeInputReq_ > 0) { activeInputReq_ = 0; return true; }
+    if (state_ == MENU && menuTab_ == TAB_REPO && repo_.inDetail())
+    {
+        repo_.closeDetail();
+        if (!repo_.inDetail()) scroll_ = repoListScroll_;
+        return true;
+    }
     if (state_ == MENU && menuTab_ != TAB_VEHICLES) { menuTab_ = TAB_VEHICLES; return true; }
     return false;
 }
@@ -4790,18 +4921,22 @@ void Game::drawButton(const Btn& b, bool pressed, bool active)
     float baseA = (state_ == DRIVE) ? cfg_.btnOpacity : 0.88f;
     float fillA = pressed ? std::min(0.95f, baseA + 0.22f) : (active ? std::min(0.92f, baseA + 0.12f) : baseA * 0.80f);
 
-    float br = 0.15f, bg = 0.19f, bb = 0.24f;
-    float ar = 0.46f, ag = 0.55f, ab = 0.68f;
-    if (cfg_.vividTheme || state_ == MENU) switch (b.style)
-    {
-    case ST_GAS:    br = 0.10f; bg = 0.34f; bb = 0.22f; ar = 0.24f; ag = 0.88f; ab = 0.52f; break;
-    case ST_BRAKE:  br = 0.38f; bg = 0.12f; bb = 0.16f; ar = 0.94f; ag = 0.30f; ab = 0.36f; break;
-    case ST_HAND:   br = 0.38f; bg = 0.24f; bb = 0.08f; ar = 0.96f; ag = 0.62f; ab = 0.18f; break;
-    case ST_GEAR:   br = 0.16f; bg = 0.26f; bb = 0.34f; ar = 0.38f; ag = 0.82f; ab = 0.96f; break;
-    case ST_ACCENT: br = 0.12f; bg = 0.24f; bb = 0.34f; ar = 0.28f; ag = 0.74f; ab = 0.96f; break;
-    case ST_DANGER: br = 0.32f; bg = 0.14f; bb = 0.16f; ar = 0.88f; ag = 0.34f; ab = 0.34f; break;
-    default: break;
+    int st = (b.style >= 0 && b.style < 7) ? b.style : 0;
+    int ci = 0;
+    if (cfg_.btnTheme == 7) ci = cfg_.styleColors[st];
+    else if (cfg_.btnTheme == 1) ci = (state_ == MENU && !(b.id >= B_COL_ST_BASE && b.id < B_COL_ST_BASE + 7)) ? kThemeStyleMap[0][st] : 0;
+    else ci = kThemeStyleMap[std::max(0, std::min(6, cfg_.btnTheme))][st];
+
+    int slot = btnIdToHudSlot(b.id);
+    if (slot < 0 && (b.id == B_SHIFT_DN || b.id == B_SHIFT_UP)) slot = HS_GEAR;
+    if (slot >= 0 && slot < HS_COUNT && (state_ == DRIVE || editHudMode_)) {
+        int p = std::min(3, std::max(0, cfg_.hudPreset));
+        if (cfg_.hudPresets[p][slot].colorIdx > 0 && cfg_.hudPresets[p][slot].colorIdx <= kNumBtnSwatches)
+            ci = cfg_.hudPresets[p][slot].colorIdx - 1;
     }
+    const BtnSwatch& sw = kBtnSwatches[std::max(0, std::min(kNumBtnSwatches - 1, ci))];
+    float br = sw.br, bg = sw.bg, bb = sw.bb;
+    float ar = sw.ar, ag = sw.ag, ab = sw.ab;
     if (pressed || active) { br = br * 0.55f + ar * 0.45f; bg = bg * 0.55f + ag * 0.45f; bb = bb * 0.55f + ab * 0.45f; }
 
     rect(b.r.x + 2 * sc_, b.r.y + 3 * sc_, b.r.w, b.r.h, 0.02f, 0.03f, 0.05f, fillA * 0.65f);
@@ -4818,7 +4953,9 @@ void Game::drawButton(const Btn& b, bool pressed, bool active)
     if (tw > b.r.w - 10 * sc_ && tw > 1.0f) ts *= (b.r.w - 10 * sc_) / tw;
     tw = textWidth(b.label, ts);
     float th = font_.ready() ? (8.2f * ts) : (8.0f * ts);
-    text(b.r.x + (b.r.w - tw) * 0.5f, b.r.y + (b.r.h - th) * 0.5f, b.label, ts, 0.97f, 0.98f, 1.0f, std::min(1.0f, fillA + 0.25f));
+    static const float kTxtCols[5][3] = {{0.97f,0.98f,1.0f},{0.62f,0.95f,1.0f},{1.0f,0.92f,0.52f},{0.64f,1.0f,0.72f},{1.0f,0.72f,0.88f}};
+    const float* tc = kTxtCols[(cfg_.btnTextColor >= 0 && cfg_.btnTextColor < 5) ? cfg_.btnTextColor : 0];
+    text(b.r.x + (b.r.w - tw) * 0.5f, b.r.y + (b.r.h - th) * 0.5f, b.label, ts, tc[0], tc[1], tc[2], std::min(1.0f, fillA + 0.25f));
 }
 
 void Game::drawSettingsTab(float listTop, float listBottom, float m)
@@ -5544,7 +5681,7 @@ void Game::drawScene(double dt)
             float ratio = 1.0f / (std::max(0.001f, (float)dt) * 4.0f);
             float bRad = cur.spawnCamRad;
             float distMin = std::min(std::max(3.5f, bRad * 1.2f), 20.0f);
-            if (!camSmoothInit_) rorCamDist_ = std::max(distMin * 1.6f, bRad * 2.5f + 2.0f);
+            if (!camSmoothInit_) rorCamDist_ = std::max(12.5f, bRad * 3.2f + 2.5f);
             float effDist = std::max(distMin, rorCamDist_);
 
             float ang = targetDir + camYaw_;
@@ -6638,12 +6775,15 @@ void Game::frame(double dt)
             "LEFT", "RIGHT", "GAS", "BRAKE", "GEAR", "HANDBRAKE", "HORN", "CLUTCH",
             "MENU", "RESET", "RESET POS", "SLOW-MO", "CAMERA", "CENTER CAM", "WIRE", "GRAB", "MAP", "CTRL", "CMD"
         };
-        float scVal = 1.0f;
-        if (cfg_.hudPreset > 0 && editHudSel_ >= 0 && editHudSel_ < HS_COUNT && cfg_.hudPresets[cfg_.hudPreset][editHudSel_].custom)
+        float scVal = 1.0f; int cIdx = 0;
+        if (cfg_.hudPreset > 0 && editHudSel_ >= 0 && editHudSel_ < HS_COUNT && cfg_.hudPresets[cfg_.hudPreset][editHudSel_].custom) {
             scVal = cfg_.hudPresets[cfg_.hudPreset][editHudSel_].scale;
-        char tip[128];
-        std::snprintf(tip, sizeof(tip), "Drag buttons to move | Selected: %s (%.1fx)",
-                      (editHudSel_ >= 0 && editHudSel_ < HS_COUNT) ? slNames[editHudSel_] : "?", scVal);
+            cIdx = cfg_.hudPresets[cfg_.hudPreset][editHudSel_].colorIdx;
+        }
+        const char* cLbl = (cIdx > 0 && cIdx <= kNumBtnSwatches) ? kBtnSwatches[cIdx - 1].en : "Auto";
+        char tip[160];
+        std::snprintf(tip, sizeof(tip), "Drag buttons to move | Selected: %s (%.1fx | %s)",
+                      (editHudSel_ >= 0 && editHudSel_ < HS_COUNT) ? slNames[editHudSel_] : "?", scVal, cLbl);
         float tw = textWidth(tip, 1.35f * sc_);
         float tipY = editHudBarY_ + 28 * sc_;
         rect((W_ - tw) * 0.5f - 8 * sc_, tipY, tw + 16 * sc_, 18 * sc_, 0.04f, 0.06f, 0.10f, 0.85f);
