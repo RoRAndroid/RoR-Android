@@ -31,7 +31,7 @@ struct App
     EGLDisplay dpy = EGL_NO_DISPLAY;
     EGLSurface surf = EGL_NO_SURFACE;
     EGLContext ctx = EGL_NO_CONTEXT;
-    bool hasWindow = false, resumed = false;
+    bool hasWindow = false, resumed = false, hasFocus = true;
     int w = 0, h = 0;
     int swapInterval = 1;
     Game game;
@@ -204,15 +204,31 @@ bool initEgl()
 // ---------------------------------------------------------------- события
 void onCmd(android_app* app, int32_t cmd)
 {
+    auto syncAudio = []() { g.game.setAudioPaused(!(g.hasWindow && g.resumed && g.hasFocus)); };
     switch (cmd)
     {
     case APP_CMD_INIT_WINDOW:
-        if (app->window) { g.hasWindow = initEgl(); if (!g.hasWindow) PlatformLog("EGL init failed"); g.game.setAudioPaused(!g.resumed); }
+        if (app->window) { g.hasWindow = initEgl(); if (!g.hasWindow) PlatformLog("EGL init failed"); }
+        syncAudio();
         break;
-    case APP_CMD_TERM_WINDOW: g.hasWindow = false; g.game.setAudioPaused(true); termEgl(); break;
-    case APP_CMD_RESUME: g.resumed = true; if (g.env && g.netCls && g.mSyncSaf) { g.env->CallStaticVoidMethod(g.netCls, g.mSyncSaf, g.app->activity->clazz); clearEx(); } refreshFolders(false); g.game.setAudioPaused(false); break;
-    case APP_CMD_PAUSE: g.resumed = false; g.game.clearKeys(); g.game.setAudioPaused(true); break;
-    case APP_CMD_LOST_FOCUS: g.game.clearKeys(); break;
+    case APP_CMD_TERM_WINDOW:
+        g.hasWindow = false; syncAudio(); termEgl();
+        break;
+    case APP_CMD_RESUME:
+        g.resumed = true;
+        if (g.env && g.netCls && g.mSyncSaf) { g.env->CallStaticVoidMethod(g.netCls, g.mSyncSaf, g.app->activity->clazz); clearEx(); }
+        refreshFolders(false);
+        syncAudio();
+        break;
+    case APP_CMD_PAUSE:
+        g.resumed = false; g.game.clearKeys(); syncAudio();
+        break;
+    case APP_CMD_GAINED_FOCUS:
+        g.hasFocus = true; syncAudio();
+        break;
+    case APP_CMD_LOST_FOCUS:
+        g.hasFocus = false; g.game.clearKeys(); syncAudio();
+        break;
     default: break;
     }
 }
@@ -250,6 +266,9 @@ int32_t onInput(android_app*, AInputEvent* e)
     {
         int kc = AKeyEvent_getKeyCode(e);
         int act = AKeyEvent_getAction(e);
+        if (kc == AKEYCODE_VOLUME_UP || kc == AKEYCODE_VOLUME_DOWN || kc == AKEYCODE_VOLUME_MUTE ||
+            kc == AKEYCODE_POWER || kc == AKEYCODE_HOME || kc == AKEYCODE_APP_SWITCH)
+            return 0;
         if (kc == AKEYCODE_BACK)
         {
             if (act == AKEY_EVENT_ACTION_UP) return g.game.back() ? 1 : 0;

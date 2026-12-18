@@ -405,7 +405,7 @@ public:
         if (!slPlayerObj_) openStream();
     }
 
-    void shutdown()
+    void closeStream()
     {
         SLObjectItf player = nullptr, mixObj = nullptr, engObj = nullptr;
         SLPlayItf playItf = nullptr;
@@ -418,13 +418,26 @@ public:
             playItf = slPlayerPlay_; slPlayerPlay_ = nullptr;
             slBufferQueue_ = nullptr;
             slEngine_ = nullptr;
-            actors_.clear();
-            voices_.clear();
         }
         if (playItf) (*playItf)->SetPlayState(playItf, SL_PLAYSTATE_STOPPED);
         if (player) (*player)->Destroy(player);
         if (mixObj) (*mixObj)->Destroy(mixObj);
         if (engObj) (*engObj)->Destroy(engObj);
+    }
+
+    void reopenStream()
+    {
+        closeStream();
+        std::lock_guard<std::mutex> lk(mtx_);
+        if (!paused_.load()) openStream();
+    }
+
+    void shutdown()
+    {
+        closeStream();
+        std::lock_guard<std::mutex> lk(mtx_);
+        actors_.clear();
+        voices_.clear();
     }
 
     void setEnabled(bool en)
@@ -434,7 +447,34 @@ public:
 
     void setPaused(bool p)
     {
-        paused_.store(p);
+        bool prev = paused_.exchange(p);
+        if (p)
+        {
+            SLPlayItf playItf = nullptr;
+            {
+                std::lock_guard<std::mutex> lk(mtx_);
+                playItf = slPlayerPlay_;
+            }
+            if (playItf) (*playItf)->SetPlayState(playItf, SL_PLAYSTATE_PAUSED);
+        }
+        else if (prev || !slPlayerObj_)
+        {
+            reopenStream();
+        }
+        else
+        {
+            SLPlayItf playItf = nullptr;
+            {
+                std::lock_guard<std::mutex> lk(mtx_);
+                playItf = slPlayerPlay_;
+            }
+            if (playItf)
+            {
+                SLuint32 st = SL_PLAYSTATE_STOPPED;
+                if ((*playItf)->GetPlayState(playItf, &st) != SL_RESULT_SUCCESS || st != SL_PLAYSTATE_PLAYING)
+                    reopenStream();
+            }
+        }
     }
 
     void setDriveActive(bool act)
