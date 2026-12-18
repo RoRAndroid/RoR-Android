@@ -29,8 +29,12 @@ jobs:
           set -o pipefail
           export ANDROID_NDK="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
           if [ -n "$ROR_KEYSTORE_B64" ]; then
-            echo "$ROR_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+            printf '%s' "$ROR_KEYSTORE_B64" | tr -d '[:space:]' | base64 -d > "$RUNNER_TEMP/release.keystore"
             export ROR_KEYSTORE="$RUNNER_TEMP/release.keystore"
+            echo "CI Signing: using persistent ROR_KEYSTORE_B64" | tee -a build.log
+            keytool -list -v -keystore "$ROR_KEYSTORE" -storepass android 2>/dev/null | grep "SHA256:" | tee -a build.log || true
+          else
+            echo "CI Signing WARNING: ROR_KEYSTORE_B64 secret is EMPTY, generating random keystore!" | tee -a build.log
           fi
           sed -i 's/\r$//' ror-app/build_apk.sh
           bash ror-app/build_apk.sh 2>&1 | tee build.log
@@ -54,7 +58,7 @@ jobs:
           [ -z "$VER_CODE" ] && VER_CODE=$(git rev-list --count HEAD 2>/dev/null || echo 1001)
           [ "$VER_CODE" -lt 1000 ] 2>/dev/null && VER_CODE=$((1000 + VER_CODE))
           gh release delete latest --cleanup-tag -y || true
-          gh release create latest ror-android.apk --prerelease \
+          gh release create latest ror-android.apk \
             --title "Latest build v0.${VER_CODE}" \
             --notes "Version: v0.${VER_CODE} | Automatic build of ${GITHUB_SHA::7} (branch ${GITHUB_REF_NAME})"
 

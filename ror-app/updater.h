@@ -117,7 +117,7 @@ public:
             if (!ok || bestUrl.empty() || bestCode == 0)
             {
                 std::string html, herr;
-                if (PlatformHttpGet("https://github.com/RoRAndroid/RoR-Android/releases/latest", html, herr))
+                if (PlatformHttpGet("https://github.com/RoRAndroid/RoR-Android/releases/tag/latest", html, herr))
                 {
                     int hc = ParseVerCodeFromStr(html);
                     if (hc == 0) {
@@ -128,7 +128,7 @@ public:
                     if (hc > bestCode || bestUrl.empty()) {
                         ok = true; err.clear();
                         bestCode = std::max(bestCode, hc);
-                        bestUrl = "https://github.com/RoRAndroid/RoR-Android/releases/latest/download/ror-android.apk";
+                        bestUrl = "https://github.com/RoRAndroid/RoR-Android/releases/download/latest/ror-android.apk";
                         bestApkName = "ror-android.apk";
                         if (bestCode >= 1000) { char vb[32]; std::snprintf(vb, sizeof(vb), "0.%d", bestCode); bestVer = vb; }
                         else bestVer = "latest";
