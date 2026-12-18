@@ -280,6 +280,7 @@ public class NetHelper {
             c.setReadTimeout(30000);
             c.setRequestProperty("User-Agent", "Rigs of Rods Client/2026.01");
             if (cur.contains("api.github.com")) c.setRequestProperty("Accept", "application/vnd.github+json");
+            else if (cur.endsWith(".apk") || cur.contains(".apk?")) c.setRequestProperty("Accept-Encoding", "identity");
             int code = c.getResponseCode();
             if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
                 String loc = c.getHeaderField("Location");

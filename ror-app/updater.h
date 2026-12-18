@@ -114,6 +114,27 @@ public:
                     }
                 }
             }
+            if (!ok || bestUrl.empty() || bestCode == 0)
+            {
+                std::string html, herr;
+                if (PlatformHttpGet("https://github.com/RoRAndroid/RoR-Android/releases/latest", html, herr))
+                {
+                    int hc = ParseVerCodeFromStr(html);
+                    if (hc == 0) {
+                        std::string exHtml, exErr;
+                        if (PlatformHttpGet("https://github.com/RoRAndroid/RoR-Android/releases/expanded_assets/latest", exHtml, exErr))
+                            hc = ParseVerCodeFromStr(exHtml);
+                    }
+                    if (hc > bestCode || bestUrl.empty()) {
+                        ok = true; err.clear();
+                        bestCode = std::max(bestCode, hc);
+                        bestUrl = "https://github.com/RoRAndroid/RoR-Android/releases/latest/download/ror-android.apk";
+                        bestApkName = "ror-android.apk";
+                        if (bestCode >= 1000) { char vb[32]; std::snprintf(vb, sizeof(vb), "0.%d", bestCode); bestVer = vb; }
+                        else bestVer = "latest";
+                    }
+                }
+            }
             {
                 std::lock_guard<std::mutex> lk(mtx_);
                 pendOk_ = ok; pendErr_ = err;

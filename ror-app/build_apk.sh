@@ -149,6 +149,12 @@ cat > "$WORK/AndroidManifest.xml" <<'XML'
             android:authorities="org.rorandroid.drive.apkprovider"
             android:exported="false" android:grantUriPermissions="true" />
     </application>
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:mimeType="application/vnd.android.package-archive" />
+        </intent>
+    </queries>
 </manifest>
 XML
 

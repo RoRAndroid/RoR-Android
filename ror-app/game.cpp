@@ -2900,6 +2900,7 @@ bool Game::saveGameState()
 {
     std::string dir = !writableTerrainsDir_.empty() ? writableTerrainsDir_ : (!writableModsDir_.empty() ? writableModsDir_ : (dirs_.empty() ? "." : dirs_[0]));
     mkdir(dir.c_str(), 0777);
+    mkdir(dir.c_str(), 0777);
     std::string path = dir + "/quicksave.rorsave";
     std::ofstream f(path, std::ios::out | std::ios::trunc);
     if (!f) { status_ = "Save failed: cannot write " + path; return false; }
@@ -2979,6 +2980,9 @@ bool Game::loadGameState()
         if (!spawnVehicle((size_t)ei, si > 0, rorai::AI_OFF, skIdx, sa.sec)) continue;
         Actor& act = actors_.back();
         act.gearMode = sa.gm;
+        if (act.sim.hasEngine() && !sa.cont && act.sim.engineContact()) act.sim.toggleContact();
+        if (act.sim.hasEngine() && !sa.run && act.sim.engineRunning()) act.sim.quickStartEngine();
+        while (act.sim.headlightMode() != (sa.hl % 3)) act.sim.toggleHeadlights();
         if (act.sim.hasEngine() && !sa.cont && act.sim.engineContact()) act.sim.toggleContact();
         if (act.sim.hasEngine() && !sa.run && act.sim.engineRunning()) act.sim.quickStartEngine();
         while (act.sim.headlightMode() != (sa.hl % 3)) act.sim.toggleHeadlights();
@@ -3652,7 +3656,7 @@ void Game::layout()
                 addToggle(16, B_SET_DASH, cfg_.rorDashboard ? (ru ? "ПРИБОРКА" : "ANALOG") : (ru ? "ТЕКСТ" : "COMPACT"));
                 addToggle(17, B_SET_RADIAL, cfg_.radialHud ? (ru ? "РАДИАЛ" : "RADIAL") : (ru ? "КЛАССИКА" : "CLASSIC"));
                 addToggle(18, B_SET_AUTOUPD, cfg_.autoUpdate ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
-                addToggle(19, B_SET_UPD_NOW, updater_.state() == upd::AppUpdater::ST_AVAILABLE ? (ru ? "СКАЧАТЬ" : "DOWNLOAD") : (ru ? "ПРОВЕРИТЬ" : "CHECK"));
+                addToggle(19, B_SET_UPD_NOW, updater_.state() == upd::AppUpdater::ST_READY ? (ru ? "УСТАН." : "INSTALL") : (updater_.state() == upd::AppUpdater::ST_AVAILABLE ? (ru ? "СКАЧАТЬ" : "DOWNLOAD") : ((updater_.state() == upd::AppUpdater::ST_CHECKING || updater_.state() == upd::AppUpdater::ST_DOWNLOADING) ? "..." : (ru ? "ПРОВЕРИТЬ" : "CHECK"))));
                 addToggle(20, B_SET_BINDS, ru ? "НАСТРОИТЬ" : "VIEW / EDIT");
                 addToggle(21, B_SET_HUD_EDIT, ru ? "ИЗМЕНИТЬ" : "CUSTOMIZE");
                 addToggle(22, B_SET_AUTOGEAR, cfg_.classicAutoGear ? (ru ? "1 КНОПКА" : "1-BTN") : "+ / -");
@@ -6575,15 +6579,19 @@ void Game::frame(double dt)
         if (repo_.poll(installedNew) && installedNew) rescan();
     }
     if (!updStartupChecked_ && gfxReady_) { updStartupChecked_ = true; if (cfg_.autoUpdate) updater_.checkNow(); }
+    auto prevUst = updater_.state();
     updater_.poll();
-    if (updater_.state() == upd::AppUpdater::ST_DOWNLOADING)
+    auto curUst = updater_.state();
+    if (curUst == upd::AppUpdater::ST_DOWNLOADING)
     {
         long long cb = 0, tb = 0; PlatformHttpProgress(cb, tb);
         if (tb > 0) status_ = "Update downloading: " + std::to_string((cb * 100) / tb) + "%";
+        else if (cb > 0) status_ = "Update downloading: " + std::to_string(cb / 1024) + " KB";
     }
-    else if (!updater_.msg().empty() && (updater_.state() == upd::AppUpdater::ST_AVAILABLE || updater_.state() == upd::AppUpdater::ST_READY))
+    else if (curUst != prevUst && !updater_.msg().empty())
     {
-        if (menuTab_ == TAB_SETTINGS) status_ = updater_.msg();
+        if (curUst == upd::AppUpdater::ST_AVAILABLE || curUst == upd::AppUpdater::ST_READY || menuTab_ == TAB_SETTINGS)
+            status_ = updater_.msg();
     }
     if (cfg_.timeSpeed > 0.01f) cfg_.timeOfDayHours = std::fmod(cfg_.timeOfDayHours + (float)dt*(cfg_.timeSpeed/3600.f), 24.f);
     if (pendingSpawnIdx_ >= 0 && !mapLoading_.load() && !mapUploading_) {
