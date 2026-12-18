@@ -45,7 +45,7 @@ public:
         KA_GAS = 0, KA_BRAKE, KA_LEFT, KA_RIGHT, KA_HANDBRAKE, KA_PARKBRAKE,
         KA_HORN, KA_STARTER, KA_IGNITION, KA_GEAR_MODE, KA_SHIFT_UP, KA_SHIFT_DN, KA_CLUTCH,
         KA_LIGHTS, KA_BLINK_L, KA_BLINK_R, KA_BLINK_HZ, KA_BEACON,
-        KA_DIFF, KA_TCASE, KA_LINK, KA_CAM, KA_CAM_CTR, KA_NEXT_CAR, KA_WIRE, KA_RESET, KA_GRAB, KA_MAP,
+        KA_DIFF, KA_TCASE, KA_LINK, KA_CAM, KA_CAM_CTR, KA_NEXT_CAR, KA_WIRE, KA_RESET, KA_GRAB, KA_MAP, KA_REPAIR,
         KA_COUNT
     };
 
@@ -119,6 +119,7 @@ private:
         B_SAVE_STATE, B_LOAD_STATE, B_OPEN_ORIG_GITHUB, B_TP_NEXT, B_MENU_BG_NEXT, B_OPEN_GITHUB,
         B_SET_AUTOGEAR, B_SET_DBGHUD, B_SET_CHAR, B_SET_BGBTN, B_SET_REPODIR, B_PICK_SAF, B_SET_RACE_PENALTY,
         B_COL_BACK, B_COL_THEME, B_COL_TEXT, B_COL_TEXT_HEX, B_COL_RESET, B_HUD_COLOR, B_HUD_HEX,
+        B_REP_FWD, B_REP_BACK, B_REP_LEFT, B_REP_RIGHT, B_REP_UP, B_REP_DN, B_REP_ROT_L, B_REP_ROT_R, B_REP_SNAP, B_REP_SPD, B_REP_SOFT, B_REP_LIVE, B_REP_DONE,
         B_COL_ST_BASE = 1450,
         B_COL_HEX_BASE = 1460,
         B_REPO_DL_BASE = 1500,
@@ -193,7 +194,7 @@ private:
                 51, 47, 29, 32, 62, 44,
                 36, 43, 37, 45, 52, 54, 59,
                 42, 55, 56, 76, 41,
-                38, 48, 40, 31, 53, 50, 30, 46, 35, 49
+                38, 48, 40, 31, 53, 50, 30, 46, 35, 49, 67
             };
             for (int i = 0; i < KA_COUNT; i++) keyBinds[i] = def[i];
         }
@@ -277,6 +278,9 @@ private:
     unsigned getRepoThumb(int itemId, const std::string& url);
     void buttonPressed(int id);
     void updateControls();
+    void performRepairReset(bool softOnly);
+    void updateRepairMode(float dt);
+    bool isRepairActive() const { return quickRepairActive_ || liveRepairActive_; }
     void updateAudio(double dt);
 
     void clearActorAssets(Actor& a);
@@ -419,6 +423,10 @@ private:
     std::map<int, Touch> touches_;
     bool keys_[256] = {false};
     bool handbrakeToggle_ = false;
+    bool quickRepairActive_ = false, liveRepairActive_ = false, repairSoftMode_ = false, repairInitDone_ = false;
+    float liveRepairTimer_ = 0.0f;
+    int repairSpeedIdx_ = 1, rposTouchId_ = -1;
+    float rposHoldSec_ = 0.0f; bool rposWasHeld_ = false;
 
     bool showMenuTimeBar_ = false, gfxReady_ = false, topHudCollapsed_ = false;
     bool onFoot_ = false, bobGrounded_ = true;

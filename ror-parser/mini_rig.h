@@ -37,6 +37,8 @@ static inline V3 rotAxisAngle(V3 v, V3 k, float rad) {
 struct ColTri
 {
     V3 a, b, c, n;
+    V3 f0{0,0,0}, f1{0,0,0};
+    bool validFwd = false;
     float minX, maxX, minY, maxY, minZ, maxZ;
 };
 
@@ -113,10 +115,20 @@ struct TerrainField
         colStart.clear(); colItems.clear(); colW = colH = 0;
         if (colTris.empty()) return;
         float x0 = 1e9f, z0 = 1e9f, x1 = -1e9f, z1 = -1e9f;
-        for (const ColTri& t : colTris)
+        for (ColTri& t : colTris)
         {
-            x0 = std::fmin(x0, t.minX); z0 = std::fmin(z0, t.minZ);
-            x1 = std::fmax(x1, t.maxX); z1 = std::fmax(z1, t.maxZ);
+            V3 bx = t.b - t.a, by = t.c - t.a, bz = t.n;
+            float det = dot(bx, cross(by, bz));
+            if (std::fabs(det) > 1e-8f)
+            {
+                float invDet = 1.0f / det;
+                t.f0 = cross(by, bz) * invDet;
+                t.f1 = cross(bz, bx) * invDet;
+                t.validFwd = true;
+            }
+            else t.validFwd = false;
+            x0 = std::fmin(x0, t.minX - 0.1f); z0 = std::fmin(z0, t.minZ - 0.1f);
+            x1 = std::fmax(x1, t.maxX + 0.1f); z1 = std::fmax(z1, t.maxZ + 0.1f);
         }
         colMinX = x0 - 1.0f; colMinZ = z0 - 1.0f;
         float span = std::fmax(x1 - colMinX, z1 - colMinZ) + 2.0f;
@@ -127,10 +139,11 @@ struct TerrainField
         colStart.assign((size_t)totalCells + 1, 0);
         for (const ColTri& t : colTris)
         {
-            int cx0 = std::max(0, std::min(colW - 1, (int)std::floor((t.minX - colMinX) / colCell)));
-            int cx1 = std::max(0, std::min(colW - 1, (int)std::floor((t.maxX - colMinX) / colCell)));
-            int cz0 = std::max(0, std::min(colH - 1, (int)std::floor((t.minZ - colMinZ) / colCell)));
-            int cz1 = std::max(0, std::min(colH - 1, (int)std::floor((t.maxZ - colMinZ) / colCell)));
+            if (!t.validFwd) continue;
+            int cx0 = std::max(0, std::min(colW - 1, (int)std::floor((t.minX - 0.1f - colMinX) / colCell)));
+            int cx1 = std::max(0, std::min(colW - 1, (int)std::floor((t.maxX + 0.1f - colMinX) / colCell)));
+            int cz0 = std::max(0, std::min(colH - 1, (int)std::floor((t.minZ - 0.1f - colMinZ) / colCell)));
+            int cz1 = std::max(0, std::min(colH - 1, (int)std::floor((t.maxZ + 0.1f - colMinZ) / colCell)));
             for (int z = cz0; z <= cz1; z++)
                 for (int x = cx0; x <= cx1; x++)
                     colStart[(size_t)z * colW + x + 1]++;
@@ -141,10 +154,11 @@ struct TerrainField
         for (int ti = 0; ti < (int)colTris.size(); ti++)
         {
             const ColTri& t = colTris[ti];
-            int cx0 = std::max(0, std::min(colW - 1, (int)std::floor((t.minX - colMinX) / colCell)));
-            int cx1 = std::max(0, std::min(colW - 1, (int)std::floor((t.maxX - colMinX) / colCell)));
-            int cz0 = std::max(0, std::min(colH - 1, (int)std::floor((t.minZ - colMinZ) / colCell)));
-            int cz1 = std::max(0, std::min(colH - 1, (int)std::floor((t.maxZ - colMinZ) / colCell)));
+            if (!t.validFwd) continue;
+            int cx0 = std::max(0, std::min(colW - 1, (int)std::floor((t.minX - 0.1f - colMinX) / colCell)));
+            int cx1 = std::max(0, std::min(colW - 1, (int)std::floor((t.maxX + 0.1f - colMinX) / colCell)));
+            int cz0 = std::max(0, std::min(colH - 1, (int)std::floor((t.minZ - 0.1f - colMinZ) / colCell)));
+            int cz1 = std::max(0, std::min(colH - 1, (int)std::floor((t.maxZ + 0.1f - colMinZ) / colCell)));
             for (int z = cz0; z <= cz1; z++)
                 for (int x = cx0; x <= cx1; x++)
                     colItems[cur[(size_t)z * colW + x]++] = ti;
@@ -1537,6 +1551,97 @@ public:
             minY = std::fmin(minY, n.pos.y); maxY = std::fmax(maxY, n.pos.y);
             minZ = std::fmin(minZ, n.pos.z); maxZ = std::fmax(maxZ, n.pos.z);
         }
+    }
+
+    V3 rotationCenter() const
+    {
+        if (nodes_.empty()) return V3{0, 0, 0};
+        std::vector<V3> uniq;
+        uniq.reserve(nodes_.size());
+        V3 sum{0, 0, 0};
+        for (const N& n : nodes_)
+        {
+            bool dup = false;
+            for (const V3& u : uniq)
+            {
+                V3 d = n.pos - u;
+                if (dot(d, d) < 1e-4f) { dup = true; break; }
+            }
+            if (!dup) { uniq.push_back(n.pos); sum += n.pos; }
+        }
+        return uniq.empty() ? nodes_[0].pos : sum * (1.0f / (float)uniq.size());
+    }
+
+    void translateAll(V3 delta)
+    {
+        if (nodes_.empty()) return;
+        for (N& n : nodes_)
+        {
+            if (!n.immovable) n.pos += delta;
+        }
+        updateBounds();
+    }
+
+    void rotateYawAround(float rad, V3 center)
+    {
+        if (nodes_.empty() || std::fabs(rad) < 1e-7f) return;
+        float c = std::cos(rad), s = std::sin(rad);
+        for (N& n : nodes_)
+        {
+            float dx = n.pos.x - center.x, dz = n.pos.z - center.z;
+            if (!n.immovable)
+            {
+                n.pos.x = center.x + dx * c + dz * s;
+                n.pos.z = center.z - dx * s + dz * c;
+            }
+            float vx = n.vel.x, vz = n.vel.z;
+            n.vel.x = vx * c + vz * s;
+            n.vel.z = -vx * s + vz * c;
+            float fx = n.force.x, fz = n.force.z;
+            n.force.x = fx * c + fz * s;
+            n.force.z = -fx * s + fz * c;
+        }
+        updateBounds();
+    }
+
+    void angleSnap(float degStep, V3 center)
+    {
+        if (nodes_.empty() || degStep <= 0.1f) return;
+        float fx = 0.0f, fz = -1.0f;
+        forward(fx, fz);
+        float deg = std::atan2(fx, -fz) * (180.0f / 3.14159265359f);
+        float target = std::round(deg / degStep) * degStep;
+        float diffRad = -(target - deg) * (3.14159265359f / 180.0f);
+        rotateYawAround(diffRad, center);
+    }
+
+    void zeroMotion()
+    {
+        for (N& n : nodes_)
+        {
+            n.vel = V3{0.0f, 0.0f, 0.0f};
+            n.force = V3{0.0f, n.mass * GRAVITY, 0.0f};
+        }
+    }
+
+    void softResetClamp()
+    {
+        if (nodes_.empty()) return;
+        float maxY = -1e9f, minY = 1e9f;
+        for (const N& n : nodes_)
+        {
+            if (!n.no_ground_contact) { maxY = std::fmax(maxY, n.pos.y); minY = std::fmin(minY, n.pos.y); }
+        }
+        if (minY > 1e8f) return;
+        float agl = 1e9f;
+        for (const N& n : nodes_)
+        {
+            if (n.no_ground_contact) continue;
+            float surf = (terrain && terrain->active) ? terrain->sampleSurfaceBelow(n.pos.x, n.pos.z, maxY + 1.0f, true) : 0.0f;
+            agl = std::fmin(agl, n.pos.y - surf);
+        }
+        if (agl < 0.0f) translateAll(V3{0.0f, -agl + 0.04f, 0.0f});
+        zeroMotion();
     }
 
     void teleportTo(float wx, float wz)
@@ -3113,21 +3218,25 @@ private:
         for (int i = tf.colStart[cell]; i < tf.colStart[cell + 1]; i++)
         {
             const ColTri& t = tf.colTris[tf.colItems[i]];
-            if (n.pos.y < t.minY - 0.12f || n.pos.y > t.maxY + 0.05f) continue;
-            if (n.pos.x < t.minX - 0.12f || n.pos.x > t.maxX + 0.12f) continue;
-            if (n.pos.z < t.minZ - 0.12f || n.pos.z > t.maxZ + 0.12f) continue;
-            V3 q = closestPointTri(n.pos, t.a, t.b, t.c);
-            V3 diff = n.pos - q;
-            float d2 = dot(diff, diff);
-            if (d2 > 0.10f * 0.10f) continue;
-            float sd = dot(diff, t.n);
-            if (sd < 0.0f && sd > -0.10f)
+            if (!t.validFwd) continue;
+            if (n.pos.y > t.maxY + 0.1f || n.pos.y < t.minY - 0.1f ||
+                n.pos.x > t.maxX + 0.1f || n.pos.x < t.minX - 0.1f ||
+                n.pos.z > t.maxZ + 0.1f || n.pos.z < t.minZ - 0.1f)
+                continue;
+            V3 d = n.pos - t.a;
+            float u = dot(t.f0, d);
+            float v = dot(t.f1, d);
+            if (u >= 0.0f && v >= 0.0f && (u + v) <= 1.0f)
             {
-                float pen = -sd;
-                if (!hit || pen < bestPen) { hit = true; bestPen = pen; bestNorm = t.n; }
+                float z = dot(t.n, d);
+                if (z < 0.0f && z > -0.1f)
+                {
+                    float pen = -z;
+                    if (!hit || pen < bestPen) { hit = true; bestPen = pen; bestNorm = t.n; }
+                }
             }
         }
-        if (hit) contact(n, bestNorm, bestPen, dt, gm);
+        if (hit) contact(n, bestNorm, 0.0f, dt, ground);
     }
 
     void obstacleForce(N& n, float dt)

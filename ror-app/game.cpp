@@ -307,7 +307,7 @@ const char* KeyActionName(int a)
         "Ignition On/Off", "Gearbox Mode", "Shift Up / +", "Shift Down / -", "Clutch (Hold)",
         "Headlights", "Blink Left", "Blink Right", "Hazard Lights", "Beacons",
         "Diff Lock", "Transfer Case", "Hook/Tie Lock", "Switch Camera", "Center Camera",
-        "Next Vehicle", "Wireframe", "Reset Vehicle", "Node Grabber", "Survey Map"
+        "Next Vehicle", "Wireframe", "Reset Vehicle", "Node Grabber", "Survey Map", "Repair / Move (Hold)"
     };
     return (a >= 0 && a < Game::KA_COUNT) ? kNames[a] : "?";
 }
@@ -321,7 +321,7 @@ std::string KeyCodeName(int kc)
     {
     case 19: return "UP"; case 20: return "DOWN"; case 21: return "LEFT"; case 22: return "RIGHT";
     case 55: return ","; case 56: return "."; case 59: return "LSHIFT"; case 60: return "RSHIFT";
-    case 61: return "TAB"; case 62: return "SPACE"; case 66: return "ENTER"; case 67: return "DEL";
+    case 61: return "TAB"; case 62: return "SPACE"; case 57: return "LALT"; case 58: return "RALT"; case 66: return "ENTER"; case 67: return "BACKSPACE"; case 112: return "DEL";
     case 69: return "-"; case 70: return "="; case 71: return "["; case 72: return "]";
     case 73: return "\\"; case 74: return ";"; case 75: return "'"; case 76: return "/";
     case 113: return "LCTRL"; case 114: return "RCTRL";
@@ -2945,6 +2945,148 @@ void Game::resetHudPreset(int p)
 static const char* kGithubPortUrl = "https://github.com/RoRAndroid/RoR-Android";
 static const char* kGithubOrigUrl = "https://github.com/RigsOfRods/rigs-of-rods";
 
+void Game::performRepairReset(bool softOnly)
+{
+    if (actors_.empty()) return;
+    Actor& act = actors_[activeActor_];
+    if (!act.sim.stats().finite)
+    {
+        float sx = terrain_.loaded ? terrain_.startX : (float)activeActor_ * 3.8f;
+        float sz = terrain_.loaded ? terrain_.startZ : 0.0f;
+        act.sim.init(act.model, terrain_.loaded ? &terrain_.field : nullptr, sx, sz, cfg_.spawnEngineOn,
+                     terrain_.loaded ? terrain_.startYaw : 0.0f, terrain_.loaded ? terrain_.startY : -1e9f);
+    }
+    else if (softOnly)
+    {
+        act.sim.softResetClamp();
+    }
+    else
+    {
+        act.sim.resetInPlace();
+    }
+    act.unstable = false;
+    accum_ = 0;
+    camSmoothInit_ = false;
+    act.prevGear = act.sim.gear();
+    if (cfg_.raceResetPenalty && activeRaceIdx_ >= 0)
+    {
+        activeRaceIdx_ = -1; raceNextIdx_ = 0; prevRaceCpIdx_ = -1; raceTimer_ = 0.0; raceLapTimer_ = 0.0;
+        status_ = cfg_.langRu ? "Гонка отменена (штраф за сброс)" : "Race aborted (reset penalty)";
+    }
+}
+
+void Game::updateRepairMode(float dt)
+{
+    if (state_ != DRIVE || actors_.empty())
+    {
+        quickRepairActive_ = false; liveRepairActive_ = false; repairInitDone_ = false;
+        liveRepairTimer_ = 0.0f; rposTouchId_ = -1; rposHoldSec_ = 0.0f; rposWasHeld_ = false;
+        return;
+    }
+
+    if (rposTouchId_ >= 0)
+    {
+        if (touches_.find(rposTouchId_) == touches_.end())
+        {
+            rposTouchId_ = -1;
+        }
+        else
+        {
+            rposHoldSec_ += dt;
+            if (rposHoldSec_ >= 0.16f) rposWasHeld_ = true;
+        }
+    }
+
+    bool kbdRepair = cfg_.enableKeyboard && keys_[cfg_.keyBinds[KA_REPAIR]];
+    quickRepairActive_ = kbdRepair || (rposTouchId_ >= 0 && rposWasHeld_);
+
+    if (quickRepairActive_)
+    {
+        if (liveRepairTimer_ > 1.0f) liveRepairActive_ = true;
+    }
+    else
+    {
+        liveRepairTimer_ = 0.0f;
+    }
+
+    if (!isRepairActive())
+    {
+        repairInitDone_ = false;
+        return;
+    }
+
+    Actor& act = actors_[activeActor_];
+    if (!repairInitDone_)
+    {
+        performRepairReset(repairSoftMode_);
+        repairInitDone_ = true;
+    }
+    act.sim.zeroMotion();
+
+    bool mvUp = false, mvDn = false, rotL = false, rotR = false;
+    bool mvFwd = false, mvBack = false, strL = false, strR = false;
+
+    for (const auto& kv : touches_)
+    {
+        const Touch& t = kv.second;
+        for (const Btn& b : btns_)
+        {
+            if (!b.r.hit(t.x, t.y)) continue;
+            if (b.id == B_REP_UP) mvUp = true;
+            else if (b.id == B_REP_DN) mvDn = true;
+            else if (b.id == B_REP_ROT_L) rotL = true;
+            else if (b.id == B_REP_ROT_R) rotR = true;
+            else if (b.id == B_REP_FWD) mvFwd = true;
+            else if (b.id == B_REP_BACK) mvBack = true;
+            else if (b.id == B_REP_LEFT) strL = true;
+            else if (b.id == B_REP_RIGHT) strR = true;
+        }
+    }
+
+    float scale = (repairSpeedIdx_ == 0) ? 0.1f : (repairSpeedIdx_ == 2 ? 3.0f : (repairSpeedIdx_ == 3 ? 10.0f : 1.0f));
+    if (cfg_.enableKeyboard)
+    {
+        auto isFree = [&](int code) { for (int i = 0; i < KA_COUNT; i++) if (cfg_.keyBinds[i] == code) return false; return true; };
+        const int* kb = cfg_.keyBinds;
+        if (keys_[kb[KA_GAS]]   || (keys_[19] && isFree(19))) mvUp = true;
+        if (keys_[kb[KA_BRAKE]] || (keys_[20] && isFree(20))) mvDn = true;
+        if (keys_[kb[KA_LEFT]]  || (keys_[21] && isFree(21))) rotL = true;
+        if (keys_[kb[KA_RIGHT]] || (keys_[22] && isFree(22))) rotR = true;
+        if ((keys_[51] && isFree(51)) || (keys_[37] && isFree(37))) mvFwd = true;
+        if ((keys_[47] && isFree(47)) || (keys_[39] && isFree(39))) mvBack = true;
+        if ((keys_[29] && isFree(29)) || (keys_[38] && isFree(38))) strL = true;
+        if ((keys_[32] && isFree(32)) || (keys_[40] && isFree(40))) strR = true;
+        if (keys_[57] || keys_[58]) scale *= 0.1f;
+        if (keys_[59] || keys_[60]) scale *= 3.0f;
+        if (keys_[113] || keys_[114]) scale *= 10.0f;
+    }
+
+    float fx = 0.0f, fz = -1.0f;
+    act.sim.forward(fx, fz);
+    float rx = -fz, rz = fx;
+    float mFwd = (mvFwd ? 1.0f : 0.0f) - (mvBack ? 1.0f : 0.0f);
+    float mStr = (strR ? 1.0f : 0.0f) - (strL ? 1.0f : 0.0f);
+    mini::V3 trans{
+        (fx * mFwd + rx * mStr) * 2.0f * dt,
+        ((mvUp ? 1.0f : 0.0f) - (mvDn ? 1.0f : 0.0f)) * 2.0f * dt,
+        (fz * mFwd + rz * mStr) * 2.0f * dt
+    };
+    float rot = ((rotL ? 1.0f : 0.0f) - (rotR ? 1.0f : 0.0f)) * 0.5f * dt;
+
+    if (std::fabs(trans.x) > 1e-6f || std::fabs(trans.y) > 1e-6f || std::fabs(trans.z) > 1e-6f || std::fabs(rot) > 1e-6f)
+    {
+        float rScale = std::min(10.0f, std::max(0.1f, scale));
+        mini::V3 rc = act.sim.rotationCenter();
+        act.sim.rotateYawAround(rot * rScale, rc);
+        act.sim.translateAll(trans * scale);
+        liveRepairTimer_ = 0.0f;
+    }
+    else if (quickRepairActive_)
+    {
+        liveRepairTimer_ += dt;
+    }
+}
+
 void Game::deleteActiveActor()
 {
     if (actors_.empty()) return;
@@ -3216,6 +3358,35 @@ void Game::layout()
         float pad = 10 * sc_;
 
         const Actor* act = actors_.empty() ? nullptr : &actors_[activeActor_];
+        int gbMode = act ? act->sim.gearboxMode() : 0;
+        if (!editHudMode_ && state_ == DRIVE && isRepairActive())
+        {
+            float d = std::min(58.0f * sc_ * bs, std::min(W_ * 0.09f, H_ * 0.16f));
+            float gap = 6.0f * sc_;
+            float bx = m, by = H_ - m - d;
+            btns_.push_back({{bx + d + gap, by - d - gap, d, d}, "FWD",  B_REP_FWD,   ST_ACCENT});
+            btns_.push_back({{bx + d + gap, by,           d, d}, "BACK", B_REP_BACK,  ST_ACCENT});
+            btns_.push_back({{bx,           by,           d, d}, "<",    B_REP_LEFT,  ST_DEFAULT});
+            btns_.push_back({{bx + (d + gap) * 2, by,     d, d}, ">",    B_REP_RIGHT, ST_DEFAULT});
+
+            float rx = W_ - m - d;
+            btns_.push_back({{rx,           by - d - gap, d, d}, "UP",   B_REP_UP,    ST_GAS});
+            btns_.push_back({{rx,           by,           d, d}, "DN",   B_REP_DN,    ST_BRAKE});
+            btns_.push_back({{rx - d * 2 - gap * 2, by,   d, d}, "ROT-", B_REP_ROT_L, ST_GEAR});
+            btns_.push_back({{rx - d - gap, by,           d, d}, "ROT+", B_REP_ROT_R, ST_GEAR});
+
+            float th = 26 * sc_, tw = 64 * sc_, tgap = 6 * sc_;
+            static const char* spLbls[4] = {"0.1x", "1x", "3x", "10x"};
+            float totW = tw * 5 + tgap * 4;
+            float tx = (W_ - totW) * 0.5f, ty = H_ - m - th;
+            btns_.push_back({{tx, ty, tw, th}, "45*", B_REP_SNAP, ST_ACCENT}); tx += tw + tgap;
+            btns_.push_back({{tx, ty, tw, th}, spLbls[repairSpeedIdx_ & 3], B_REP_SPD, ST_DEFAULT}); tx += tw + tgap;
+            btns_.push_back({{tx, ty, tw, th}, repairSoftMode_ ? "SOFT" : "HARD", B_REP_SOFT, repairSoftMode_ ? ST_HAND : ST_DEFAULT}); tx += tw + tgap;
+            btns_.push_back({{tx, ty, tw, th}, "LIVE", B_REP_LIVE, liveRepairActive_ ? ST_HAND : ST_DEFAULT}); tx += tw + tgap;
+            btns_.push_back({{tx, ty, tw, th}, "DONE", B_REP_DONE, ST_GAS});
+        }
+        else
+        {
         if (act && act->sim.isAircraft())
         {
             float ey = H_ - m - S * 2.05f - pad * 0.6f;
@@ -3232,7 +3403,6 @@ void Game::layout()
         float gw = S * 1.45f, gh = S * 1.65f;
         float bw = S * 1.25f, bh = S * 1.15f;
         float hw = S * 1.05f, hh = S * 0.78f;
-        int gbMode = act ? act->sim.gearboxMode() : 0;
         btns_.push_back({applyHudSlot(HS_GAS,   {W_ - m - gw, H_ - m - gh, gw, gh}), onFoot_ ? "WALK" : "GAS", B_GAS, ST_GAS});
         btns_.push_back({applyHudSlot(HS_BRAKE, {W_ - m - gw - pad - bw, H_ - m - bh, bw, bh}), onFoot_ ? "BACK" : "BRAKE", B_BRAKE, ST_BRAKE});
         if (!onFoot_)
@@ -3260,6 +3430,7 @@ void Game::layout()
         {
             btns_.push_back({applyHudSlot(HS_HAND, {W_ - m - gw - pad * 2 - bw - hw, H_ - m - hh, hw, hh}), "JUMP", B_CHAR_JUMP, ST_HAND});
             btns_.push_back({{W_ - m - gw - pad - bw, H_ - m - bh - pad * 0.8f - S * 0.68f, bw, S * 0.68f}, "ENTER", B_CHAR_TOG, ST_GAS});
+        }
         }
 
         float topH = std::max(26.0f * sc_, 34.0f * sc_ * std::min(1.1f, bs));
@@ -3888,7 +4059,7 @@ void Game::buttonPressed(int id)
     case B_GRAB_PWR:
         grabPwrIdx_ = (grabPwrIdx_ + 1) % 3;
         break;
-    case B_MENU: activeInputReq_ = 0;
+    case B_MENU: activeInputReq_ = 0; quickRepairActive_ = false; liveRepairActive_ = false; repairInitDone_ = false; rposTouchId_ = -1;
         scroll_ = 0; grabNode_ = -1; grabTouchId_ = -1; holdGrab_ = false;
         if (!actors_.empty()) actors_[activeActor_].sim.active_grab.node = -1;
         state_ = MENU;
@@ -3931,22 +4102,25 @@ void Game::buttonPressed(int id)
         }
         break;
     case B_RESET_POS:
-        if (!actors_.empty()) {
-            Actor& act = actors_[activeActor_];
-            if (!act.sim.stats().finite) {
-                float sx = terrain_.loaded ? terrain_.startX : (float)activeActor_ * 3.8f;
-                float sz = terrain_.loaded ? terrain_.startZ : 0.0f;
-                act.sim.init(act.model, terrain_.loaded ? &terrain_.field : nullptr, sx, sz, cfg_.spawnEngineOn, terrain_.loaded ? terrain_.startYaw : 0.0f, terrain_.loaded ? terrain_.startY : -1e9f);
-            } else {
-                act.sim.resetInPlace();
-            }
-            act.unstable = false; accum_ = 0; camSmoothInit_ = false;
-            act.prevGear = act.sim.gear();
-            if (cfg_.raceResetPenalty && activeRaceIdx_ >= 0) {
-                activeRaceIdx_ = -1; raceNextIdx_ = 0; prevRaceCpIdx_ = -1; raceTimer_ = 0.0; raceLapTimer_ = 0.0;
-                status_ = cfg_.langRu ? "Гонка отменена (штраф за сброс)" : "Race aborted (reset penalty)";
-            }
-        }
+        if (liveRepairActive_) { liveRepairActive_ = false; repairInitDone_ = false; accum_ = 0; }
+        else performRepairReset(repairSoftMode_);
+        break;
+    case B_REP_SNAP:
+        if (!actors_.empty()) actors_[activeActor_].sim.angleSnap(45.0f, actors_[activeActor_].sim.rotationCenter());
+        break;
+    case B_REP_SPD:
+        repairSpeedIdx_ = (repairSpeedIdx_ + 1) % 4;
+        break;
+    case B_REP_SOFT:
+        repairSoftMode_ = !repairSoftMode_;
+        break;
+    case B_REP_LIVE:
+        liveRepairActive_ = !liveRepairActive_;
+        if (!liveRepairActive_) { repairInitDone_ = false; accum_ = 0; }
+        break;
+    case B_REP_DONE:
+        quickRepairActive_ = false; liveRepairActive_ = false; repairInitDone_ = false;
+        liveRepairTimer_ = 0.0f; rposTouchId_ = -1; accum_ = 0;
         break;
     case B_SLOWMO_TOG:
         manualSlowMo_ = !manualSlowMo_;
@@ -4462,6 +4636,8 @@ void Game::keyEvent(int kc, bool down)
     else if (kc == kb[KA_NEXT_CAR] || (kc == 61 && isFree(61))) buttonPressed(B_NEXT_CAR);
     else if (kc == kb[KA_WIRE]) buttonPressed(B_WIRE);
     else if (kc == kb[KA_RESET]) buttonPressed(B_RESET);
+    else if (kc == kb[KA_REPAIR]) { if (keys_[57] || keys_[58]) { liveRepairActive_ = !liveRepairActive_; if (!liveRepairActive_) { repairInitDone_ = false; accum_ = 0; } } else if (liveRepairActive_) { liveRepairActive_ = false; repairInitDone_ = false; accum_ = 0; } }
+    else if (kc == 62 && isRepairActive()) { buttonPressed(B_REP_SNAP); }
     else if (kc == kb[KA_GRAB]) buttonPressed(B_GRAB);
     else if (kc == kb[KA_MAP]) buttonPressed(B_MAP_TOG);
     else if (kc == kb[KA_DIFF]) buttonPressed(B_DIFF_TOG);
@@ -4555,8 +4731,14 @@ void Game::touch(int id, int action, float x, float y)
                     cursorY_ = hoverSY_;
                 }
             }
+            else if (t.btn == B_RESET_POS)
+            {
+                rposTouchId_ = id; rposHoldSec_ = 0.0f; rposWasHeld_ = false;
+            }
             else if (t.btn != B_GAS && t.btn != B_BRAKE && t.btn != B_HAND && t.btn != B_CHAR_JUMP && t.btn != B_LEFT && t.btn != B_RIGHT &&
-                     t.btn != B_HORN && t.btn != B_ENG_START && t.btn != B_CLUTCH && t.btn != B_ELEV_UP && t.btn != B_ELEV_DN && t.btn != B_RUD_L && t.btn != B_RUD_R && t.btn != B_RAD_ACT && t.btn != B_RAD_CAR && !(t.btn >= B_CMD_HOLD_BASE && t.btn <= B_CMD_HOLD_BASE + 96))
+                     t.btn != B_HORN && t.btn != B_ENG_START && t.btn != B_CLUTCH && t.btn != B_ELEV_UP && t.btn != B_ELEV_DN && t.btn != B_RUD_L && t.btn != B_RUD_R &&
+                     t.btn != B_REP_FWD && t.btn != B_REP_BACK && t.btn != B_REP_LEFT && t.btn != B_REP_RIGHT && t.btn != B_REP_UP && t.btn != B_REP_DN && t.btn != B_REP_ROT_L && t.btn != B_REP_ROT_R &&
+                     t.btn != B_RAD_ACT && t.btn != B_RAD_CAR && !(t.btn >= B_CMD_HOLD_BASE && t.btn <= B_CMD_HOLD_BASE + 96))
                 buttonPressed(t.btn);
         }
         return;
@@ -4568,6 +4750,12 @@ void Game::touch(int id, int action, float x, float y)
     {
         float dx = x - t.x, dy = y - t.y;
         if (std::fabs(x - t.sx) + std::fabs(y - t.sy) > 12 * sc_) t.moved = true;
+        if (id == rposTouchId_)
+        {
+            bool wasHeld = rposWasHeld_;
+            rposTouchId_ = -1; rposHoldSec_ = 0.0f; rposWasHeld_ = false;
+            if (!wasHeld) buttonPressed(B_RESET_POS);
+        }
         if (id == radialTouchId_ && radialOpen_ > 0)
         {
             float rx = x - radialCX_, ry = y - radialCY_;
@@ -4755,6 +4943,7 @@ void Game::updateControls()
 {
     if (actors_.empty()) return;
     if (camMode_ == CAM_FREE) { actors_[activeActor_].sim.controls = mini::Controls{}; return; }
+    if (isRepairActive()) { actors_[activeActor_].sim.controls = mini::Controls{}; return; }
     if (onFoot_) {
         static double lastBobSec = nowSec();
         double curS = nowSec();
@@ -4952,8 +5141,12 @@ void Game::stepPhysics(double dt)
         for (Actor& a : actors_) if (!a.isRemote) sims.push_back(&a.sim);
         mini::StepActorLinks(sims, mini::kPhysicsDt);
 
-        for (Actor& a : actors_)
+        for (size_t ai = 0; ai < actors_.size(); ai++)
+        {
+            Actor& a = actors_[ai];
+            if (isRepairActive() && (int)ai == activeActor_) continue;
             if (!a.unstable && !a.isRemote) a.sim.step();
+        }
 
         accum_ -= mini::kPhysicsDt;
         steps++;
@@ -5088,20 +5281,15 @@ void Game::drawSettingsTab(float listTop, float listBottom, float m)
              1.45f*sc_, 0.45f, 0.88f, 0.98f);
         float cTop = listTop + 38*sc_, viewH = std::max(1.f, listBottom - cTop), contentH = 9.f*rowH, maxScroll = std::max(0.f, contentH - viewH);
         scroll_ = std::min(std::max(scroll_, 0.f), maxScroll);
-        auto getSw = [&](int st) -> std::string {
-            if (cfg_.btnTheme == 7 && (cfg_.styleHex[st] & 0x01000000u)) return FormatHexColor(cfg_.styleHex[st]);
-            int ci = (cfg_.btnTheme == 7) ? cfg_.styleColors[st] : kThemeStyleMap[std::max(0, std::min(6, cfg_.btnTheme))][st];
-            return ru ? kBtnSwatches[ci].ru : kBtnSwatches[ci].en;
-        };
-        drawRow(cTop, 0, ru ? "Общая цветовая тема" : "Color Theme", BtnThemeName(cfg_.btnTheme, ru));
-        drawRow(cTop, 1, ru ? "Обычные (< >, MENU)" : "Default (< >, MENU)", getSw(0).c_str());
-        drawRow(cTop, 2, ru ? "Педаль газа (GAS)" : "Gas Pedal (GAS)", getSw(1).c_str());
-        drawRow(cTop, 3, ru ? "Педаль тормоза (BRAKE)" : "Brake Pedal (BRAKE)", getSw(2).c_str());
-        drawRow(cTop, 4, ru ? "Ручник / Захват (HAND)" : "Handbrake / Grab (HAND)", getSw(3).c_str());
-        drawRow(cTop, 5, ru ? "Коробка передач (D/G)" : "Gearbox (D/N/R, G+/-)", getSw(4).c_str());
-        drawRow(cTop, 6, ru ? "Акцент (CAM, MAP, TAB)" : "Accent (CAM, MAP, TABS)", getSw(5).c_str());
-        drawRow(cTop, 7, ru ? "Сброс / Удаление" : "Danger (RESET, DEL)", getSw(6).c_str());
-        drawRow(cTop, 8, ru ? "Цвет текста кнопок" : "Button Text Color", (cfg_.textHex & 0x01000000u) ? FormatHexColor(cfg_.textHex).c_str() : BtnTextColName(cfg_.btnTextColor, ru));
+        drawRow(cTop, 0, ru ? "Общая цветовая тема" : "Color Theme", "");
+        drawRow(cTop, 1, ru ? "Обычные (< >, MENU)" : "Default (< >, MENU)", "");
+        drawRow(cTop, 2, ru ? "Педаль газа (GAS)" : "Gas Pedal (GAS)", "");
+        drawRow(cTop, 3, ru ? "Педаль тормоза (BRAKE)" : "Brake Pedal (BRAKE)", "");
+        drawRow(cTop, 4, ru ? "Ручник / Захват (HAND)" : "Handbrake / Grab (HAND)", "");
+        drawRow(cTop, 5, ru ? "Коробка передач (D/G)" : "Gearbox (D/N/R, G+/-)", "");
+        drawRow(cTop, 6, ru ? "Акцент (CAM, MAP, TAB)" : "Accent (CAM, MAP, TABS)", "");
+        drawRow(cTop, 7, ru ? "Сброс / Удаление" : "Danger (RESET, DEL)", "");
+        drawRow(cTop, 8, ru ? "Цвет текста кнопок" : "Button Text Color", "");
         if (maxScroll > 1.0f)
         {
             float trackH = viewH - 8*sc_, thumbH = std::max(24*sc_, trackH * (viewH / contentH));
@@ -6383,6 +6571,7 @@ void Game::drawDrive(double dt)
         return;
     }
     updateControls();
+    updateRepairMode((float)dt);
     stepPhysics(dt);
     drawScene(dt);
     updateAudio(dt);
@@ -6485,6 +6674,16 @@ void Game::drawDrive(double dt)
         text((W_ - textWidth(b, 1.25f * sc_)) * 0.5f, m + 90 * sc_, b, 1.25f * sc_, 1, 0.8f, 0.3f);
     }
     if (cur.unstable) text((W_ - textWidth("SIMULATION BLEW UP - press RESET", 2.0f * sc_)) * 0.5f, H_ * 0.4f, "SIMULATION BLEW UP - press RESET", 2.0f * sc_, 1, 0.3f, 0.3f);
+    if (isRepairActive())
+    {
+        bool ru = cfg_.langRu;
+        const char* rmsg = liveRepairActive_
+            ? (ru ? "РЕЖИМ ПЕРЕМЕЩЕНИЯ (LIVE) — нажмите ГОТОВО" : "LIVE REPAIR / MOVE — tap DONE to drive")
+            : (ru ? "РЕЖИМ ПЕРЕМЕЩЕНИЯ — держите дольше 1с для LIVE" : "REPAIR / MOVE MODE — hold >1s for LIVE");
+        float rw = textWidth(rmsg, 1.35f * sc_);
+        rect((W_ - rw) * 0.5f - 10 * sc_, m + 74 * sc_, rw + 20 * sc_, 22 * sc_, 0.06f, 0.14f, 0.24f, 0.86f);
+        text((W_ - rw) * 0.5f, m + 78 * sc_, rmsg, 1.35f * sc_, 0.45f, 0.96f, 1.0f);
+    }
 
     if (!showMap_)
     {
