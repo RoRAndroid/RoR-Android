@@ -232,7 +232,7 @@ void buildSingleRingWheel(Ctx& c, BaseWheel const& w, float radius, float spring
     const float tyre_k = spring > 0 ? spring : 500000.0f;
     const float tyre_d = damping > 0 ? damping : 2000.0f;
     const float rim_k = rimFromBeamDefaults && w.beam_defaults ? w.beam_defaults->GetScaledSpringiness() : tyre_k;
-    const float rim_d = rimFromBeamDefaults && w.beam_defaults ? w.beam_defaults->GetScaledDamping() : tyre_d;
+    const float rim_d = std::fmax(tyre_d, rimFromBeamDefaults && w.beam_defaults ? w.beam_defaults->GetScaledDamping() : tyre_d);
     int rig = resolveNode(c, w.rigidity_node);
     bool rigSide1 = (rig >= 0) && (dist(c.R->nodes[rig], n1) < dist(c.R->nodes[rig], n2));
     for (unsigned i = 0; i < w.num_rays; i++)
@@ -250,7 +250,7 @@ void buildSingleRingWheel(Ctx& c, BaseWheel const& w, float radius, float spring
         addBeam(c, inner, next_inner, rim_k, rim_d);
         addBeam(c, inner, next_outer, rim_k, rim_d);
         if (rig >= 0)
-            addBeam(c, rig, rigSide1 ? outer : inner, tyre_k, tyre_d, true);
+            addBeam(c, rig, rigSide1 ? outer : inner, tyre_k, tyre_d, false);
     }
 
     mini::SimWheel sw;
@@ -470,7 +470,7 @@ void buildFlexBodyWheel(Ctx& c, FlexBodyWheel const& w, float global_minimass)
         if (rig >= 0)
         {
             float d1 = dist(c.R->nodes[rig], n1), d2 = dist(c.R->nodes[rig], n2);
-            addBeam(c, rig, (d1 < d2) ? t_o : t_i, tk, td, true);
+            addBeam(c, rig, (d1 < d2) ? t_o : t_i, tk, td, false);
         }
     }
 
@@ -750,8 +750,8 @@ mini::RigModel SpawnMini(Document& doc, int* out_warnings, std::string const& se
             if (s.options & Shock::OPTION_R_ACTIVE_RIGHT) { R.beams[bi].shock_active =  1; R.has_active_shocks = true; }
             R.beams[bi].shortbound = sb; R.beams[bi].longbound = lb;
             mini::SimShock sk;
-            sk.sbd_spring = s.beam_defaults ? s.beam_defaults->springiness : 9000000.0f;
-            sk.sbd_damp = s.beam_defaults ? s.beam_defaults->damping_constant : 12000.0f;
+            sk.sbd_spring = (s.beam_defaults && s.beam_defaults->GetScaledSpringiness() > 0.0f) ? s.beam_defaults->GetScaledSpringiness() : 9000000.0f;
+            sk.sbd_damp = (s.beam_defaults && s.beam_defaults->GetScaledDamping() > 0.0f) ? s.beam_defaults->GetScaledDamping() : 12000.0f;
             R.beams[bi].shock_idx = (int)R.shocks.size();
             R.shocks.push_back(sk);
         }
@@ -772,8 +772,8 @@ mini::RigModel SpawnMini(Document& doc, int* out_warnings, std::string const& se
             R.beams[bi].shock_kind = 2;
             R.beams[bi].shortbound = sb; R.beams[bi].longbound = lb;
             mini::SimShock sk;
-            sk.sbd_spring = s.beam_defaults ? s.beam_defaults->springiness : 9000000.0f;
-            sk.sbd_damp = s.beam_defaults ? s.beam_defaults->damping_constant : 12000.0f;
+            sk.sbd_spring = (s.beam_defaults && s.beam_defaults->GetScaledSpringiness() > 0.0f) ? s.beam_defaults->GetScaledSpringiness() : 9000000.0f;
+            sk.sbd_damp = (s.beam_defaults && s.beam_defaults->GetScaledDamping() > 0.0f) ? s.beam_defaults->GetScaledDamping() : 12000.0f;
             sk.soft_bump = (s.options & Shock2::OPTION_s_SOFT_BUMP_BOUNDS) != 0;
             sk.spring_in = s.spring_in; sk.damp_in = s.damp_in;
             sk.sprog_in = s.progress_factor_spring_in; sk.dprog_in = s.progress_factor_damp_in;
@@ -799,8 +799,8 @@ mini::RigModel SpawnMini(Document& doc, int* out_warnings, std::string const& se
             R.beams[bi].shock_kind = 3;
             R.beams[bi].shortbound = sb; R.beams[bi].longbound = lb;
             mini::SimShock sk;
-            sk.sbd_spring = s.beam_defaults ? s.beam_defaults->springiness : 9000000.0f;
-            sk.sbd_damp = s.beam_defaults ? s.beam_defaults->damping_constant : 12000.0f;
+            sk.sbd_spring = (s.beam_defaults && s.beam_defaults->GetScaledSpringiness() > 0.0f) ? s.beam_defaults->GetScaledSpringiness() : 9000000.0f;
+            sk.sbd_damp = (s.beam_defaults && s.beam_defaults->GetScaledDamping() > 0.0f) ? s.beam_defaults->GetScaledDamping() : 12000.0f;
             sk.spring_in = s.spring_in; sk.damp_in = s.damp_in;
             sk.spring_out = s.spring_out; sk.damp_out = s.damp_out;
             sk.split_in = s.split_vel_in; sk.dslow_in = s.damp_in_slow; sk.dfast_in = s.damp_in_fast;

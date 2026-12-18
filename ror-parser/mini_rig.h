@@ -860,7 +860,8 @@ public:
               bool is_rope = false, is_support = false; int shock_kind = 0, shock_idx = -1, shock_active = 0; float shortbound = 0.0f, longbound = 4.0f;
               bool deformable = false, broken = false, disabled = false;
               int detacher_group = 0;
-              float maxpos = 1e30f, maxneg = -1e30f, minmax = 1e30f, strength = 1e30f, plastic = 0, stress = 0; };
+              float maxpos = 1e30f, maxneg = -1e30f, minmax = 1e30f, strength = 1e30f, plastic = 0, stress = 0;
+              float rest_maxpos = 1e30f, rest_maxneg = -1e30f, rest_minmax = 1e30f, rest_strength = 1e30f; };
     struct W { int a1, a2, base, rays; float radius, mass; int prop; bool braked; float speed;
               int braking = 0, arm = -1, near_node = -1, detacher_group = 0;
               bool detached = false;
@@ -935,11 +936,12 @@ public:
         hooks_.clear(); ropables_ = m.ropables; ties_.clear(); ropes_.clear();
         animators_.clear(); triggers_.clear();
         active_grab = GrabPin(); pinned_grabs.clear(); last_grab_force_ = 0.0f;
-        total_mass_ = 0.0f; cmd_pump_work_ = 0.0f;
+        total_mass_ = 0.0f; cmd_pump_work_ = 0.0f; spawn_settle_ticks_ = 500; pending_detach_grp_ = 0;
 
         for (const SimNode& s : m.nodes)
         {
             float nm = (std::isfinite(s.mass) && s.mass > 0.01f) ? s.mass : 0.05f;
+            if (!s.tyre && !s.rim && !s.is_cinecam && !s.override_mass && s.minimass > 0.0f && (!m.minimass_skip_loaded || !s.loaded)) nm = std::fmax(nm, s.minimass);
             nodes_.push_back(N{{s.x + spawnX, s.y, s.z + spawnZ}, {0, 0, 0}, {0, 0, 0}, nm, s.tyre, s.rim, s.immovable, s.no_ground_contact, false, s.friction, s.volume, s.surface, s.buoyancy, s.lockgroup, s.is_contacter, s.name});
             total_mass_ += nm;
         }
@@ -960,6 +962,7 @@ public:
             {
                 nb.deformable = true; nb.maxpos = b.deform; nb.maxneg = -b.deform;
                 nb.strength = b.strength; nb.plastic = b.plastic; nb.minmax = std::fmin(b.deform, b.strength);
+                nb.rest_maxpos = nb.maxpos; nb.rest_maxneg = nb.maxneg; nb.rest_minmax = nb.minmax; nb.rest_strength = nb.strength;
             }
             beamRemap[bi] = (int)beams_.size();
             beams_.push_back(nb);
@@ -1426,6 +1429,7 @@ public:
     {
         if (nodes_.empty() || rest_pos_.size() != nodes_.size()) return;
         Stats st = stats();
+        if (!st.finite) { st.com_x = rest_pos_[0].x; st.com_y = rest_pos_[0].y; st.com_z = rest_pos_[0].z; st.max_y = st.com_y + 3.0f; }
         float fx = -1.0f, fz = 0.0f;
         forward(fx, fz);
 
@@ -1492,13 +1496,19 @@ public:
             beams_[i].broken = false;
             beams_[i].disabled = false;
             beams_[i].stress = 0.0f;
+            beams_[i].maxpos = beams_[i].rest_maxpos;
+            beams_[i].maxneg = beams_[i].rest_maxneg;
+            beams_[i].minmax = beams_[i].rest_minmax;
+            beams_[i].strength = beams_[i].rest_strength;
         }
-        for (const auto& hk : hooks_)
-            if (hk.state == 0 && hk.def.beam_idx >= 0 && hk.def.beam_idx < (int)beams_.size())
-                beams_[hk.def.beam_idx].disabled = true;
-        for (const auto& ti : ties_)
-            if (!ti.tied && ti.def.beam_idx >= 0 && ti.def.beam_idx < (int)beams_.size())
-                beams_[ti.def.beam_idx].disabled = true;
+        for (auto& hk : hooks_) { hk.state = 0; hk.target_actor = -1; hk.target_node = -1; hk.timer = 0.0f; if (hk.def.beam_idx >= 0 && hk.def.beam_idx < (int)beams_.size()) beams_[hk.def.beam_idx].disabled = true; }
+        for (auto& ti : ties_)  { ti.tied = ti.tying = false; ti.target_actor = -1; ti.target_ropable = -1; if (ti.def.beam_idx >= 0 && ti.def.beam_idx < (int)beams_.size()) beams_[ti.def.beam_idx].disabled = true; }
+        for (auto& rp : ropes_) { rp.state = 0; rp.target_actor = -1; rp.target_ropable = -1; }
+        for (auto& sl : slidenodes_) sl.broken = false;
+        for (auto& rs : rotators_) rs.angle = 0.0f;
+        pending_detach_grp_ = 0;
+        spawn_settle_ticks_ = 500;
+        if (has_eng_) { eng_.setSubmerged(false); if (!eng_.running() && eng_.contact()) eng_.startEngine(); }
         broken_ = 0;
         node_active_beams_.assign(nodes_.size(), 0);
         for (const B& b : beams_)
@@ -1628,6 +1638,7 @@ public:
             else if (blink_autoreset_ && std::fabs(steer_state_) < 0.10f) { blink_ = 0; blink_autoreset_ = false; }
         }
 
+        if (spawn_settle_ticks_ > 0) spawn_settle_ticks_--;
         const bool useTerr = (terrain && terrain->active);
         const bool useWater = (useTerr && terrain->hasWater);
         water_contact_ = false;
@@ -1954,7 +1965,7 @@ public:
 
             float slen = -kk * diff - dd * v;
             b.stress = slen;
-            if (b.deformable)
+            if (b.deformable && spawn_settle_ticks_ == 0)
             {
                 float len = std::fabs(slen);
                 if (len > b.minmax)
@@ -3686,7 +3697,7 @@ private:
     std::vector<TrigState> triggers_;
     std::vector<SimCommandKeyPair> cmd_pairs_;
     float cmd_key_input_[97] = {0}, cmd_key_val_[97] = {0}, cmd_inertia_val_[97] = {0};
-    int air_intake_node_ = 0; bool water_contact_ = false;
+    int air_intake_node_ = 0; bool water_contact_ = false; int spawn_settle_ticks_ = 0;
     bool cmd_key_blocked_[97] = {false};
     float cmd_pump_work_ = 0.0f;
     std::vector<HookState> hooks_;

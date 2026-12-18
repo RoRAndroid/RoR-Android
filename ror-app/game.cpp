@@ -2867,7 +2867,8 @@ void Game::resetHudPreset(int p)
     for (int i = 0; i < HS_COUNT; i++) cfg_.hudPresets[p][i] = HudSlotCfg{};
 }
 
-static const char* kGithubProjectUrl = "https://github.com/RigsOfRods/rigs-of-rods";
+static const char* kGithubPortUrl = "https://github.com/RoRAndroid/RoR-Android";
+static const char* kGithubOrigUrl = "https://github.com/RigsOfRods/rigs-of-rods";
 
 void Game::deleteActiveActor()
 {
@@ -2884,22 +2885,13 @@ void Game::deleteActiveActor()
 
 void Game::initRaceGates()
 {
-    raceGates_.clear(); raceNextIdx_ = 0; raceActive_ = false; raceTimer_ = 0.0;
-    if (terrain_.loaded && terrain_.telepoints.size() >= 2)
-    {
-        for (const auto& tp : terrain_.telepoints)
-            raceGates_.push_back({tp.x, tp.y, tp.z, tp.name.empty() ? "CP" : tp.name});
-    }
-    else
-    {
-        float cx = terrain_.loaded ? terrain_.startX : 0.0f;
-        float cz = terrain_.loaded ? terrain_.startZ : 0.0f;
-        float rad = terrain_.loaded ? 140.0f : 70.0f;
-        for (int i = 0; i < 6; i++) {
-            float a = (float)i * 6.2831853f / 6.0f;
-            float gx = cx + std::cos(a) * rad, gz = cz + std::sin(a) * rad;
-            float gy = terrain_.loaded ? terrain_.field.sampleTop(gx, gz, 80.0f) : 0.0f;
-            raceGates_.push_back({gx, gy, gz, "CP " + std::to_string(i + 1)});
+    races_.clear();
+    activeRaceIdx_ = -1; raceNextIdx_ = 0; raceLap_ = 0; prevRaceCpIdx_ = -1;
+    raceTimer_ = 0.0; raceLapTimer_ = 0.0;
+    if (terrain_.loaded) {
+        for (const auto& tr : terrain_.races) {
+            if (tr.checkpoints.size() >= 2)
+                races_.push_back({tr.name, tr.laps, tr.checkpoints, 0.0, 0.0});
         }
     }
 }
@@ -3045,25 +3037,75 @@ void Game::drawBobAndWorldMarkers(double dt)
             }
         }
     }
-    if (raceActive_ && !raceGates_.empty()) {
-        raceTimer_ += dt;
-        const auto& rg = raceGates_[raceNextIdx_ % (int)raceGates_.size()];
-        for (int k = 0; k < 16; k++) {
-            float a0 = k * 0.392699f, a1 = (k + 1) * 0.392699f;
-            float r = 6.0f;
-            line3(rg.x + std::cos(a0)*r, rg.y + 1.8f, rg.z + std::sin(a0)*r, rg.x + std::cos(a1)*r, rg.y + 1.8f, rg.z + std::sin(a1)*r, 0.2f, 1.0f, 0.3f);
-            line3(rg.x + std::cos(a0)*r, rg.y + 0.2f, rg.z + std::sin(a0)*r, rg.x + std::cos(a0)*r, rg.y + 9.0f, rg.z + std::sin(a0)*r, 1.0f, 0.85f, 0.1f);
-        }
-        float px = onFoot_ ? bobX_ : tgtX_, pz = onFoot_ ? bobZ_ : tgtZ_;
-        if ((px - rg.x)*(px - rg.x) + (pz - rg.z)*(pz - rg.z) < 12.0f * 12.0f) {
-            raceNextIdx_++;
-            if (raceNextIdx_ >= (int)raceGates_.size()) {
-                if (raceBest_ <= 0.0 || raceTimer_ < raceBest_) raceBest_ = raceTimer_;
-                char rb[96]; std::snprintf(rb, sizeof(rb), "FINISH! %.2fs (Best %.2fs)", raceTimer_, raceBest_);
-                status_ = rb; raceTimer_ = 0.0; raceNextIdx_ = 0;
-            } else {
-                char rb[96]; std::snprintf(rb, sizeof(rb), "CP %d/%zu | %.1fs", raceNextIdx_, raceGates_.size(), raceTimer_);
-                status_ = rb;
+    if (!races_.empty()) {
+        float px = onFoot_ ? bobX_ : tgtX_, py = onFoot_ ? bobY_ : tgtY_, pz = onFoot_ ? bobZ_ : tgtZ_;
+        auto drawGateRing = [&](float gx, float gy, float gz, float r, float cr, float cg, float cb) {
+            for (int k = 0; k < 16; k++) {
+                float a0 = k * 0.392699f, a1 = (k + 1) * 0.392699f;
+                line3(gx + std::cos(a0)*r, gy + 1.6f, gz + std::sin(a0)*r, gx + std::cos(a1)*r, gy + 1.6f, gz + std::sin(a1)*r, cr, cg, cb);
+                if ((k & 3) == 0) line3(gx + std::cos(a0)*r, gy + 0.1f, gz + std::sin(a0)*r, gx + std::cos(a0)*r, gy + 8.0f, gz + std::sin(a0)*r, cr, cg, cb);
+            }
+        };
+        if (activeRaceIdx_ < 0) {
+            for (size_t ri = 0; ri < races_.size(); ri++) {
+                const auto& cp0 = races_[ri].cps[0];
+                drawGateRing(cp0.x, cp0.y, cp0.z, 6.0f, 0.20f, 0.95f, 0.35f);
+                float dx = px - cp0.x, dz = pz - cp0.z, dy = std::fabs(py - cp0.y);
+                if (dx*dx + dz*dz < 8.5f*8.5f && dy < 7.5f && prevRaceCpIdx_ != (int)ri) {
+                    activeRaceIdx_ = (int)ri; raceNextIdx_ = 1; raceLap_ = 0;
+                    prevRaceCpIdx_ = 0; raceTimer_ = 0.0; raceLapTimer_ = 0.0;
+                    status_ = "RACE: " + races_[ri].name + " STARTED!";
+                    break;
+                }
+            }
+            if (prevRaceCpIdx_ >= 0 && prevRaceCpIdx_ < (int)races_.size()) {
+                const auto& cp0 = races_[prevRaceCpIdx_].cps[0];
+                float dx = px - cp0.x, dz = pz - cp0.z;
+                if (dx*dx + dz*dz > 12.0f*12.0f) prevRaceCpIdx_ = -1;
+            }
+        } else if (activeRaceIdx_ < (int)races_.size()) {
+            raceTimer_ += dt; raceLapTimer_ += dt;
+            RaceRuntime& rr = races_[activeRaceIdx_];
+            const auto& tg = rr.cps[raceNextIdx_ % (int)rr.cps.size()];
+            bool isFin = (raceNextIdx_ == 0 || (rr.laps == 0 && raceNextIdx_ == (int)rr.cps.size() - 1));
+            drawGateRing(tg.x, tg.y, tg.z, 6.5f, isFin ? 1.0f : 0.25f, isFin ? 0.85f : 1.0f, isFin ? 0.12f : 0.30f);
+            float adx = tg.x - px, adz = tg.z - pz, adl = std::hypot(adx, adz);
+            if (adl > 1.0f) {
+                float ax = adx / adl, az = adz / adl;
+                float bx = px + ax * 2.5f, by = py + 2.6f, bz = pz + az * 2.5f;
+                line3(px, by, pz, bx, by, bz, 1.0f, 0.88f, 0.15f);
+            }
+            if (prevRaceCpIdx_ >= 0 && prevRaceCpIdx_ < (int)rr.cps.size() && prevRaceCpIdx_ != raceNextIdx_) {
+                const auto& pr = rr.cps[prevRaceCpIdx_];
+                if ((px - pr.x)*(px - pr.x) + (pz - pr.z)*(pz - pr.z) > 12.0f*12.0f) prevRaceCpIdx_ = -1;
+            }
+            float dx = px - tg.x, dz = pz - tg.z, dy = std::fabs(py - tg.y);
+            if (dx*dx + dz*dz < 9.0f*9.0f && dy < 8.0f && prevRaceCpIdx_ != raceNextIdx_) {
+                prevRaceCpIdx_ = raceNextIdx_;
+                if (raceNextIdx_ == 0) {
+                    if (rr.bestLap <= 0.0 || raceLapTimer_ < rr.bestLap) rr.bestLap = raceLapTimer_;
+                    raceLap_++;
+                    if (rr.laps > 0 && raceLap_ >= rr.laps) {
+                        if (rr.bestRace <= 0.0 || raceTimer_ < rr.bestRace) rr.bestRace = raceTimer_;
+                        char rb[96]; std::snprintf(rb, sizeof(rb), "FINISH! %.2fs (Best %.2fs)", raceTimer_, rr.bestRace);
+                        status_ = rb; prevRaceCpIdx_ = activeRaceIdx_; activeRaceIdx_ = -1;
+                    } else {
+                        char rb[96]; std::snprintf(rb, sizeof(rb), "LAP %d: %.2fs (Best %.2fs)", raceLap_, raceLapTimer_, rr.bestLap);
+                        status_ = rb; raceLapTimer_ = 0.0; raceNextIdx_ = 1;
+                    }
+                } else if (raceNextIdx_ + 1 < (int)rr.cps.size()) {
+                    raceNextIdx_++;
+                    char rb[96]; std::snprintf(rb, sizeof(rb), "CP %d/%zu | %.1fs", raceNextIdx_, rr.cps.size(), raceTimer_);
+                    status_ = rb;
+                } else if (rr.laps != 0) {
+                    raceNextIdx_ = 0;
+                    char rb[96]; std::snprintf(rb, sizeof(rb), "FINAL CHECKPOINT! %.1fs", raceTimer_);
+                    status_ = rb;
+                } else {
+                    if (rr.bestRace <= 0.0 || raceTimer_ < rr.bestRace) rr.bestRace = raceTimer_;
+                    char rb[96]; std::snprintf(rb, sizeof(rb), "FINISH! %.2fs (Best %.2fs)", raceTimer_, rr.bestRace);
+                    status_ = rb; prevRaceCpIdx_ = activeRaceIdx_; activeRaceIdx_ = -1;
+                }
             }
         }
     }
@@ -3218,9 +3260,10 @@ void Game::layout()
 
         if (editHudMode_)
         {
-            float th = 30 * sc_, tw = 86 * sc_, gap = 5 * sc_;
+            float th = 26 * sc_, gap = 5 * sc_, tw = std::min(84.0f * sc_, (W_ - 2 * m - gap * 4) / 5.0f);
             float totW = tw * 5 + gap * 4;
-            float tx = (W_ - totW) * 0.5f, ty = m;
+            float tx = (W_ - totW) * 0.5f, ty = row3y + topH + 6 * sc_;
+            editHudBarY_ = ty;
             static const char* pNames[4] = {"PRESET: DEF", "PRESET: P1", "PRESET: P2", "PRESET: P3"};
             btns_.push_back({{tx, ty, tw * 1.15f, th}, pNames[cfg_.hudPreset % 4], B_HUD_PRESET, ST_ACCENT});
             tx += tw * 1.15f + gap;
@@ -3275,7 +3318,6 @@ void Game::layout()
             addCtrl(aiLbl, B_AI_TOG, act->ai.mode != rorai::AI_OFF ? ST_GAS : ST_DEFAULT);
             addCtrl(recWaypoints_ ? "REC WP: ON" : "REC WP", B_WP_REC, recWaypoints_ ? ST_DANGER : ST_ACCENT);
             if (!waypoints_.empty()) addCtrl("CLR WP", B_WP_CLR, ST_DANGER);
-            addCtrl(raceActive_ ? "STOP RACE" : "TIME TRIAL", B_RACE_TOG, raceActive_ ? ST_DANGER : ST_GAS);
             if (!terrain_.telepoints.empty()) addCtrl("TP / GARAGE", B_TP_NEXT, ST_ACCENT);
             addCtrl("SAVE STATE", B_SAVE_STATE, ST_ACCENT);
             addCtrl("LOAD STATE", B_LOAD_STATE, ST_HAND);
@@ -3573,7 +3615,7 @@ void Game::layout()
             }
             else
             {
-                float maxScroll = std::max(0.0f, (29 * rowH + 64 * sc_) - (listBottom - listTop));
+                float maxScroll = std::max(0.0f, (30 * rowH + 64 * sc_) - (listBottom - listTop));
                 scroll_ = std::min(std::max(scroll_, 0.0f), maxScroll);
                 float bw = 44 * sc_, bh2 = 25 * sc_, rx = W_ - m - bw * 2 - 12 * sc_;
                 auto addPair = [&](int idx, int idM, int idP) {
@@ -3615,7 +3657,8 @@ void Game::layout()
                 addToggle(25, B_SET_BGBTN, cfg_.showBgSwitchBtn ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
                 addToggle(26, B_SET_REPODIR, cfg_.repoUseModsDir ? (ru ? "ПАПКА" : "MODS") : (ru ? "КЭШ" : "CACHE"));
                 addToggle(27, B_PICK_SAF, ru ? "ВЫБРАТЬ" : "SELECT");
-                addToggle(28, B_OPEN_GITHUB, "GITHUB");
+                addToggle(28, B_OPEN_GITHUB, "PORT");
+                addToggle(29, B_OPEN_ORIG_GITHUB, "ORIG");
             }
         }
     }
@@ -3766,8 +3809,16 @@ void Game::buttonPressed(int id)
         break;
     case B_RESET_POS:
         if (!actors_.empty()) {
-            actors_[activeActor_].sim.resetInPlace();
-            actors_[activeActor_].unstable = false; accum_ = 0; camSmoothInit_ = false;
+            Actor& act = actors_[activeActor_];
+            if (!act.sim.stats().finite) {
+                float sx = terrain_.loaded ? terrain_.startX : (float)activeActor_ * 3.8f;
+                float sz = terrain_.loaded ? terrain_.startZ : 0.0f;
+                act.sim.init(act.model, terrain_.loaded ? &terrain_.field : nullptr, sx, sz, cfg_.spawnEngineOn, terrain_.loaded ? terrain_.startYaw : 0.0f, terrain_.loaded ? terrain_.startY : -1e9f);
+            } else {
+                act.sim.resetInPlace();
+            }
+            act.unstable = false; accum_ = 0; camSmoothInit_ = false;
+            act.prevGear = act.sim.gear();
         }
         break;
     case B_SLOWMO_TOG:
@@ -3935,7 +3986,8 @@ void Game::buttonPressed(int id)
         if (gfxReady_ && menuBgTex_) { glDeleteTextures(1, &menuBgTex_); menuBgTex_ = 0; }
         menuBgTried_ = false;
         break;
-    case B_OPEN_GITHUB: PlatformOpenUrl(kGithubProjectUrl); break;
+    case B_OPEN_GITHUB: PlatformOpenUrl(kGithubPortUrl); break;
+    case B_OPEN_ORIG_GITHUB: PlatformOpenUrl(kGithubOrigUrl); break;
     case B_SET_AUTOGEAR: cfg_.classicAutoGear = !cfg_.classicAutoGear; saveSettings(); break;
     case B_SET_DBGHUD: cfg_.showHudDebug = !cfg_.showHudDebug; saveSettings(); break;
     case B_SET_CHAR: cfg_.enableCharacter = !cfg_.enableCharacter; if (!cfg_.enableCharacter) onFoot_ = false; saveSettings(); break;
@@ -3944,11 +3996,6 @@ void Game::buttonPressed(int id)
     case B_PICK_SAF: if (requestStorage) requestStorage(); break;
     case B_SAVE_STATE: saveGameState(); break;
     case B_LOAD_STATE: loadGameState(); break;
-    case B_RACE_TOG:
-        if (raceGates_.empty()) initRaceGates();
-        raceActive_ = !raceActive_; raceNextIdx_ = 0; raceTimer_ = 0.0;
-        status_ = raceActive_ ? "Time Trial Started!" : "Time Trial Stopped";
-        break;
     case B_TP_NEXT:
         if (terrain_.loaded && !terrain_.telepoints.empty() && !actors_.empty()) {
             const auto& tp = terrain_.telepoints[tpIdx_ % (int)terrain_.telepoints.size()];
@@ -4847,7 +4894,7 @@ void Game::drawSettingsTab(float listTop, float listBottom, float m)
         return;
     }
 
-    float contentH = 29.0f * rowH + 64 * sc_, viewH = std::max(1.0f, listBottom - listTop);
+    float contentH = 30.0f * rowH + 64 * sc_, viewH = std::max(1.0f, listBottom - listTop);
     float maxScroll = std::max(0.0f, contentH - viewH);
     scroll_ = std::min(std::max(scroll_, 0.0f), maxScroll);
 
@@ -4886,9 +4933,10 @@ void Game::drawSettingsTab(float listTop, float listBottom, float m)
     drawRow(listTop, 25, ru ? "Кнопка фона в меню" : "Menu BG Switch Button", cfg_.showBgSwitchBtn ? (ru ? "Показать" : "Visible") : (ru ? "Скрыть" : "Hidden"));
     drawRow(listTop, 26, ru ? "Папка загрузок репо" : "Repo Download Folder", cfg_.repoUseModsDir ? (ru ? "Папка модов/SAF" : "Mods / SAF Folder") : (ru ? "Кэш приложения" : "App Cache"));
     drawRow(listTop, 27, ru ? "Выбрать SAF папку модов" : "Pick SAF Mods Folder", storageOk ? (ru ? "Выбрана" : "Active") : (ru ? "Выбрать" : "Pick"));
-    drawRow(listTop, 28, ru ? "Исходный код проекта" : "Project GitHub", "github.com");
+    drawRow(listTop, 28, ru ? "GitHub нашего порта" : "Port GitHub", "RoRAndroid/RoR-Android");
+    drawRow(listTop, 29, ru ? "GitHub оригинала RoR" : "Original RoR GitHub", "RigsOfRods/rigs-of-rods");
 
-    float py = listTop + 29 * rowH + 6 * sc_ - scroll_;
+    float py = listTop + 30 * rowH + 6 * sc_ - scroll_;
     if (py >= listTop && py + 50 * sc_ <= listBottom)
     {
         text(m, py, TrStr(ru, "Button Preview:", "Предпросмотр кнопки:"), 1.35f * sc_, 0.75f, 0.85f, 0.95f);
@@ -6145,9 +6193,10 @@ void Game::drawDrive(double dt)
         const char* flbl = "ON FOOT (BOB)";
         text((W_ - textWidth(flbl, 1.45f * sc_)) * 0.5f, m + 50 * sc_, flbl, 1.45f * sc_, 0.35f, 0.92f, 1.0f);
     }
-    if (raceActive_ && !raceGates_.empty())
+    if (activeRaceIdx_ >= 0 && activeRaceIdx_ < (int)races_.size())
     {
-        std::snprintf(b, sizeof(b), "TIME TRIAL CP %d/%zu | %.1fs (BEST %.1fs)", raceNextIdx_ + 1, raceGates_.size(), raceTimer_, raceBest_);
+        const auto& rr = races_[activeRaceIdx_];
+        std::snprintf(b, sizeof(b), "%s | CP %d/%zu | %.1fs (BEST %.1fs)", rr.name.c_str(), raceNextIdx_ + 1, rr.cps.size(), raceTimer_, rr.bestRace);
         text((W_ - textWidth(b, 1.35f * sc_)) * 0.5f, m + 68 * sc_, b, 1.35f * sc_, 0.30f, 1.0f, 0.45f);
     }
     {
@@ -6567,8 +6616,9 @@ void Game::frame(double dt)
         std::snprintf(tip, sizeof(tip), "Drag buttons to move | Selected: %s (%.1fx)",
                       (editHudSel_ >= 0 && editHudSel_ < HS_COUNT) ? slNames[editHudSel_] : "?", scVal);
         float tw = textWidth(tip, 1.35f * sc_);
-        rect((W_ - tw) * 0.5f - 8 * sc_, 46 * sc_, tw + 16 * sc_, 18 * sc_, 0.04f, 0.06f, 0.10f, 0.85f);
-        text((W_ - tw) * 0.5f, 48 * sc_, tip, 1.35f * sc_, 0.95f, 0.92f, 0.45f);
+        float tipY = editHudBarY_ + 28 * sc_;
+        rect((W_ - tw) * 0.5f - 8 * sc_, tipY, tw + 16 * sc_, 18 * sc_, 0.04f, 0.06f, 0.10f, 0.85f);
+        text((W_ - tw) * 0.5f, tipY + 2 * sc_, tip, 1.35f * sc_, 0.95f, 0.92f, 0.45f);
         for (const Btn& bt : btns_)
         {
             drawButton(bt, false, false);

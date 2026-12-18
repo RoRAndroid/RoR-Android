@@ -48,6 +48,14 @@ struct Telepoint
     std::string name;
 };
 
+struct RaceCheckpoint { float x = 0, y = 0, z = 0; };
+struct RaceDef
+{
+    std::string name;
+    int laps = 0;
+    std::vector<RaceCheckpoint> checkpoints;
+};
+
 struct LoadedTerrain
 {
     bool loaded = false;
@@ -74,6 +82,7 @@ struct LoadedTerrain
     std::vector<StaticMeshProto> protos;
     std::vector<StaticObjectInst> objects;
     std::vector<Telepoint> telepoints;
+    std::vector<RaceDef> races;
 
     void destroyGL()
     {
@@ -148,6 +157,7 @@ struct PreparedTerrain
     std::vector<Proto> protos;
     std::vector<StaticObjectInst> objects;
     std::vector<Telepoint> telepoints;
+    std::vector<RaceDef> races;
 };
 
 inline std::vector<std::string> SplitCSV(const std::string& s)
@@ -916,6 +926,8 @@ inline void LoadTerrainObjectsCPU(const ModEntry& e, const std::string& baseDir,
     };
 
     struct ObjLine { std::string line; bool rotYXZ; };
+    struct RawTobjCp { int num; float x, y, z; };
+    std::map<std::string, std::vector<RawTobjCp>> tobjRaces;
     struct TreeSpec { float yaw0, yaw1, sc0, sc1, hd, grid; std::string mesh, dens, col; };
     std::vector<ObjLine> allObjs;
     std::vector<ProcRoadObj> procRoads;
@@ -1128,10 +1140,21 @@ inline void LoadTerrainObjectsCPU(const ModEntry& e, const std::string& baseDir,
         float ry = (float)std::atof(cols[4].c_str());
         float rz = (float)std::atof(cols[5].c_str());
 
-        std::string objName, objType;
+        std::string objName, objType, objInst;
         std::istringstream ois(cols[6]);
-        ois >> objName >> objType;
+        ois >> objName >> objType >> objInst;
         if (objName.empty()) continue;
+        {
+            std::string lo = tex::LowerStr(objInst);
+            if (lo.rfind("checkpoint|", 0) == 0) {
+                std::istringstream cps(lo.substr(11)); std::string sRid, sCid, sAlt;
+                if (std::getline(cps, sRid, '|') && std::getline(cps, sCid, '|')) {
+                    std::getline(cps, sAlt, '|');
+                    int cid = std::atoi(sCid.c_str()), alt = sAlt.empty() ? 0 : std::atoi(sAlt.c_str());
+                    if (!sRid.empty() && alt == 0) tobjRaces[sRid].push_back({cid, ox, oy, oz});
+                }
+            }
+        }
 
         const ODefData* od = getODef(objName);
         if (!od) continue;
@@ -1148,6 +1171,13 @@ inline void LoadTerrainObjectsCPU(const ModEntry& e, const std::string& baseDir,
         }
     }
 
+    for (auto& kv : tobjRaces) {
+        if (kv.second.size() < 2) continue;
+        std::sort(kv.second.begin(), kv.second.end(), [](const RawTobjCp& a, const RawTobjCp& b){ return a.num < b.num; });
+        RaceDef rd; rd.name = "Race " + kv.first;
+        for (const auto& c : kv.second) rd.checkpoints.push_back({c.x, c.y, c.z});
+        out.races.push_back(std::move(rd));
+    }
     if (progress) *progress = 82;
     BuildProceduralRoadsCPU(e, baseDir, out, mats, texMap, procRoads);
 
@@ -1476,7 +1506,7 @@ inline bool PrepareTerrn2Map(const ModEntry& e, PreparedTerrain& out, std::strin
     }
 
     std::string otcFile, navMapImg, tractionMapFile;
-    std::vector<std::string> tobjFiles;
+    std::vector<std::string> tobjFiles, raceFiles, scriptFiles;
     std::string curSection;
     std::istringstream iss(terrnTxt);
     std::string line;
@@ -1496,6 +1526,20 @@ inline bool PrepareTerrn2Map(const ModEntry& e, PreparedTerrain& out, std::strin
             size_t eq = t.find('=');
             std::string fn = tex::TrimStr(eq == std::string::npos ? t : t.substr(0, eq));
             if (!fn.empty()) tobjFiles.push_back(fn);
+            continue;
+        }
+        if (curSection == "races")
+        {
+            size_t eq = t.find('=');
+            std::string fn = tex::TrimStr(eq == std::string::npos ? t : t.substr(0, eq));
+            if (!fn.empty()) raceFiles.push_back(fn);
+            continue;
+        }
+        if (curSection == "scripts")
+        {
+            size_t eq = t.find('=');
+            std::string fn = tex::TrimStr(eq == std::string::npos ? t : t.substr(0, eq));
+            if (!fn.empty()) scriptFiles.push_back(fn);
             continue;
         }
         if (curSection == "teleport" || curSection == "telepoints")
@@ -1979,6 +2023,58 @@ inline bool PrepareTerrn2Map(const ModEntry& e, PreparedTerrain& out, std::strin
     LoadGroundModelsAndLanduse(e, baseDir, tractionMapFile, ldiffs, out);
     BuildTerrainCPU(out, tileX, tileZ);
     LoadTerrainObjectsCPU(e, baseDir, out, tobjFiles, progress);
+
+    // Оригинальные гонки из [Races] (.racetrack) и [Scripts] (.as)
+    for (const std::string& rf : raceFiles) {
+        std::string rtxt;
+        if (!ReadMapAssetRel(e, baseDir, rf, rtxt)) continue;
+        RaceDef rd; rd.name = rf; bool inCp = false;
+        std::istringstream riss(rtxt); std::string rl;
+        struct RawCp { int num, alt; float x, y, z; };
+        std::vector<RawCp> rcs;
+        while (std::getline(riss, rl)) {
+            size_t sc = rl.find("//"); if (sc != std::string::npos) rl.resize(sc);
+            std::string tr = tex::TrimStr(rl), lr = tex::LowerStr(tr);
+            if (tr.empty()) continue;
+            if (lr == "begin_checkpoints") { inCp = true; continue; }
+            if (lr == "end_checkpoints")   { inCp = false; continue; }
+            if (lr.rfind("racetrack_name", 0) == 0) {
+                std::string v = tex::TrimStr(tr.substr(14));
+                if (v.size() >= 2 && v.front() == '"' && v.back() == '"') v = v.substr(1, v.size()-2);
+                if (!v.empty()) rd.name = v;
+            } else if (lr.rfind("racetrack_laps", 0) == 0) {
+                rd.laps = std::atoi(tr.substr(14).c_str());
+            } else if (inCp) {
+                std::string clean = tr; for (char& c : clean) if (c == ',') c = ' ';
+                std::istringstream cis(clean); RawCp c{};
+                if (cis >> c.num >> c.alt >> c.x >> c.y >> c.z && c.alt == 0) rcs.push_back(c);
+            }
+        }
+        std::sort(rcs.begin(), rcs.end(), [](const RawCp& a, const RawCp& b){ return a.num < b.num; });
+        for (const auto& c : rcs) rd.checkpoints.push_back({c.x, c.y, c.z});
+        if (rd.checkpoints.size() >= 2) out.races.push_back(std::move(rd));
+    }
+    for (const std::string& sf : scriptFiles) {
+        std::string stxt;
+        if (!ReadMapAssetRel(e, baseDir, sf, stxt)) continue;
+        std::string ltxt = tex::LowerStr(stxt);
+        if (ltxt.find("addcheckpoint") == std::string::npos && ltxt.find("addrace") == std::string::npos) continue;
+        RaceDef rd; rd.name = sf;
+        size_t pos = 0;
+        while ((pos = stxt.find('{', pos)) != std::string::npos) {
+            size_t end = stxt.find('}', pos);
+            if (end == std::string::npos) break;
+            std::string inner = stxt.substr(pos + 1, end - pos - 1);
+            if (inner.find('{') == std::string::npos) {
+                for (char& ch : inner) if (ch == ',') ch = ' ';
+                std::istringstream vis(inner); float x=0,y=0,z=0,rx=0,ry=0,rz=0;
+                if (vis >> x >> y >> z >> rx >> ry >> rz && std::isfinite(x) && std::isfinite(y) && std::isfinite(z))
+                    rd.checkpoints.push_back({x, y, z});
+            }
+            pos = end + 1;
+        }
+        if (rd.checkpoints.size() >= 2) out.races.push_back(std::move(rd));
+    }
     CloseModZipCache();
     if (progress) *progress = 100;
     return true;
@@ -2015,6 +2111,7 @@ inline void UploadTerrn2MapGL(PreparedTerrain&& prep, LoadedTerrain& out)
     out.dbgTexOk = prep.dbgTexOk;
     out.dbgTexFail = prep.dbgTexFail;
     out.telepoints = std::move(prep.telepoints);
+    out.races = std::move(prep.races);
 
     if (!prep.terrVerts.empty() && !prep.terrIdx.empty())
     {
@@ -2132,6 +2229,7 @@ inline bool StepTerrn2UploadGL(TerrainUploadState& st, LoadedTerrain& out,
         out.dbgTexOk = prep.dbgTexOk;
         out.dbgTexFail = prep.dbgTexFail;
         out.telepoints = std::move(prep.telepoints);
+        out.races = std::move(prep.races);
 
         if (!prep.terrVerts.empty() && !prep.terrIdx.empty())
         {

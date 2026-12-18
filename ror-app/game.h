@@ -116,7 +116,7 @@ private:
         B_HUD_PRESET, B_HUD_SZ_M, B_HUD_SZ_P, B_HUD_RESET, B_HUD_DONE,
         B_MENU_TIME_TOG, B_TIME_M1H, B_TIME_P1H, B_TIME_DAY, B_TIME_DUSK, B_TIME_NIGHT, B_TIME_SPD, B_GFX_PRESET,
         B_HUD_COMPACT, B_DEL_CAR, B_PARK_TOG, B_CHAR_TOG, B_CHAR_JUMP,
-        B_SAVE_STATE, B_LOAD_STATE, B_RACE_TOG, B_TP_NEXT, B_MENU_BG_NEXT, B_OPEN_GITHUB,
+        B_SAVE_STATE, B_LOAD_STATE, B_OPEN_ORIG_GITHUB, B_TP_NEXT, B_MENU_BG_NEXT, B_OPEN_GITHUB,
         B_SET_AUTOGEAR, B_SET_DBGHUD, B_SET_CHAR, B_SET_BGBTN, B_SET_REPODIR, B_PICK_SAF,
         B_REPO_DL_BASE = 1500,
         B_CMD_HOLD_BASE = 2000,
@@ -412,11 +412,11 @@ private:
     bool onFoot_ = false, bobGrounded_ = true;
     float bobX_ = 0, bobY_ = 0, bobZ_ = 0, bobVy_ = 0, bobYaw_ = 0, bobPhase_ = 0;
     unsigned bobTex_ = 0;
-    int menuBgIdx_ = -1, raceNextIdx_ = 0, tpIdx_ = 0;
-    bool raceActive_ = false;
-    double raceTimer_ = 0.0, raceBest_ = 0.0;
-    struct RaceGate { float x = 0, y = 0, z = 0; std::string name; };
-    std::vector<RaceGate> raceGates_;
+    int menuBgIdx_ = -1, raceNextIdx_ = 0, tpIdx_ = 0, activeRaceIdx_ = -1, raceLap_ = 0, prevRaceCpIdx_ = -1;
+    double raceTimer_ = 0.0, raceLapTimer_ = 0.0;
+    float editHudBarY_ = 132.0f;
+    struct RaceRuntime { std::string name; int laps = 0; std::vector<rorterr::RaceCheckpoint> cps; double bestLap = 0.0, bestRace = 0.0; };
+    std::vector<RaceRuntime> races_;
     unsigned prog3d_ = 0, progUI_ = 0, progTexUI_ = 0, progTex_ = 0, progTerr_ = 0, progSky_ = 0, progWater_ = 0;
     int loc3Pos_ = 0, loc3Col_ = 0, loc3Mvp_ = 0, loc3AmbCol_ = 0, loc3CamPos_ = 0, loc3FogCol_ = 0, loc3FogDist_ = 0;
     int loc3HeadPos_ = 0, loc3HeadDir_ = 0, loc3HeadRange_ = 0, loc3HeadPow_ = 0;
