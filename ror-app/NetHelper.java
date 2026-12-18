@@ -519,23 +519,71 @@ public class NetHelper {
     }
 
 
+    private static String findSafChild(Activity act, Uri treeUri, String parentDocId, String name, boolean wantDir) {
+        Cursor c = null;
+        try {
+            Uri cu = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId);
+            c = act.getContentResolver().query(cu, new String[]{
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE
+            }, null, null, null);
+            if (c != null) {
+                while (c.moveToNext()) {
+                    String cid = c.getString(0), dn = c.getString(1), mt = c.getString(2);
+                    boolean isDir = DocumentsContract.Document.MIME_TYPE_DIR.equals(mt);
+                    if (dn != null && dn.equalsIgnoreCase(name) && isDir == wantDir) return cid;
+                }
+            }
+        } catch (Throwable ignored) {
+        } finally { if (c != null) try { c.close(); } catch (Throwable ignored) {} }
+        return null;
+    }
+
     private static void mirrorToSafIfPicked(File src) {
         Activity act = sAct;
         if (act == null || src == null || !src.exists()) return;
         String name = src.getName();
-        if (!isSupportedSafFile(name) || name.endsWith(".apk")) return;
+        File parFile = src.getParentFile();
+        String parName = parFile != null ? parFile.getName().toLowerCase() : "";
+        if ("_cache".equals(parName) || !isSupportedSafFile(name) || name.endsWith(".apk")) return;
         String uriStr = act.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getString(KEY_TREE_URI, "");
         if (uriStr == null || uriStr.isEmpty()) return;
         try {
             Uri treeUri = Uri.parse(uriStr);
-            Uri parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, DocumentsContract.getTreeDocumentId(treeUri));
+            String rootId = DocumentsContract.getTreeDocumentId(treeUri);
+            String targetDocId = rootId;
+            boolean isTerrain = "terrains".equals(parName);
+            String rootLow = rootId.toLowerCase();
+            if (isTerrain && !rootLow.endsWith("/terrains") && !rootLow.endsWith(":terrains")) {
+                String subId = findSafChild(act, treeUri, rootId, "terrains", true);
+                if (subId == null) {
+                    Uri ru = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootId);
+                    Uri cu = DocumentsContract.createDocument(act.getContentResolver(), ru, DocumentsContract.Document.MIME_TYPE_DIR, "terrains");
+                    if (cu != null) subId = DocumentsContract.getDocumentId(cu);
+                }
+                if (subId != null) targetDocId = subId;
+            } else if (!isTerrain && !rootLow.endsWith("/vehicles") && !rootLow.endsWith(":vehicles") && !rootLow.endsWith("/mods") && !rootLow.endsWith(":mods")) {
+                String subId = findSafChild(act, treeUri, rootId, "vehicles", true);
+                if (subId == null) subId = findSafChild(act, treeUri, rootId, "mods", true);
+                if (subId == null) {
+                    Uri ru = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootId);
+                    Uri cu = DocumentsContract.createDocument(act.getContentResolver(), ru, DocumentsContract.Document.MIME_TYPE_DIR, "vehicles");
+                    if (cu != null) subId = DocumentsContract.getDocumentId(cu);
+                }
+                if (subId != null) targetDocId = subId;
+            }
+            String oldId = findSafChild(act, treeUri, targetDocId, name, false);
+            if (oldId != null) {
+                try { DocumentsContract.deleteDocument(act.getContentResolver(), DocumentsContract.buildDocumentUriUsingTree(treeUri, oldId)); } catch (Throwable ignored) {}
+            }
+            Uri parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, targetDocId);
             Uri dstUri = DocumentsContract.createDocument(act.getContentResolver(), parentUri, "application/octet-stream", name);
             if (dstUri != null) {
                 OutputStream os = act.getContentResolver().openOutputStream(dstUri);
                 FileInputStream fis = new FileInputStream(src);
                 if (os != null) {
-                    byte[] buf = new byte[32768];
-                    int n;
+                    byte[] buf = new byte[32768]; int n;
                     while ((n = fis.read(buf)) >= 0) if (n > 0) os.write(buf, 0, n);
                     os.flush(); os.close();
                 }

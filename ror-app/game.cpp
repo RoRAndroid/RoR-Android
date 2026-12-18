@@ -5195,15 +5195,32 @@ void Game::drawRepoTab(float listTop, float listBottom, float m)
             text(m + 12 * sc_, fy + 8 * sc_, fit(fb, W_ - 2 * m - 155 * sc_, 1.4f * sc_), 1.4f * sc_, 1, 1, 1);
             fy += 42 * sc_;
         }
-        if (!it.description.empty() && fy + 22 * sc_ < listBottom) {
-            std::string desc = it.description;
-            fy += 6 * sc_;
-            for (int ln = 0; ln < 4 && !desc.empty() && fy + 18 * sc_ < listBottom; ln++) {
-                std::string lineTxt = fit(desc, W_ - 2 * m - 16 * sc_, 1.20f * sc_);
-                text(m + 8 * sc_, fy, lineTxt, 1.20f * sc_, 0.82f, 0.87f, 0.94f);
-                fy += 18 * sc_;
-                if (lineTxt.size() >= desc.size()) break;
-                desc = desc.substr(lineTxt.size());
+        if (!it.description.empty() && fy + 24 * sc_ < listBottom - 6 * sc_) {
+            std::string flatDesc;
+            flatDesc.reserve(it.description.size());
+            for (char ch : it.description) {
+                if (ch == '\n' || ch == '\r' || ch == '\t') {
+                    if (flatDesc.empty() || flatDesc.back() != ' ') flatDesc.push_back(' ');
+                } else flatDesc.push_back(ch);
+            }
+            fy += 4 * sc_;
+            float maxW = W_ - 2 * m - 16 * sc_;
+            for (int ln = 0; ln < 4 && !flatDesc.empty() && fy + 18 * sc_ <= listBottom - 8 * sc_; ln++) {
+                while (!flatDesc.empty() && flatDesc.front() == ' ') flatDesc.erase(flatDesc.begin());
+                if (flatDesc.empty()) break;
+                std::string lineTxt = fit(flatDesc, maxW, 1.15f * sc_);
+                if (lineTxt.empty()) break;
+                if (lineTxt.size() < flatDesc.size() && lineTxt.size() > 3 && lineTxt.compare(lineTxt.size() - 3, 3, "...") == 0) {
+                    size_t take = lineTxt.size() - 3;
+                    size_t sp = flatDesc.rfind(' ', take);
+                    if (sp != std::string::npos && sp > 8) take = sp;
+                    lineTxt = flatDesc.substr(0, take);
+                    flatDesc = flatDesc.substr(take);
+                } else {
+                    flatDesc.clear();
+                }
+                text(m + 8 * sc_, fy, lineTxt, 1.15f * sc_, 0.82f, 0.87f, 0.94f);
+                fy += 16 * sc_;
             }
         }
         return;

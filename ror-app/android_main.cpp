@@ -434,13 +434,13 @@ void android_main(android_app* app)
     initNetHelper();
 
     // Папки модов: общая (удобно закидывать из файлового менеджера) и папка приложения.
-    g.dirs.push_back("/sdcard/RoR-Android/mods"); g.dirs.push_back("/sdcard/RoR-Android/terrains");
+    g.dirs.push_back("/sdcard/RoR-Android/mods"); g.dirs.push_back("/sdcard/RoR-Android/vehicles"); g.dirs.push_back("/sdcard/RoR-Android/terrains");
     std::string safDir = getSafDir();
     if (!safDir.empty()) g.dirs.push_back(safDir);
-    if (app->activity->externalDataPath) { g.dirs.push_back(std::string(app->activity->externalDataPath) + "/mods"); g.dirs.push_back(std::string(app->activity->externalDataPath) + "/terrains"); }
+    if (app->activity->externalDataPath) { g.dirs.push_back(std::string(app->activity->externalDataPath) + "/mods"); g.dirs.push_back(std::string(app->activity->externalDataPath) + "/vehicles"); g.dirs.push_back(std::string(app->activity->externalDataPath) + "/terrains"); }
     g.game.setAssetManager(app->activity->assetManager);
     std::string wrBase = app->activity->externalDataPath ? std::string(app->activity->externalDataPath) : safDir;
-    if (!wrBase.empty()) g.game.setWritableDirs(wrBase + "/mods", wrBase + "/terrains");
+    if (!wrBase.empty()) g.game.setWritableDirs(wrBase + "/vehicles", wrBase + "/terrains");
     g.game.setModDirs(g.dirs);
     g.game.requestStorage = requestStorage;
     refreshFolders(true);

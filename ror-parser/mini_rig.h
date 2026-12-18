@@ -936,12 +936,11 @@ public:
         hooks_.clear(); ropables_ = m.ropables; ties_.clear(); ropes_.clear();
         animators_.clear(); triggers_.clear();
         active_grab = GrabPin(); pinned_grabs.clear(); last_grab_force_ = 0.0f;
-        total_mass_ = 0.0f; cmd_pump_work_ = 0.0f; spawn_settle_ticks_ = 500; pending_detach_grp_ = 0;
+        total_mass_ = 0.0f; cmd_pump_work_ = 0.0f; spawn_settle_ticks_ = 120; pending_detach_grp_ = 0;
 
         for (const SimNode& s : m.nodes)
         {
             float nm = (std::isfinite(s.mass) && s.mass > 0.01f) ? s.mass : 0.05f;
-            if (!s.tyre && !s.rim && !s.is_cinecam && !s.override_mass && s.minimass > 0.0f && (!m.minimass_skip_loaded || !s.loaded)) nm = std::fmax(nm, s.minimass);
             nodes_.push_back(N{{s.x + spawnX, s.y, s.z + spawnZ}, {0, 0, 0}, {0, 0, 0}, nm, s.tyre, s.rim, s.immovable, s.no_ground_contact, false, s.friction, s.volume, s.surface, s.buoyancy, s.lockgroup, s.is_contacter, s.name});
             total_mass_ += nm;
         }
@@ -1400,7 +1399,7 @@ public:
         float gy0 = 0.0f; V3 gn0{0,1,0}; terrain->sample(refX, refZ, gy0, gn0);
         float topLim = (spawnY > gy0 + 0.5f) ? (spawnY + 3.0f) : (terrain->sampleTop(refX, refZ, 250.0f) + 0.5f);
         float baseGround = terrain->sampleSurfaceBelow(refX, refZ, topLim, true);
-        float verticalOffset = (baseGround + 0.06f) - minNodeY;
+        float verticalOffset = (baseGround + 0.015f) - minNodeY;
         if (terrain->hasWater)
         {
             float wl = (terrain->waterY + 0.06f) - minNodeY;
@@ -1411,7 +1410,7 @@ public:
         {
             if (n.no_ground_contact) continue;
             float gy = terrain->sampleSurfaceBelow(n.pos.x, n.pos.z, maxLim, false);
-            float need = (gy + 0.06f) - (n.pos.y + verticalOffset);
+            float need = (gy + 0.015f) - (n.pos.y + verticalOffset);
             if (need > 0.0f) verticalOffset += need;
         }
         for (N& n : nodes_) if (!n.immovable) n.pos.y += verticalOffset;
@@ -1513,7 +1512,7 @@ public:
         for (auto& sl : slidenodes_) sl.broken = false;
         for (auto& rs : rotators_) rs.angle = 0.0f;
         pending_detach_grp_ = 0;
-        spawn_settle_ticks_ = 500;
+        spawn_settle_ticks_ = 120;
         if (has_eng_) { eng_.setSubmerged(false); if (!eng_.running() && eng_.contact()) eng_.startEngine(); }
         broken_ = 0;
         node_active_beams_.assign(nodes_.size(), 0);
@@ -1677,6 +1676,7 @@ public:
             if (!n.immovable)
             {
                 n.vel += n.force * (1.0f / n.mass) * dt;
+                if (spawn_settle_ticks_ > 20) n.vel = n.vel * 0.96f;
                 n.pos += n.vel * dt;
             }
             bx0 = std::fmin(bx0, n.pos.x); by0 = std::fmin(by0, n.pos.y); bz0 = std::fmin(bz0, n.pos.z);

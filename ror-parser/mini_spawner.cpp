@@ -250,7 +250,7 @@ void buildSingleRingWheel(Ctx& c, BaseWheel const& w, float radius, float spring
         addBeam(c, inner, next_inner, rim_k, rim_d);
         addBeam(c, inner, next_outer, rim_k, rim_d);
         if (rig >= 0)
-            addBeam(c, rig, rigSide1 ? outer : inner, tyre_k, tyre_d, false);
+            addBeam(c, rig, rigSide1 ? outer : inner, tyre_k, tyre_d, true);
     }
 
     mini::SimWheel sw;
@@ -470,7 +470,7 @@ void buildFlexBodyWheel(Ctx& c, FlexBodyWheel const& w, float global_minimass)
         if (rig >= 0)
         {
             float d1 = dist(c.R->nodes[rig], n1), d2 = dist(c.R->nodes[rig], n2);
-            addBeam(c, rig, (d1 < d2) ? t_o : t_i, tk, td, false);
+            addBeam(c, rig, (d1 < d2) ? t_o : t_i, tk, td, true);
         }
     }
 
