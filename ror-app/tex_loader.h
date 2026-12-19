@@ -40,7 +40,7 @@ namespace tex {
 
 struct MaterialInfo
 {
-    std::string name, parentName, diffuseTex, diffuseTexOn, diffuseAlias;
+    std::string name, parentName, diffuseTex, diffuseTexOn, diffuseAlias, damagedTex;
     std::map<std::string, std::string> aliases;
     float dr = 1, dg = 1, db = 1, da = 1, er = 0, eg = 0, eb = 0, scrollU = 0, scrollV = 0;
     bool hasDiffuse = false, hasEmissive = false, hasShader = false;

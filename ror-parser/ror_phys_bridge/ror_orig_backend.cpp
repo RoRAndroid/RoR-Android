@@ -1,0 +1,753 @@
+// Bridge connecting mini::RigSim / mini::TerrainField to the authentic Rigs of Rods physics core.
+#include "ror_orig_backend.h"
+#include "mini_rig.h"
+
+#include "Actor.h"
+#include "ActorSpawner.h"
+#include "Application.h"
+#include "CacheSystem.h"
+#include "Collisions.h"
+#include "Engine.h"
+#include "GameContext.h"
+#include "RigDef_File.h"
+#include "RigDef_Parser.h"
+#include "Terrain.h"
+#include "Wavefield.h"
+#include "ogre_min.h"
+
+#include <Ogre.h>
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <exception>
+#include <memory>
+#include <string>
+#include <vector>
+
+#ifdef __ANDROID__
+#include <android/log.h>
+#define ROR_LOGI(...) __android_log_print(ANDROID_LOG_INFO, "RoRPhys", __VA_ARGS__)
+#define ROR_LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "RoRPhys", __VA_ARGS__)
+#else
+#define ROR_LOGI(...) do { std::fprintf(stderr, "[RoRPhys] " __VA_ARGS__); std::fprintf(stderr, "\n"); } while (0)
+#define ROR_LOGE(...) do { std::fprintf(stderr, "[RoRPhys ERR] " __VA_ARGS__); std::fprintf(stderr, "\n"); } while (0)
+#endif
+
+
+static RoR::Actor* g_step_actor = nullptr;
+static bool g_step_do_update = false;
+static RoR::Actor* g_pp_actor = nullptr;
+static std::string g_pp_submesh_gm;
+namespace RoR {
+ActorManager::ActorManager() {}
+ActorManager::~ActorManager() {}
+void ActorManager::UpdatePhysicsSimulation() {
+    if (g_step_actor && (g_step_actor->ar_update_physics = g_step_actor->CalcForcesEulerPrepare(g_step_do_update))) {
+        g_step_actor->CalcForcesEulerCompute(g_step_do_update, 33);
+    }
+}
+} // namespace RoR
+namespace RoR {
+void ActorManager::WakeUpAllActors() {
+    Actor* actor = g_pp_actor;
+    if (!actor || !actor->ar_nodes || !actor->ar_beams || actor->ar_num_nodes <= 0) return;
+
+    actor->ar_initial_node_positions.resize(actor->ar_num_nodes);
+    actor->ar_initial_beam_defaults.resize(actor->ar_num_beams);
+    actor->ar_initial_node_masses.resize(actor->ar_num_nodes);
+    for (int i = 0; i < actor->ar_num_nodes; i++) {
+        actor->ar_initial_node_positions[i] = actor->ar_nodes[i].AbsPosition;
+    }
+
+    actor->recalculateNodeMasses();
+    actor->ar_initial_total_mass = actor->ar_total_mass;
+    actor->ar_original_dry_mass = actor->ar_dry_mass;
+    actor->ar_original_load_mass = actor->ar_load_mass;
+    actor->ar_orig_minimass = actor->ar_minimass;
+    for (int i = 0; i < actor->ar_num_nodes; i++) {
+        actor->ar_initial_node_masses[i] = actor->ar_nodes[i].mass;
+    }
+
+    actor->calcNodeConnectivityGraph();
+    actor->UpdateBoundingBoxes();
+    actor->calculateAveragePosition();
+    actor->m_min_camera_radius = 0.0f;
+    for (int i = 0; i < actor->ar_num_nodes; i++) {
+        float dist = actor->ar_nodes[i].AbsPosition.squaredDistance(actor->m_avg_node_position);
+        if (dist > actor->m_min_camera_radius) actor->m_min_camera_radius = dist;
+    }
+    actor->m_min_camera_radius = std::sqrt(actor->m_min_camera_radius) * 1.2f;
+
+    auto* col = App::GetGameContext()->GetTerrain()->GetCollisions();
+    if (!g_pp_submesh_gm.empty() && col) {
+        actor->ar_submesh_ground_model = col->getGroundModelByString(g_pp_submesh_gm);
+    }
+    if (!actor->ar_submesh_ground_model && col) {
+        actor->ar_submesh_ground_model = col->defaultgm;
+    }
+
+    for (int i = 0; i < actor->ar_num_beams; i++) {
+        actor->ar_beams[i].initial_beam_strength = actor->ar_beams[i].strength;
+        actor->ar_beams[i].default_beam_deform   = actor->ar_beams[i].minmaxposnegstress;
+        actor->ar_initial_beam_defaults[i]       = std::make_pair(actor->ar_beams[i].k, actor->ar_beams[i].d);
+    }
+
+    actor->m_spawn_rotation = actor->getRotation();
+
+    actor->m_wheel_node_count = 0;
+    actor->m_net_first_wheel_node = actor->ar_num_nodes;
+    for (int i = 0; i < actor->ar_num_nodes; i++) {
+        if (actor->ar_nodes[i].nd_tyre_node) actor->m_wheel_node_count++;
+    }
+    for (int i = 0; i < actor->ar_num_nodes; i++) {
+        if (actor->ar_nodes[i].nd_tyre_node || actor->ar_nodes[i].nd_rim_node) {
+            actor->m_net_first_wheel_node = i;
+            break;
+        }
+    }
+}
+} // namespace RoR
+static RoR::ActorManager g_step_mgr;
+
+namespace ror_orig {
+
+static const mini::TerrainField* g_tf = nullptr;
+static RoR::TerrainPtr g_terrain;
+static std::unique_ptr<RoR::Collisions> g_col;
+static std::unique_ptr<RoR::Wavefield> g_wave;
+static bool g_defaults_init = false;
+static RoR::ActorInstanceID_t g_next_id = 1;
+
+struct TerrainKey {
+    const mini::TerrainField* ptr = nullptr;
+    size_t colCount = 0;
+    size_t hCount = 0;
+    float waterY = 0.0f;
+    bool hasWater = false;
+    float wx = 0.0f, wz = 0.0f;
+    bool operator==(const TerrainKey& o) const {
+        return ptr == o.ptr && colCount == o.colCount && hCount == o.hCount &&
+               waterY == o.waterY && hasWater == o.hasWater && wx == o.wx && wz == o.wz;
+    }
+};
+static TerrainKey g_tkey;
+
+
+static void EnsureRoRDefaults() {
+    if (g_defaults_init) return;
+    g_defaults_init = true;
+    RoR::App::io_analog_smoothing->setVal(1.0f);
+    RoR::App::io_analog_sensitivity->setVal(1.0f);
+    RoR::App::io_blink_lock_range->setVal(0.4f);
+    RoR::App::sim_spawn_running->setVal(1);
+    RoR::App::sim_gearbox_mode->setVal(0);
+    RoR::App::sim_no_collisions->setVal(0);
+    RoR::App::sim_no_self_collisions->setVal(0);
+    RoR::App::gfx_water_waves->setVal(0);
+    RoR::App::gfx_flares_mode->setVal(0);       // GfxFlaresMode::NONE (GLES2 draws flares)
+    RoR::App::gfx_enable_videocams->setVal(0);  // GLES2 handles videocams
+    RoR::App::gfx_window_videocams->setVal(0);
+    RoR::App::diag_videocameras->setVal(0);
+    RoR::App::gfx_particles_mode->setVal(0);
+    RoR::App::mp_state->setVal(0);
+    RoR::App::sim_soft_reset_mode->setVal(1);
+    RoR::App::sim_live_repair_interval->setVal(0.5f);
+    RoR::App::sim_realistic_commands->setVal(0);
+}
+
+static void AddGM(RoR::Collisions& col, const char* name, float va, float ms, float mc,
+                  float t2, float vs, float alpha, float strength, float solidLvl,
+                  float fluidDens = 0.0f, float flowK = 0.0f, float flowN = 1.0f) {
+    RoR::ground_model_t gm;
+    std::memset(&gm, 0, sizeof(gm));
+    gm.fx_colour = Ogre::ColourValue::White;
+    gm.va = va; gm.ms = ms; gm.mc = mc; gm.t2 = t2; gm.vs = vs; gm.alpha = alpha;
+    gm.strength = strength; gm.solid_ground_level = solidLvl;
+    gm.fluid_density = fluidDens; gm.flow_consistency_index = flowK;
+    gm.flow_behavior_index = flowN; gm.drag_anisotropy = 1.0f;
+    std::strncpy(gm.name, name, sizeof(gm.name) - 1);
+    std::strncpy(gm.basename, name, sizeof(gm.basename) - 1);
+    auto& gmMap = *col.getGroundModels();
+    if (gmMap.find(name) == gmMap.end()) gmMap[name] = gm;
+}
+
+static void PopulateGroundModels(RoR::Collisions& col) {
+    AddGM(col, "concrete", 3.0f, 1.20f, 0.75f, 0.010f, 6.0f, 2.0f, 1.0f, 0.00f);
+    AddGM(col, "asphalt",  3.0f, 1.25f, 0.80f, 0.010f, 6.0f, 2.0f, 1.0f, 0.00f);
+    AddGM(col, "gravel",   2.0f, 0.75f, 0.55f, 0.015f, 4.0f, 2.0f, 0.9f, 0.00f);
+    AddGM(col, "grass",    2.0f, 0.65f, 0.45f, 0.020f, 3.5f, 2.0f, 0.8f, 0.02f);
+    AddGM(col, "mud",      1.0f, 0.50f, 0.35f, 0.100f, 2.5f, 2.0f, 0.4f, 0.25f);
+    AddGM(col, "sand",     1.0f, 0.60f, 0.45f, 0.050f, 3.0f, 2.0f, 0.5f, 0.15f);
+    AddGM(col, "ice",      0.2f, 0.15f, 0.10f, 0.005f, 1.0f, 2.0f, 1.0f, 0.00f);
+    AddGM(col, "snow",     0.5f, 0.35f, 0.25f, 0.020f, 2.0f, 2.0f, 0.6f, 0.10f);
+    AddGM(col, "rock",     3.0f, 1.10f, 0.70f, 0.010f, 5.0f, 2.0f, 1.0f, 0.00f);
+    AddGM(col, "metal",    3.0f, 0.90f, 0.60f, 0.010f, 5.0f, 2.0f, 1.0f, 0.00f);
+    AddGM(col, "water",    0.1f, 0.10f, 0.10f, 0.000f, 1.0f, 1.0f, 0.1f, 0.00f, 1000.0f, 100.0f, 1.0f);
+    auto& gms = *col.getGroundModels();
+    if (gms.count("concrete")) col.defaultgm = &gms["concrete"];
+    if (gms.count("gravel"))   col.defaultgroundgm = &gms["gravel"];
+}
+
+void ClearTerrain() {
+    g_col.reset();
+    g_wave.reset();
+    if (g_terrain) {
+        g_terrain->m_collisions = nullptr;
+        g_terrain->m_wavefield = nullptr;
+    }
+    g_tf = nullptr;
+    g_tkey = TerrainKey{};
+}
+
+void SyncTerrain(const mini::TerrainField* tf) {
+    EnsureRoRDefaults();
+    TerrainKey k;
+    if (tf && tf->active) {
+        k.ptr = tf; k.colCount = tf->colTris.size(); k.hCount = tf->heights.size();
+        k.waterY = tf->waterY; k.hasWater = tf->hasWater; k.wx = tf->worldX; k.wz = tf->worldZ;
+    }
+    if (g_terrain && g_col && k == g_tkey) return;
+    g_tkey = k;
+    g_tf = (tf && tf->active) ? tf : nullptr;
+
+    float wx = g_tf ? std::max(100.0f, g_tf->worldX) : 3000.0f;
+    float wz = g_tf ? std::max(100.0f, g_tf->worldZ) : 3000.0f;
+    size_t totalTris = g_tf ? g_tf->colTris.size() : (size_t)0;
+
+    ROR_LOGI("SyncTerrain START: %.0fx%.0f tris=%zu (100%% lossless, CELL_SIZE=8)", wx, wz, totalTris);
+
+    g_col.reset();
+    g_col = std::make_unique<RoR::Collisions>(Ogre::Vector3(wx, 500.0f, wz));
+    PopulateGroundModels(*g_col);
+
+    size_t added = 0;
+    if (g_tf && totalTris > 0) {
+        for (const auto& t : g_tf->colTris) {
+            Ogre::Vector3 a(t.a.x, t.a.y, t.a.z), b(t.b.x, t.b.y, t.b.z), c(t.c.x, t.c.y, t.c.z);
+            if ((b - a).crossProduct(c - a).squaredLength() < 1e-10f) continue;
+            g_col->addCollisionTri(a, b, c, g_col->defaultgm);
+            added++;
+        }
+    }
+    g_col->finishLoadingTerrain();
+
+    g_wave.reset();
+    g_wave = std::make_unique<RoR::Wavefield>(Ogre::Vector3(wx, 500.0f, wz));
+    float waterLvl = (g_tf && g_tf->hasWater) ? g_tf->waterY : -9999.0f;
+    g_wave->SetStaticWaterHeight(waterLvl);
+    g_wave->SetWavesHeight(0.0f);
+
+    if (!g_terrain) g_terrain = new RoR::Terrain();
+    g_terrain->m_collisions = g_col.get();
+    g_terrain->m_wavefield = g_wave.get();
+    g_terrain->m_water_height = waterLvl;
+    g_terrain->m_cur_gravity = DEFAULT_GRAVITY;
+    ROR_LOGI("SyncTerrain DONE: added=%zu/%zu water=%.2f", added, totalTris, waterLvl);
+}
+
+void SyncTerrainAt(const mini::TerrainField* tf, float, float) {
+    SyncTerrain(tf);
+}
+
+struct OrigActorHandle {
+    RoR::ActorPtr actor;
+    std::vector<Ogre::Vector3> restLocal;
+    std::vector<float> restL, restStr, restDef, restMaxP, restMaxN, restMM;
+    int stepCount = 0;
+    int lastMode = 1;
+    int prevBroken = 0;
+    bool prevStarter = false;
+    bool valid = false;
+    bool hasWarnedMismatch = false;
+};
+
+static void PlaceActorNodes(OrigActorHandle* h, const mini::TerrainField* tf,
+                            float spawnX, float spawnY, float spawnZ, float yawDeg) {
+    RoR::Actor* a = h->actor.GetRef();
+    if (!a || a->ar_num_nodes <= 0) return;
+
+    float rad = yawDeg * 3.14159265359f / 180.0f;
+    float cs = std::cos(rad), sn = std::sin(rad);
+    float minY = 1e9f, maxY = -1e9f;
+
+    for (int i = 0; i < a->ar_num_nodes; i++) {
+        Ogre::Vector3 p = h->restLocal[i];
+        float rx = p.x * cs - p.z * sn;
+        float rz = p.x * sn + p.z * cs;
+        a->ar_nodes[i].RelPosition = Ogre::Vector3(rx, p.y, rz);
+        if (!a->ar_nodes[i].nd_no_ground_contact) {
+            minY = std::min(minY, p.y);
+            maxY = std::max(maxY, p.y);
+        }
+    }
+    if (minY > 1e8f) { minY = 0.0f; maxY = 1.0f; }
+
+    float verticalOffset = 0.06f - minY;
+    if (tf && tf->active) {
+        float gy0 = 0.0f; mini::V3 gn0{0,1,0}; tf->sample(spawnX, spawnZ, gy0, gn0);
+        float topLim = (spawnY > gy0 + 0.5f) ? (spawnY + 3.0f) : (tf->sampleTop(spawnX, spawnZ, 250.0f) + 0.5f);
+        float baseGround = tf->sampleSurfaceBelow(spawnX, spawnZ, topLim, true);
+        if (g_col) {
+            float cg = g_col->getSurfaceHeightBelow(spawnX, spawnZ, topLim);
+            if (std::isfinite(cg) && cg <= topLim && cg > baseGround) baseGround = cg;
+        }
+        verticalOffset = (baseGround + 0.08f) - minY;
+        if (tf->hasWater) verticalOffset = std::max(verticalOffset, (tf->waterY + 0.08f) - minY);
+
+        float maxLim = maxY + verticalOffset + 1.5f;
+        for (int i = 0; i < a->ar_num_nodes; i++) {
+            if (a->ar_nodes[i].nd_no_ground_contact) continue;
+            float wx = spawnX + a->ar_nodes[i].RelPosition.x;
+            float wz = spawnZ + a->ar_nodes[i].RelPosition.z;
+            float gy = tf->sampleSurfaceBelow(wx, wz, maxLim, false);
+            float need = (gy + 0.06f) - (a->ar_nodes[i].RelPosition.y + verticalOffset);
+            if (need > 0.0f) verticalOffset += need;
+        }
+    }
+
+    a->ar_origin = Ogre::Vector3::ZERO;
+    for (int i = 0; i < a->ar_num_nodes; i++) {
+        auto& nd = a->ar_nodes[i];
+        nd.RelPosition.x += spawnX;
+        nd.RelPosition.y += verticalOffset;
+        nd.RelPosition.z += spawnZ;
+        nd.AbsPosition = nd.RelPosition;
+        nd.Velocity = Ogre::Vector3::ZERO;
+        nd.Forces = Ogre::Vector3::ZERO;
+        nd.nd_has_ground_contact = false;
+        nd.nd_has_mesh_contact = false;
+    }
+}
+
+OrigActorHandle* CreateActor(const std::string& name, const std::string& truckText,
+                             const std::string& sectionConfig,
+                             const mini::TerrainField* tf,
+                             float spawnX, float spawnY, float spawnZ,
+                             float yawDeg, bool startEngine) {
+    if (truckText.empty()) return nullptr;
+    SyncTerrainAt(tf, spawnX, spawnZ);
+
+    try {
+        MemStream stream(name, truckText.data(), truckText.size());
+        RigDef::Parser parser;
+        parser.Prepare();
+        parser.ProcessOgreStream(&stream, "General");
+        parser.Finalize();
+        auto doc = parser.GetFile();
+        if (!doc || !doc->root_module || doc->root_module->nodes.empty()) {
+            ROR_LOGE("CreateActor(%s): empty RigDef doc", name.c_str());
+            return nullptr;
+        }
+
+        RoR::CacheEntryPtr entry = new RoR::CacheEntry();
+        entry->fname = name;
+        entry->dname = name;
+        entry->resource_group = "General";
+        entry->actor_def = doc;
+
+        RoR::ActorSpawnRequest rq;
+        rq.asr_cache_entry = entry;
+        rq.asr_config = sectionConfig;
+        rq.asr_position = Ogre::Vector3::ZERO;
+        rq.asr_rotation = Ogre::Quaternion::IDENTITY;
+        rq.asr_enter = true;
+
+        RoR::ActorPtr actor = new RoR::Actor(g_next_id++, 0, doc, rq);
+        RoR::ActorSpawner spawner;
+        spawner.ConfigureSections(sectionConfig, doc);
+        spawner.ProcessNewActor(actor, rq, doc);
+
+        if (!actor->ar_nodes || actor->ar_num_nodes <= 0 || !actor->ar_beams) {
+            ROR_LOGE("CreateActor(%s): spawner produced no nodes/beams", name.c_str());
+            return nullptr;
+        }
+
+        auto* h = new OrigActorHandle();
+        h->actor = actor;
+        h->restLocal.resize(actor->ar_num_nodes);
+        for (int i = 0; i < actor->ar_num_nodes; i++) h->restLocal[i] = actor->ar_nodes[i].RelPosition;
+
+        h->restL.resize(actor->ar_num_beams);
+        h->restStr.resize(actor->ar_num_beams);
+        h->restDef.resize(actor->ar_num_beams);
+        h->restMaxP.resize(actor->ar_num_beams);
+        h->restMaxN.resize(actor->ar_num_beams);
+        h->restMM.resize(actor->ar_num_beams);
+        for (int i = 0; i < actor->ar_num_beams; i++) {
+            const auto& b = actor->ar_beams[i];
+            h->restL[i] = b.L; h->restStr[i] = b.strength; h->restDef[i] = b.default_beam_deform;
+            h->restMaxP[i] = b.maxposstress; h->restMaxN[i] = b.maxnegstress; h->restMM[i] = b.minmaxposnegstress;
+        }
+
+        PlaceActorNodes(h, tf, spawnX, spawnY, spawnZ, yawDeg);
+        g_pp_actor = actor.GetRef();
+        g_pp_submesh_gm = spawner.GetSubmeshGroundmodelName();
+        g_step_mgr.WakeUpAllActors();
+        g_pp_actor = nullptr;
+        g_pp_submesh_gm.clear();
+        actor->ar_state = RoR::ActorState::LOCAL_SIMULATED;
+        actor->ar_physics_paused = false;
+        actor->m_ongoing_reset = false;
+        if (actor->ar_engine) {
+            if (startEngine) actor->ar_engine->startEngine();
+            else actor->ar_engine->offStart();
+        }
+        h->valid = true;
+        ROR_LOGI("CreateActor(%s): OK nodes=%d beams=%d wheels=%d eng=%d",
+                 name.c_str(), actor->ar_num_nodes, actor->ar_num_beams, actor->ar_num_wheels, actor->ar_engine ? 1 : 0);
+        g_step_mgr.GetActors().push_back(actor);
+        return h;
+    } catch (const std::exception& e) {
+        ROR_LOGE("CreateActor(%s) exception: %s", name.c_str(), e.what());
+        return nullptr;
+    } catch (...) {
+        ROR_LOGE("CreateActor(%s) unknown exception", name.c_str());
+        return nullptr;
+    }
+}
+
+void DestroyActor(OrigActorHandle* h) {
+    if (h && h->actor) {
+        auto& v = g_step_mgr.GetActors();
+        for (size_t i = 0; i < v.size(); i++) {
+            if (v[i].GetRef() == h->actor.GetRef()) { v.erase(v.begin() + (ptrdiff_t)i); break; }
+        }
+    }
+    delete h;
+}
+
+bool IsActive(const OrigActorHandle* h) {
+    return h && h->valid && h->actor != nullptr;
+}
+
+void SyncFromActor(OrigActorHandle* h, mini::RigSim& sim) {
+    if (!IsActive(h)) return;
+    RoR::Actor* a = h->actor.GetRef();
+    if (!std::isfinite(a->ar_nodes[0].AbsPosition.y) || !std::isfinite(a->ar_nodes[0].RelPosition.x)) {
+        h->valid = false;
+        ROR_LOGE("Actor NaN detected, marking unstable");
+        return;
+    }
+
+    auto& sn = sim.nodesMut();
+    size_t nc = std::min((size_t)a->ar_num_nodes, sn.size());
+    if ((size_t)a->ar_num_nodes != sn.size() && !h->hasWarnedMismatch) {
+        h->hasWarnedMismatch = true;
+        ROR_LOGI("Node count delta: orig=%d mini=%zu", a->ar_num_nodes, sn.size());
+    }
+    for (size_t i = 0; i < nc; i++) {
+        const auto& nd = a->ar_nodes[i];
+        Ogre::Vector3 wp = a->ar_origin + nd.RelPosition;
+        sn[i].pos = {wp.x, wp.y, wp.z};
+        sn[i].vel = {nd.Velocity.x, nd.Velocity.y, nd.Velocity.z};
+        sn[i].force = {nd.Forces.x, nd.Forces.y, nd.Forces.z};
+        if (nd.nd_has_ground_contact || nd.nd_has_mesh_contact) sim.markNodeContact(i);
+    }
+
+    auto& sb = sim.beamsMut();
+    size_t bc = std::min((size_t)a->ar_num_beams, sb.size());
+    int brk = 0;
+    for (int i = 0; i < a->ar_num_beams; i++) if (a->ar_beams[i].bm_broken) brk++;
+    for (size_t i = 0; i < bc; i++) {
+        const auto& bm = a->ar_beams[i];
+        sb[i].broken = bm.bm_broken;
+        sb[i].disabled = bm.bm_disabled;
+        sb[i].stress = bm.stress;
+        sb[i].L = bm.L;
+    }
+    if (brk > h->prevBroken) sim.addPendingBreak((float)(brk - h->prevBroken) * 1500.0f);
+    h->prevBroken = brk;
+    sim.setBrokenCount(brk);
+
+    auto& sw = sim.wheelsMut();
+    size_t wc = std::min((size_t)a->ar_num_wheels, sw.size());
+    for (size_t i = 0; i < wc; i++) {
+        const auto& wl = a->ar_wheels[i];
+        sw[i].speed = wl.wh_speed;
+        sw[i].avg_speed = wl.wh_avg_speed;
+        sw[i].detached = wl.wh_is_detached;
+        sw[i].net_rp = wl.wh_net_rp;
+    }
+
+    sim.syncTelemetryFromOrig(a->ar_hydro_dir_state, a->ar_avg_wheel_speed);
+    if (a->ar_engine) {
+        int gbMode = 0;
+        auto am = a->ar_engine->getAutoMode();
+        if (am == RoR::SimGearboxMode::SEMI_AUTO) gbMode = 1;
+        else if (am != RoR::SimGearboxMode::AUTO) gbMode = 2;
+        sim.syncEngineFromOrig(
+            a->ar_engine->getRPM(),
+            a->ar_engine->getGear(),
+            a->ar_engine->getClutch(),
+            a->ar_engine->getTorque(),
+            a->ar_engine->isRunning(),
+            a->ar_engine->hasContact(),
+            sim.controls.throttle,
+            a->ar_engine->getTurboPSI(),
+            gbMode);
+    }
+    sim.updateBounds();
+}
+
+bool StepActor(OrigActorHandle* h, mini::RigSim& sim) {
+    if (!IsActive(h)) return false;
+    RoR::Actor* a = h->actor.GetRef();
+
+    // Forward controls from UI / AI into authentic RoR::Actor
+    int mode = sim.controls.neutral ? 0 : (sim.controls.reverse ? -1 : 1);
+    if (a->ar_engine) {
+        if (mode != h->lastMode && a->ar_engine->getAutoMode() == RoR::SimGearboxMode::AUTO) {
+            a->ar_engine->autoShiftSet(mode == 0 ? RoR::Engine::NEUTRAL
+                                     : (mode < 0 ? RoR::Engine::REAR : RoR::Engine::DRIVE));
+            h->lastMode = mode;
+        }
+        a->ar_engine->autoSetAcc(sim.controls.throttle);
+        a->ar_engine->setAcc(sim.controls.throttle);
+    }
+    a->ar_brake = sim.controls.brake;
+    a->ar_parking_brake = sim.controls.handbrake;
+    a->ar_hydro_dir_command = std::max(-1.0f, std::min(1.0f, sim.controls.steer));
+    a->ar_hydro_aileron_command = sim.controls.aileron;
+    a->ar_hydro_elevator_command = sim.controls.elevator;
+    a->ar_hydro_rudder_command = sim.controls.rudder;
+    a->ar_airbrake_intensity = (int)std::round(std::max(0.0f, std::min(1.0f, sim.controls.airbrake)) * 5.0f);
+    for (int i = 0; i < a->ar_num_aeroengines; i++) {
+        if (a->ar_aeroengines[i]) {
+            a->ar_aeroengines[i]->setThrottle(sim.controls.aero_throttle);
+            a->ar_aeroengines[i]->setReverse(sim.controls.reverser);
+        }
+    }
+
+    // RoR CalcCommands() reads playerInputValue (it overwrites commandValue every tick!)
+    const float* cmdIn = sim.cmdKeyInputs();
+    for (int k = 1; k <= MAX_COMMANDS; k++) {
+        a->ar_command_key[k].playerInputValue = cmdIn[k];
+    }
+
+    // Apply Node Grabber (active grab + pinned grabs) directly to authentic RoR::Actor node forces
+    auto applyGrabOrig = [&](const mini::GrabPin& g) -> float {
+        if (g.node < 0 || g.node >= a->ar_num_nodes) return 0.0f;
+        RoR::node_t& nd = a->ar_nodes[g.node];
+        if (nd.nd_immovable || nd.mass <= 1e-4f) return 0.0f;
+        float totalM = std::max(1.0f, a->ar_total_mass);
+        float k_want = std::fmax(18000.0f, totalM * 18.0f) * g.power;
+        float k = std::fmin(k_want, 12000.0f * nd.mass);
+        float c = 1.8f * std::sqrt(k * nd.mass);
+        Ogre::Vector3 wp = a->ar_origin + nd.RelPosition;
+        Ogre::Vector3 tgt(g.target.x, g.target.y, g.target.z);
+        Ogre::Vector3 f = (tgt - wp) * k - nd.Velocity * c;
+        float maxF = std::fmin(std::fmax(2000.0f, totalM * 28.0f * g.power),
+                               std::fmax(400.0f, nd.mass * 1600.0f * g.power));
+        float fl = f.length();
+        if (fl > maxF && fl > 1e-6f) { f *= (maxF / fl); fl = maxF; }
+        nd.Forces += f;
+        return fl;
+    };
+    for (const auto& pg : sim.pinned_grabs) applyGrabOrig(pg);
+    sim.setLastGrabForce(applyGrabOrig(sim.active_grab));
+
+    bool doUpdate = (h->stepCount % 33) == 0;
+    try {
+        g_step_actor = a; g_step_do_update = doUpdate;
+        g_step_mgr.UpdatePhysicsSimulation();
+        g_step_actor = nullptr;
+    } catch (...) {
+        h->valid = false;
+        ROR_LOGE("StepActor exception, disabling orig handle");
+        return false;
+    }
+    h->stepCount++;
+    SyncFromActor(h, sim);
+    return h->valid;
+}
+
+void TranslateActor(OrigActorHandle* h, float dx, float dy, float dz) {
+    if (!IsActive(h)) return;
+    RoR::Actor* a = h->actor.GetRef();
+    Ogre::Vector3 d(dx, dy, dz);
+    for (int i = 0; i < a->ar_num_nodes; i++) {
+        a->ar_nodes[i].RelPosition += d;
+        a->ar_nodes[i].AbsPosition = a->ar_origin + a->ar_nodes[i].RelPosition;
+    }
+}
+
+void RotateActorYaw(OrigActorHandle* h, float rad, float cx, float cy, float cz) {
+    if (!IsActive(h)) return;
+    RoR::Actor* a = h->actor.GetRef();
+    float cs = std::cos(rad), sn = std::sin(rad);
+    for (int i = 0; i < a->ar_num_nodes; i++) {
+        Ogre::Vector3 wp = a->ar_origin + a->ar_nodes[i].RelPosition;
+        float dx = wp.x - cx, dz = wp.z - cz;
+        wp.x = cx + dx * cs - dz * sn;
+        wp.z = cz + dx * sn + dz * cs;
+        a->ar_nodes[i].RelPosition = wp - a->ar_origin;
+        a->ar_nodes[i].AbsPosition = wp;
+    }
+}
+
+void ZeroActorMotion(OrigActorHandle* h) {
+    if (!IsActive(h)) return;
+    RoR::Actor* a = h->actor.GetRef();
+    for (int i = 0; i < a->ar_num_nodes; i++) {
+        a->ar_nodes[i].Velocity = Ogre::Vector3::ZERO;
+        a->ar_nodes[i].Forces = Ogre::Vector3::ZERO;
+    }
+}
+
+void ResetActorInPlace(OrigActorHandle* h, mini::RigSim& sim) {
+    if (!h || !h->actor) return;
+    RoR::Actor* a = h->actor.GetRef();
+    mini::Stats st = sim.stats();
+    float fx = -1.0f, fz = 0.0f; sim.forward(fx, fz);
+    float yawDeg = std::atan2(fx, fz) * 57.2957795f;
+    for (int i = 0; i < a->ar_num_beams && i < (int)h->restL.size(); i++) {
+        auto& b = a->ar_beams[i];
+        b.L = h->restL[i]; b.strength = h->restStr[i];
+        b.default_beam_deform = h->restDef[i];
+        b.maxposstress = h->restMaxP[i]; b.maxnegstress = h->restMaxN[i];
+        b.minmaxposnegstress = h->restMM[i];
+        b.bm_broken = false; b.bm_disabled = false; b.stress = 0.0f;
+    }
+    for (int i = 0; i < a->ar_num_wheels; i++) a->ar_wheels[i].wh_is_detached = false;
+    h->prevBroken = 0;
+    sim.clearNodeContacts();
+    PlaceActorNodes(h, sim.terrain, st.com_x, st.max_y + 1.0f, st.com_z, yawDeg);
+    h->valid = true;
+    SyncFromActor(h, sim);
+}
+
+void TeleportActorTo(OrigActorHandle* h, float wx, float wz, mini::RigSim& sim) {
+    if (!h || !h->actor) return;
+    RoR::Actor* a = h->actor.GetRef();
+    if (!a->ar_nodes || a->ar_num_nodes <= 0) return;
+
+    double cx = 0.0, cz = 0.0;
+    float minY = 1e9f, maxY = -1e9f;
+    for (int i = 0; i < a->ar_num_nodes; i++) {
+        Ogre::Vector3 wp = a->ar_origin + a->ar_nodes[i].RelPosition;
+        cx += wp.x; cz += wp.z;
+        if (!a->ar_nodes[i].nd_no_ground_contact) {
+            minY = std::min(minY, wp.y);
+            maxY = std::max(maxY, wp.y);
+        }
+    }
+    cx /= (double)a->ar_num_nodes;
+    cz /= (double)a->ar_num_nodes;
+    if (minY > 1e8f) { minY = 0.0f; maxY = 1.0f; }
+
+    float dx = wx - (float)cx;
+    float dz = wz - (float)cz;
+
+    const mini::TerrainField* tf = sim.terrain;
+    if (tf && tf->active) SyncTerrainAt(tf, wx, wz);
+    float maxTargetY = 0.0f;
+    if (tf && tf->active) {
+        float baseTarget = tf->sampleTop(wx, wz, 250.0f);
+        if (g_col) {
+            float cg = g_col->getSurfaceHeight(wx, wz);
+            if (std::isfinite(cg) && cg > baseTarget && cg < baseTarget + 250.0f) baseTarget = cg;
+        }
+        float maxLim = baseTarget + (maxY - minY) + 2.0f;
+        maxTargetY = baseTarget;
+        for (int i = 0; i < a->ar_num_nodes; i++) {
+            if (a->ar_nodes[i].nd_no_ground_contact) continue;
+            Ogre::Vector3 wp = a->ar_origin + a->ar_nodes[i].RelPosition;
+            float nx = wp.x + dx, nz = wp.z + dz;
+            float surfY = tf->sampleSurfaceBelow(nx, nz, maxLim, true);
+            if (g_col) {
+                float csy = g_col->getSurfaceHeightBelow(nx, nz, maxLim);
+                if (std::isfinite(csy) && csy <= maxLim && csy > surfY) surfY = csy;
+            }
+            float relY = wp.y - minY;
+            maxTargetY = std::max(maxTargetY, surfY - relY);
+        }
+        if (tf->hasWater) maxTargetY = std::max(maxTargetY, tf->waterY);
+    }
+    float dy = (maxTargetY + 0.14f) - minY;
+
+    for (int i = 0; i < a->ar_num_nodes; i++) {
+        auto& nd = a->ar_nodes[i];
+        Ogre::Vector3 wp = a->ar_origin + nd.RelPosition;
+        if (!nd.nd_immovable) {
+            wp.x += dx; wp.y += dy; wp.z += dz;
+        }
+        nd.RelPosition = wp;
+        nd.AbsPosition = wp;
+        nd.Velocity = Ogre::Vector3::ZERO;
+        nd.Forces = Ogre::Vector3::ZERO;
+        nd.nd_has_ground_contact = false;
+        nd.nd_has_mesh_contact = false;
+    }
+    a->ar_origin = Ogre::Vector3::ZERO;
+    for (int i = 0; i < a->ar_num_wheels; i++) {
+        auto& wl = a->ar_wheels[i];
+        wl.wh_speed = 0.0f; wl.wh_avg_speed = 0.0f;
+        wl.wh_torque = 0.0f; wl.wh_last_retorque = 0.0f; wl.wh_net_rp = 0.0f;
+    }
+    h->valid = true;
+    SyncFromActor(h, sim);
+    ROR_LOGI("TeleportActorTo(%.1f, %.1f) dy=%.2f", wx, wz, dy);
+}
+
+void ToggleContact(OrigActorHandle* h) {
+    if (IsActive(h) && h->actor->ar_engine) h->actor->ar_engine->toggleContact();
+}
+void QuickStartEngine(OrigActorHandle* h) {
+    if (IsActive(h) && h->actor->ar_engine && !h->actor->ar_engine->isRunning()) h->actor->ar_engine->startEngine();
+}
+void SetStarter(OrigActorHandle* h, bool on) {
+    if (!IsActive(h) || !h->actor->ar_engine) return;
+    if (on && !h->prevStarter && h->actor->ar_engine->hasContact() && !h->actor->ar_engine->isRunning()) {
+        h->actor->ar_engine->startEngine();
+    }
+    h->prevStarter = on;
+}
+void ShiftGear(OrigActorHandle* h, int delta) {
+    if (IsActive(h) && h->actor->ar_engine) h->actor->ar_engine->shift(delta);
+}
+void ToggleGearboxMode(OrigActorHandle* h) {
+    if (IsActive(h) && h->actor->ar_engine) h->actor->ar_engine->toggleAutoMode();
+}
+void SetManualClutch(OrigActorHandle* h, float val) {
+    if (IsActive(h) && h->actor->ar_engine) h->actor->ar_engine->setManualClutch(val);
+}
+void ToggleWheelDiff(OrigActorHandle* h) {
+    if (IsActive(h)) h->actor->toggleWheelDiffMode();
+}
+void ToggleAxleDiff(OrigActorHandle* h) {
+    if (IsActive(h)) h->actor->toggleAxleDiffMode();
+}
+void SetAeroIgnition(OrigActorHandle* h, bool on) {
+    if (!IsActive(h)) return;
+    for (int i = 0; i < h->actor->ar_num_aeroengines; i++) {
+        if (h->actor->ar_aeroengines[i]) h->actor->ar_aeroengines[i]->setIgnition(on);
+    }
+}
+
+} // namespace ror_orig
+
+// --- RoR::GameContext / RoR::Terrain implementations backed by mini::TerrainField ---
+namespace RoR {
+ActorManager* GameContext::GetActorManager() { return &::g_step_mgr; }
+TerrainPtr GameContext::GetTerrain() {
+    if (!ror_orig::g_terrain) ror_orig::SyncTerrain(nullptr);
+    return ror_orig::g_terrain;
+}
+float Terrain::getHeightAt(float x, float z) {
+    if (!ror_orig::g_tf || !ror_orig::g_tf->active) return 0.0f;
+    float y = 0.0f; mini::V3 n{0, 1, 0};
+    ror_orig::g_tf->sample(x, z, y, n);
+    return y;
+}
+Ogre::Vector3 Terrain::GetNormalAt(float x, float, float z) {
+    if (!ror_orig::g_tf || !ror_orig::g_tf->active) return Ogre::Vector3::UNIT_Y;
+    float y = 0.0f; mini::V3 n{0, 1, 0};
+    ror_orig::g_tf->sample(x, z, y, n);
+    return Ogre::Vector3(n.x, n.y, n.z);
+}
+Ogre::Vector3 Terrain::getMaxTerrainSize() {
+    if (!ror_orig::g_tf || !ror_orig::g_tf->active) return Ogre::Vector3(3000.0f, 500.0f, 3000.0f);
+    return Ogre::Vector3(ror_orig::g_tf->worldX, 500.0f, ror_orig::g_tf->worldZ);
+}
+} // namespace RoR

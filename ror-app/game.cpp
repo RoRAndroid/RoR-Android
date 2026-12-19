@@ -70,12 +70,12 @@ const char* kVSTex =
 
 const char* kFSTex =
     "#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\n"
-    "uniform sampler2D uTex; uniform vec4 uColor; uniform float uAlphaTest; uniform float uEmissive; uniform float uUseVertCol;\n"
+    "uniform sampler2D uTex; uniform sampler2D uDmgTex; uniform float uHasDmgTex; uniform vec4 uColor; uniform float uAlphaTest; uniform float uEmissive; uniform float uUseVertCol;\n"
     "uniform vec3 uLightCol; uniform vec3 uAmbCol; uniform vec3 uHeadPos; uniform vec3 uHeadDir; uniform float uHeadRange; uniform float uHeadPow;\n"
     "uniform vec3 uCamPos; uniform vec3 uFogCol; uniform float uFogDist;\n"
     "varying vec2 vUV; varying vec4 vVertCol; varying float vNdL; varying vec3 vWorldPos;\n"
     "void main(){\n"
-    "  vec4 t = texture2D(uTex, vUV); vec4 vc = (uUseVertCol>0.5) ? vVertCol : vec4(1.0);\n"
+    "  vec4 t = texture2D(uTex, vUV); if (uHasDmgTex > 0.5) { t = mix(t, texture2D(uDmgTex, vUV), clamp(vVertCol.a, 0.0, 1.0)); } vec4 vc = (uUseVertCol>0.5) ? vVertCol : vec4(1.0);\n"
     "  if (uEmissive > 0.5) { gl_FragColor = vec4(t.rgb * uColor.rgb * vc.rgb, t.a * uColor.a * vc.a); return; }\n"
     "  if (uAlphaTest > 0.5 && t.a < 0.35) discard;\n"
     "  float a = (uColor.a < 0.99 || vc.a < 0.99) ? (t.a * uColor.a * vc.a) : 1.0;\n"
@@ -422,6 +422,8 @@ void Game::setModDirs(const std::vector<std::string>& dirs)
     loadSettings();
     sound_.setEnabled(cfg_.enableSound);
     sound_.setMenuMusicEnabled(cfg_.menuMusic);
+    sound_.setEngineVolume(cfg_.engineVolPct / 100.0f);
+    sound_.setImpactVolume(cfg_.impactVolPct / 100.0f);
     if (!dirs_.empty()) repo_.setThumbCacheDir(dirs_.back() + "/repo_thumbs");
 }
 
@@ -496,6 +498,8 @@ void Game::loadSettings()
             }
             else if (k == "enableSound") cfg_.enableSound = (std::atoi(v.c_str()) != 0);
             else if (k == "menuMusic") cfg_.menuMusic = (std::atoi(v.c_str()) != 0);
+        else if (k == "engineVolPct") cfg_.engineVolPct = std::max(0, std::min(100, std::atoi(v.c_str())));
+        else if (k == "impactVolPct") cfg_.impactVolPct = std::max(0, std::min(100, std::atoi(v.c_str())));
             else if (k == "lang") cfg_.langRu = (v == "ru" || v == "1");
             else if (k == "rorDash") cfg_.rorDashboard = (std::atoi(v.c_str()) != 0);
             else if (k == "radialHud") cfg_.radialHud = (std::atoi(v.c_str()) != 0);
@@ -563,6 +567,8 @@ void Game::saveSettings() const
           << "btnStyleCol=" << cfg_.styleColors[0]<<","<<cfg_.styleColors[1]<<","<<cfg_.styleColors[2]<<","<<cfg_.styleColors[3]<<","<<cfg_.styleColors[4]<<","<<cfg_.styleColors[5]<<","<<cfg_.styleColors[6] << "\n"
           << "enableSound=" << (cfg_.enableSound ? 1 : 0) << "\n"
           << "menuMusic=" << (cfg_.menuMusic ? 1 : 0) << "\n"
+          << "engineVolPct=" << cfg_.engineVolPct << "\n"
+          << "impactVolPct=" << cfg_.impactVolPct << "\n"
           << "lang=" << (cfg_.langRu ? "ru" : "en") << "\n"
           << "rorDash=" << (cfg_.rorDashboard ? 1 : 0) << "\n"
           << "radialHud=" << (cfg_.radialHud ? 1 : 0) << "\n"
@@ -614,7 +620,7 @@ void Game::gfxInit()
     locTexUV_ = glGetAttribLocation(progTex_, "aUV"); locTexVertCol_ = glGetAttribLocation(progTex_, "aVertCol");
     locTexMvp_ = glGetUniformLocation(progTex_, "uMVP"); locTexModel_ = glGetUniformLocation(progTex_, "uModel"); locTexSamp_ = glGetUniformLocation(progTex_, "uTex");
     locTexCol_ = glGetUniformLocation(progTex_, "uColor"); locTexAlpha_ = glGetUniformLocation(progTex_, "uAlphaTest");
-    locTexUseVertCol_ = glGetUniformLocation(progTex_, "uUseVertCol"); locTexUVScroll_ = glGetUniformLocation(progTex_, "uUVScroll");
+    locTexUseVertCol_ = glGetUniformLocation(progTex_, "uUseVertCol"); locTexDmgSamp_ = glGetUniformLocation(progTex_, "uDmgTex"); locTexHasDmg_ = glGetUniformLocation(progTex_, "uHasDmgTex"); locTexUVScroll_ = glGetUniformLocation(progTex_, "uUVScroll");
     locTexLightDir_ = glGetUniformLocation(progTex_, "uLightDir"); locTexLightCol_ = glGetUniformLocation(progTex_, "uLightCol");
     locTexAmbCol_ = glGetUniformLocation(progTex_, "uAmbCol"); locTexEmissive_ = glGetUniformLocation(progTex_, "uEmissive");
     locTexHeadPos_ = glGetUniformLocation(progTex_, "uHeadPos"); locTexHeadDir_ = glGetUniformLocation(progTex_, "uHeadDir");
@@ -855,10 +861,10 @@ ogremesh::SubMatInfo Game::resolveMaterial(Actor& a, const std::string& matName,
     for (const auto& mf : a.model.material_flares)
         if (tex::LowerStr(mf.material_name) == key) { sm.flareIdx = mf.flare_idx; break; }
 
-    std::string texFile, texFileOn;
+    std::string texFile, texFileOn, texFileDmg;
     auto it = a.materials.find(key);
     if (it != a.materials.end()) {
-        texFile = it->second.diffuseTex; texFileOn = it->second.diffuseTexOn;
+        texFile = it->second.diffuseTex; texFileOn = it->second.diffuseTexOn; texFileDmg = it->second.damagedTex;
         sm.transparent = it->second.transparent; sm.alphaTest = it->second.alphaTest; sm.doubleSided = it->second.doubleSided;
         sm.vertexColor = it->second.vertexColor; sm.scrollU = it->second.scrollU; sm.scrollV = it->second.scrollV;
         if (it->second.hasDiffuse) { sm.cr = it->second.dr; sm.cg = it->second.dg; sm.cb = it->second.db; sm.ca = it->second.da; }
@@ -898,8 +904,10 @@ ogremesh::SubMatInfo Game::resolveMaterial(Actor& a, const std::string& matName,
     };
     applySkinTex(texFile);
     applySkinTex(texFileOn);
+    applySkinTex(texFileDmg);
     bool texAlpha = false;
     sm.texId = loadTexByName(a, texFile, texAlpha);
+    if (!texFileDmg.empty()) { bool taDmg = false; sm.dmgTexId = loadTexByName(a, texFileDmg, taDmg); }
     if (!texFileOn.empty())
     {
         bool ta2 = false;
@@ -929,7 +937,7 @@ void Game::loadActorAssets(Actor& a)
 
     for (const mini::ManagedMat& mm : a.model.managed_materials)
     {
-        tex::MaterialInfo mi; mi.name = mm.name; mi.diffuseTex = mm.diffuse;
+        tex::MaterialInfo mi; mi.name = mm.name; mi.diffuseTex = mm.diffuse; mi.damagedTex = mm.damaged;
         mi.transparent = mm.transparent; mi.doubleSided = mm.double_sided;
         mi.hasOwnDiffuseTex = !mm.diffuse.empty(); mi.hasOwnBlend = true; mi.hasOwnCull = mm.double_sided;
         if (mi.diffuseTex.empty() && mi.transparent) { mi.da = 0.0f; mi.hasDiffuse = true; }
@@ -2617,6 +2625,9 @@ void Game::startMapLoadAsync(int mapIdx)
     // Сначала полностью освобождаем старую карту (RAM + VRAM), чтобы 2 карты не жили в памяти вместе
     for (Actor& a : actors_) { a.sim.terrain = nullptr; a.unstable = false; }
     terrain_.destroyGL();
+#ifdef ROR_USE_ORIG_PHYSICS
+    ror_orig::ClearTerrain();
+#endif
     terrain_ = rorterr::LoadedTerrain();
     selectedMapIdx_ = -1;
     uploadState_.reset();
@@ -2680,6 +2691,7 @@ void Game::pollMapLoad()
                   terrain_.dbgTexOk, terrain_.dbgTexOk + terrain_.dbgTexFail,
                   terrain_.hasCustomTex ? 1 : 0, terrain_.field.colTris.size());
     status_ = mb;
+    PlatformLog(mb);
 
     const mini::TerrainField* tf = terrain_.loaded ? &terrain_.field : nullptr;
     float baseX = terrain_.loaded ? terrain_.startX : 0.0f;
@@ -2859,6 +2871,12 @@ bool Game::spawnVehicle(size_t index, bool addToScene, rorai::AIMode aiMode, int
     loadAfl(a.model.fusedrag_airfoil);
     a.aeroThrottle = 0.0f; a.airbrakeState = 0.0f;
     loadActorAssets(a);
+    {
+        int dmgMats = 0, dmgSubs = 0;
+        for (const auto& mm : a.model.managed_materials) if (!mm.damaged.empty()) dmgMats++;
+        for (const auto& fl : a.flexes) for (const auto& fs : fl.subs) if (fs.mat.dmgTexId) dmgSubs++;
+        char db[192]; std::snprintf(db, sizeof(db), "DMG %s: mats=%d flexSubsLoaded=%d uDmg=%d uHas=%d", a.name.c_str(), dmgMats, dmgSubs, locTexDmgSamp_, locTexHasDmg_); PlatformLog(db);
+    }
     a.audioId = sound_.registerActor(a.entry, a.model);
     a.prevGear = a.sim.gear();
     a.starterTimer = cfg_.spawnEngineOn ? 0.55f : 0.0f;
@@ -2977,6 +2995,7 @@ void Game::performRepairReset(bool softOnly)
         float sz = terrain_.loaded ? terrain_.startZ : 0.0f;
         act.sim.init(act.model, terrain_.loaded ? &terrain_.field : nullptr, sx, sz, cfg_.spawnEngineOn,
                      terrain_.loaded ? terrain_.startYaw : 0.0f, terrain_.loaded ? terrain_.startY : -1e9f);
+        for (auto& fl : act.flexes) fl.resetDamage();
     }
     else if (softOnly)
     {
@@ -2985,6 +3004,7 @@ void Game::performRepairReset(bool softOnly)
     else
     {
         act.sim.resetInPlace();
+        for (auto& fl : act.flexes) fl.resetDamage();
     }
     act.unstable = false;
     accum_ = 0;
@@ -3924,7 +3944,7 @@ void Game::layout()
             }
             else
             {
-                float maxScroll = std::max(0.0f, (31 * rowH + 88 * sc_) - (listBottom - listTop));
+                float maxScroll = std::max(0.0f, (33 * rowH + 88 * sc_) - (listBottom - listTop));
                 scroll_ = std::min(std::max(scroll_, 0.0f), maxScroll);
                 float bw = 44 * sc_, bh2 = 25 * sc_, rx = W_ - m - bw * 2 - 12 * sc_;
                 auto addPair = [&](int idx, int idM, int idP) {
@@ -3938,37 +3958,45 @@ void Game::layout()
                     if (y < listTop - 1.0f || y + (rowH - 4 * sc_) > listBottom + 1.0f) return;
                     btns_.push_back({{rx, y + 2.5f * sc_, bw * 2 + 8 * sc_, bh2}, lbl, id, ST_ACCENT});
                 };
-                addToggle(0, B_SET_GFX, ru ? "ОТКРЫТЬ" : "OPEN");
-                addPair(1, B_SET_SZ_M, B_SET_SZ_P);
-                addPair(2, B_SET_OP_M, B_SET_OP_P);
-                addToggle(3, B_SET_INV_X, cfg_.camInvertX ? (ru ? "ИНВ." : "INVERT") : (ru ? "ОБЫЧН." : "NORMAL"));
-                addToggle(4, B_SET_INV_Y, cfg_.camInvertY ? (ru ? "ИНВ." : "INVERT") : (ru ? "ОБЫЧН." : "NORMAL"));
-                addToggle(5, B_SET_STEER, cfg_.steerMode == 0 ? (ru ? "ПЛАВН." : "DIRECT") : (cfg_.steerMode == 1 ? "ROR SPD" : "PHYS FFB"));
-                addToggle(6, B_SET_SLOWMO, cfg_.autoSlowMo ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
-                addToggle(7, B_SET_OBS, cfg_.enableCourse ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
-                addToggle(8, B_SET_DRAG, cfg_.rorDrag ? "ROR" : "AREA");
-                addToggle(9, B_SET_THEME, ru ? "ЦВЕТА" : "COLORS");
-                addToggle(10, B_SET_SOUND, cfg_.enableSound ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "MUTED"));
-                addToggle(11, B_SET_ENG_SPAWN, cfg_.spawnEngineOn ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
-                addToggle(12, B_SET_KBD, cfg_.enableKeyboard ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
-                addToggle(13, B_SET_CAM_MODE, cfg_.originalCam ? "ROR ORIG" : "CHASE");
-                addToggle(14, B_SET_MENUMUSIC, cfg_.menuMusic ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
-                addToggle(15, B_SET_LANG, ru ? "РУССКИЙ" : "ENGLISH");
-                addToggle(16, B_SET_DASH, cfg_.rorDashboard ? (ru ? "ПРИБОРКА" : "ANALOG") : (ru ? "ТЕКСТ" : "COMPACT"));
-                addToggle(17, B_SET_RADIAL, cfg_.radialHud ? (ru ? "РАДИАЛ" : "RADIAL") : (ru ? "КЛАССИКА" : "CLASSIC"));
-                addToggle(18, B_SET_AUTOUPD, cfg_.autoUpdate ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
-                addToggle(19, B_SET_UPD_NOW, updater_.state() == upd::AppUpdater::ST_READY ? (ru ? "УСТАН." : "INSTALL") : (updater_.state() == upd::AppUpdater::ST_AVAILABLE ? (ru ? "СКАЧАТЬ" : "DOWNLOAD") : ((updater_.state() == upd::AppUpdater::ST_CHECKING || updater_.state() == upd::AppUpdater::ST_DOWNLOADING) ? "..." : (ru ? "ПРОВЕРИТЬ" : "CHECK"))));
-                addToggle(20, B_SET_BINDS, ru ? "НАСТРОИТЬ" : "VIEW / EDIT");
-                addToggle(21, B_SET_HUD_EDIT, ru ? "ИЗМЕНИТЬ" : "CUSTOMIZE");
-                addToggle(22, B_SET_AUTOGEAR, cfg_.classicAutoGear ? (ru ? "1 КНОПКА" : "1-BTN") : "+ / -");
-                addToggle(23, B_SET_DBGHUD, cfg_.showHudDebug ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
-                addToggle(24, B_SET_CHAR, cfg_.enableCharacter ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
-                addToggle(25, B_SET_BGBTN, cfg_.showBgSwitchBtn ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
-                addToggle(26, B_SET_REPODIR, cfg_.repoUseModsDir ? (ru ? "ПАПКА" : "MODS") : (ru ? "КЭШ" : "CACHE"));
-                addToggle(27, B_PICK_SAF, ru ? "ВЫБРАТЬ" : "SELECT");
-                addToggle(28, B_OPEN_GITHUB, "PORT");
-                addToggle(29, B_OPEN_ORIG_GITHUB, "ORIG");
-                addToggle(30, B_SET_RACE_PENALTY, cfg_.raceResetPenalty ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
+                // Audio
+                addToggle(0,  B_SET_SOUND, cfg_.enableSound ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "MUTED"));
+                { char evLbl[16]; std::snprintf(evLbl, sizeof(evLbl), "%d%%", cfg_.engineVolPct); addToggle(1, B_SET_ENGINE_VOL, cfg_.engineVolPct <= 0 ? (ru ? "ВЫКЛ" : "OFF") : evLbl); }
+                { char ivLbl[16]; std::snprintf(ivLbl, sizeof(ivLbl), "%d%%", cfg_.impactVolPct); addToggle(2, B_SET_IMPACT_VOL, cfg_.impactVolPct <= 0 ? (ru ? "ВЫКЛ" : "OFF") : ivLbl); }
+                addToggle(3,  B_SET_MENUMUSIC, cfg_.menuMusic ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
+                // Graphics & HUD
+                addToggle(4,  B_SET_GFX, ru ? "ОТКРЫТЬ" : "OPEN");
+                addToggle(5,  B_SET_LANG, ru ? "РУССКИЙ" : "ENGLISH");
+                addToggle(6,  B_SET_DASH, cfg_.rorDashboard ? (ru ? "ПРИБОРКА" : "ANALOG") : (ru ? "ТЕКСТ" : "COMPACT"));
+                addToggle(7,  B_SET_RADIAL, cfg_.radialHud ? (ru ? "РАДИАЛ" : "RADIAL") : (ru ? "КЛАССИКА" : "CLASSIC"));
+                addPair(8,    B_SET_SZ_M, B_SET_SZ_P);
+                addPair(9,    B_SET_OP_M, B_SET_OP_P);
+                addToggle(10, B_SET_THEME, ru ? "ЦВЕТА" : "COLORS");
+                addToggle(11, B_SET_HUD_EDIT, ru ? "ИЗМЕНИТЬ" : "CUSTOMIZE");
+                addToggle(12, B_SET_BGBTN, cfg_.showBgSwitchBtn ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
+                addToggle(13, B_SET_DBGHUD, cfg_.showHudDebug ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
+                // Controls
+                addToggle(14, B_SET_STEER, cfg_.steerMode == 0 ? (ru ? "ПЛАВН." : "DIRECT") : (cfg_.steerMode == 1 ? "ROR SPD" : "PHYS FFB"));
+                addToggle(15, B_SET_AUTOGEAR, cfg_.classicAutoGear ? (ru ? "1 КНОПКА" : "1-BTN") : "+ / -");
+                addToggle(16, B_SET_KBD, cfg_.enableKeyboard ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
+                addToggle(17, B_SET_BINDS, ru ? "НАСТРОИТЬ" : "VIEW / EDIT");
+                addToggle(18, B_SET_CHAR, cfg_.enableCharacter ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
+                // Camera
+                addToggle(19, B_SET_CAM_MODE, cfg_.originalCam ? "ROR ORIG" : "CHASE");
+                addToggle(20, B_SET_INV_X, cfg_.camInvertX ? (ru ? "ИНВ." : "INVERT") : (ru ? "ОБЫЧН." : "NORMAL"));
+                addToggle(21, B_SET_INV_Y, cfg_.camInvertY ? (ru ? "ИНВ." : "INVERT") : (ru ? "ОБЫЧН." : "NORMAL"));
+                // Physics & Gameplay
+                addToggle(22, B_SET_ENG_SPAWN, cfg_.spawnEngineOn ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
+                addToggle(23, B_SET_DRAG, cfg_.rorDrag ? "ROR" : "AREA");
+                addToggle(24, B_SET_SLOWMO, cfg_.autoSlowMo ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
+                addToggle(25, B_SET_OBS, cfg_.enableCourse ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
+                addToggle(26, B_SET_RACE_PENALTY, cfg_.raceResetPenalty ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
+                // Storage & Updates
+                addToggle(27, B_SET_REPODIR, cfg_.repoUseModsDir ? (ru ? "ПАПКА" : "MODS") : (ru ? "КЭШ" : "CACHE"));
+                addToggle(28, B_PICK_SAF, ru ? "ВЫБРАТЬ" : "SELECT");
+                addToggle(29, B_SET_AUTOUPD, cfg_.autoUpdate ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
+                addToggle(30, B_SET_UPD_NOW, updater_.state() == upd::AppUpdater::ST_READY ? (ru ? "УСТАН." : "INSTALL") : (updater_.state() == upd::AppUpdater::ST_AVAILABLE ? (ru ? "СКАЧАТЬ" : "DOWNLOAD") : ((updater_.state() == upd::AppUpdater::ST_CHECKING || updater_.state() == upd::AppUpdater::ST_DOWNLOADING) ? "..." : (ru ? "ПРОВЕРИТЬ" : "CHECK"))));
+                addToggle(31, B_OPEN_GITHUB, "PORT");
+                addToggle(32, B_OPEN_ORIG_GITHUB, "ORIG");
             }
         }
     }
@@ -4102,6 +4130,7 @@ void Game::buttonPressed(int id)
             act.sim.drag_mode = cfg_.rorDrag ? mini::RigSim::DRAG_ROR : mini::RigSim::DRAG_AREA;
             act.sim.steer_mode = (mini::RigSim::SteerMode)cfg_.steerMode;
             act.sim.init(act.model, terrain_.loaded ? &terrain_.field : nullptr, sx, sz, cfg_.spawnEngineOn, terrain_.loaded ? terrain_.startYaw : 0.0f, terrain_.loaded ? terrain_.startY : -1e9f);
+            for (auto& fl : act.flexes) fl.resetDamage();
             act.unstable = false; accum_ = 0; handbrakeToggle_ = false;
             act.gearMode = 1; act.sim.controls = mini::Controls{};
             { auto s0 = act.sim.stats(); act.spawnCamRad = std::min(18.0f, std::max(3.2f, 0.5f * std::sqrt((s0.max_x-s0.min_x)*(s0.max_x-s0.min_x)+(s0.max_y-s0.min_y)*(s0.max_y-s0.min_y)+(s0.max_z-s0.min_z)*(s0.max_z-s0.min_z)))); }
@@ -4332,6 +4361,8 @@ void Game::buttonPressed(int id)
     case B_SET_REPODIR: cfg_.repoUseModsDir = !cfg_.repoUseModsDir; saveSettings(); break;
     case B_PICK_SAF: if (requestStorage) requestStorage(); break;
     case B_SET_RACE_PENALTY: cfg_.raceResetPenalty = !cfg_.raceResetPenalty; saveSettings(); break;
+    case B_SET_ENGINE_VOL: cfg_.engineVolPct = (cfg_.engineVolPct <= 0) ? 100 : std::max(0, cfg_.engineVolPct - 20); sound_.setEngineVolume(cfg_.engineVolPct / 100.0f); saveSettings(); break;
+    case B_SET_IMPACT_VOL: cfg_.impactVolPct = (cfg_.impactVolPct <= 0) ? 100 : std::max(0, cfg_.impactVolPct - 20); sound_.setImpactVolume(cfg_.impactVolPct / 100.0f); saveSettings(); break;
     case B_SAVE_STATE: saveGameState(); break;
     case B_LOAD_STATE: loadGameState(); break;
     case B_TP_NEXT:
@@ -4895,6 +4926,7 @@ void Game::touch(int id, int action, float x, float y)
                 act.unstable = false;
                 mini::Stats st = act.sim.stats();
                 tgtX_ = st.com_x; tgtY_ = st.com_y; tgtZ_ = st.com_z;
+                camSmoothInit_ = false;
                 showMap_ = false;
                 char tb[64];
                 std::snprintf(tb, sizeof(tb), "Teleported to (%.0f, %.0f)", wx, wz);
@@ -5356,7 +5388,7 @@ void Game::drawSettingsTab(float listTop, float listBottom, float m)
         return;
     }
 
-    float contentH = 31.0f * rowH + 88 * sc_, viewH = std::max(1.0f, listBottom - listTop);
+    float contentH = 33.0f * rowH + 88 * sc_, viewH = std::max(1.0f, listBottom - listTop);
     float maxScroll = std::max(0.0f, contentH - viewH);
     scroll_ = std::min(std::max(scroll_, 0.0f), maxScroll);
 
@@ -5365,41 +5397,49 @@ void Game::drawSettingsTab(float listTop, float listBottom, float m)
     std::snprintf(v1, sizeof(v1), "%.0f%%", cfg_.btnScale * 100.0f);
     std::snprintf(v2, sizeof(v2), "%.0f%%", cfg_.btnOpacity * 100.0f);
 
-    drawRow(listTop, 0,  ru ? "Настройки графики" : "Graphics Settings", gfxSum);
-    drawRow(listTop, 1,  ru ? "Размер кнопок" : "Button Size", v1);
-    drawRow(listTop, 2,  ru ? "Прозрачность кнопок" : "Button Opacity", v2);
-    drawRow(listTop, 3,  ru ? "Инверсия камеры X" : "Camera Invert X", cfg_.camInvertX ? (ru ? "Да" : "Inverted") : (ru ? "Нет" : "Normal"));
-    drawRow(listTop, 4,  ru ? "Инверсия камеры Y" : "Camera Invert Y", cfg_.camInvertY ? (ru ? "Да" : "Inverted") : (ru ? "Нет" : "Normal"));
-    drawRow(listTop, 5,  ru ? "Режим руля" : "Steering Mode", cfg_.steerMode == 0 ? (ru ? "Плавный" : "Direct") : (cfg_.steerMode == 1 ? (ru ? "От скорости RoR" : "RoR Speed") : (ru ? "Физика FFB" : "Physics FFB")));
-    drawRow(listTop, 6,  ru ? "Авто Slow-Motion" : "Auto Slow-Motion", cfg_.autoSlowMo ? (ru ? "Вкл" : "On") : (ru ? "Выкл (1x)" : "Off (1x)"));
-    drawRow(listTop, 7,  ru ? "Ящики и трамплин" : "Arena Crates & Ramp", cfg_.enableCourse ? (ru ? "Вкл" : "Enabled") : (ru ? "Выкл" : "Disabled"));
-    drawRow(listTop, 8,  ru ? "Аэродинамика" : "Air Drag Model", cfg_.rorDrag ? (ru ? "Классика RoR" : "RoR Classic") : (ru ? "Реалистичная" : "Realistic"));
-    drawRow(listTop, 9,  ru ? "Цвета кнопок" : "Button Colors", BtnThemeName(cfg_.btnTheme, ru));
-    drawRow(listTop, 10, ru ? "Звук двигателя" : "Engine & Car Audio", cfg_.enableSound ? (ru ? "Вкл" : "Enabled") : (ru ? "Без звука" : "Muted"));
-    drawRow(listTop, 11, ru ? "Мотор при спавне" : "Engine On Spawn", cfg_.spawnEngineOn ? (ru ? "Заведён" : "Running") : (ru ? "Заглушён" : "Off"));
-    drawRow(listTop, 12, ru ? "Клавиатура" : "Keyboard Controls", cfg_.enableKeyboard ? (ru ? "Вкл" : "Enabled") : (ru ? "Выкл" : "Disabled"));
-    drawRow(listTop, 13, ru ? "Режим камеры" : "Camera Style", cfg_.originalCam ? (ru ? "Оригинал RoR" : "Original RoR") : (ru ? "Порт Chase" : "Port Chase"));
-    drawRow(listTop, 14, ru ? "Музыка в меню" : "Main Menu Music", cfg_.menuMusic ? (ru ? "Вкл" : "Enabled") : (ru ? "Выкл" : "Off"));
-    drawRow(listTop, 15, ru ? "Язык / Language" : "Language / Язык", ru ? "Русский (RU)" : "English (EN)");
-    drawRow(listTop, 16, ru ? "Приборная панель" : "HUD Dashboard", cfg_.rorDashboard ? (ru ? "Аналоговая RoR" : "RoR Analog") : (ru ? "Текст" : "Compact"));
-    drawRow(listTop, 17, ru ? "Стиль кнопок HUD" : "HUD Buttons Style", cfg_.radialHud ? (ru ? "Радиальное" : "Radial Wheel") : (ru ? "Классика" : "Classic"));
-    drawRow(listTop, 18, ru ? "Автопроверка обновлений" : "Auto-Check Updates", cfg_.autoUpdate ? (ru ? "При запуске" : "On Startup") : (ru ? "Откл" : "Off"));
-    std::string uVal = updater_.msg().empty() ? (std::string("v") + APP_VER_NAME) : updater_.msg();
-    drawRow(listTop, 19, ru ? "Обновление (GitHub)" : "App Update (GitHub)", uVal.c_str());
-    drawRow(listTop, 20, ru ? "Клавиши управления" : "Key Bindings", ru ? "Настроить" : "Customize");
+    // Audio
+    drawRow(listTop, 0,  ru ? "Звук (общий)" : "Master Audio", cfg_.enableSound ? (ru ? "Вкл" : "Enabled") : (ru ? "Выкл" : "Muted"));
+    { char evLbl[16]; std::snprintf(evLbl, sizeof(evLbl), "%d%%", cfg_.engineVolPct); drawRow(listTop, 1, ru ? "Громкость двигателя" : "Engine Volume", cfg_.engineVolPct <= 0 ? (ru ? "Выкл" : "Off") : evLbl); }
+    { char ivLbl[16]; std::snprintf(ivLbl, sizeof(ivLbl), "%d%%", cfg_.impactVolPct); drawRow(listTop, 2, ru ? "Звуки ударов и треска" : "Impact / Crash Sounds", cfg_.impactVolPct <= 0 ? (ru ? "Выкл" : "Off") : ivLbl); }
+    drawRow(listTop, 3,  ru ? "Музыка в меню" : "Main Menu Music", cfg_.menuMusic ? (ru ? "Вкл" : "Enabled") : (ru ? "Выкл" : "Off"));
+    // Graphics & HUD
+    drawRow(listTop, 4,  ru ? "Настройки графики" : "Graphics Settings", gfxSum);
+    drawRow(listTop, 5,  ru ? "Язык / Language" : "Language / Язык", ru ? "Русский (RU)" : "English (EN)");
+    drawRow(listTop, 6,  ru ? "Приборная панель" : "HUD Dashboard", cfg_.rorDashboard ? (ru ? "Аналоговая RoR" : "RoR Analog") : (ru ? "Текст" : "Compact"));
+    drawRow(listTop, 7,  ru ? "Стиль кнопок HUD" : "HUD Buttons Style", cfg_.radialHud ? (ru ? "Радиальное" : "Radial Wheel") : (ru ? "Классика" : "Classic"));
+    drawRow(listTop, 8,  ru ? "Размер кнопок" : "Button Size", v1);
+    drawRow(listTop, 9,  ru ? "Прозрачность кнопок" : "Button Opacity", v2);
+    drawRow(listTop, 10, ru ? "Цвета кнопок" : "Button Colors", BtnThemeName(cfg_.btnTheme, ru));
     static const char* pLbls[4] = {"Preset: Default", "Preset: 1", "Preset: 2", "Preset: 3"};
-    drawRow(listTop, 21, ru ? "Раскладка кнопок HUD" : "Touch Control Layout", pLbls[cfg_.hudPreset % 4]);
-    drawRow(listTop, 22, ru ? "Переключение автомата" : "Auto Gear Buttons", cfg_.classicAutoGear ? (ru ? "Классика (D/N/R)" : "Classic (1-Btn)") : (ru ? "Кнопки +/-" : "+/- Buttons"));
-    drawRow(listTop, 23, ru ? "Дебаг HUD (FPS / бимы)" : "HUD Debug (FPS / Beams)", cfg_.showHudDebug ? (ru ? "Показать" : "Visible") : (ru ? "Скрыть" : "Hidden"));
-    drawRow(listTop, 24, ru ? "Персонаж (Боб)" : "Character (Bob)", cfg_.enableCharacter ? (ru ? "Вкл" : "Enabled") : (ru ? "Выкл" : "Disabled"));
-    drawRow(listTop, 25, ru ? "Кнопка фона в меню" : "Menu BG Switch Button", cfg_.showBgSwitchBtn ? (ru ? "Показать" : "Visible") : (ru ? "Скрыть" : "Hidden"));
-    drawRow(listTop, 26, ru ? "Папка загрузок репо" : "Repo Download Folder", cfg_.repoUseModsDir ? (ru ? "Папка модов/SAF" : "Mods / SAF Folder") : (ru ? "Кэш приложения" : "App Cache"));
-    drawRow(listTop, 27, ru ? "Выбрать SAF папку модов" : "Pick SAF Mods Folder", storageOk ? (ru ? "Выбрана" : "Active") : (ru ? "Выбрать" : "Pick"));
-    drawRow(listTop, 28, ru ? "GitHub нашего порта (GPLv3)" : "Port GitHub (GPLv3)", "RoRAndroid/RoR-Android");
-    drawRow(listTop, 29, ru ? "GitHub оригинала RoR (GPLv3)" : "Original RoR GitHub (GPLv3)", "RigsOfRods/rigs-of-rods");
-    drawRow(listTop, 30, ru ? "Штраф за сброс (гонка)" : "Race Reset Penalty", cfg_.raceResetPenalty ? (ru ? "Отмена гонки" : "Cancel Race") : (ru ? "Выкл" : "Off"));
+    drawRow(listTop, 11, ru ? "Раскладка кнопок HUD" : "Touch Control Layout", pLbls[cfg_.hudPreset % 4]);
+    drawRow(listTop, 12, ru ? "Кнопка фона в меню" : "Menu BG Switch Button", cfg_.showBgSwitchBtn ? (ru ? "Показать" : "Visible") : (ru ? "Скрыть" : "Hidden"));
+    drawRow(listTop, 13, ru ? "Дебаг HUD (FPS / бимы)" : "HUD Debug (FPS / Beams)", cfg_.showHudDebug ? (ru ? "Показать" : "Visible") : (ru ? "Скрыть" : "Hidden"));
+    // Controls
+    drawRow(listTop, 14, ru ? "Режим руля" : "Steering Mode", cfg_.steerMode == 0 ? (ru ? "Плавный" : "Direct") : (cfg_.steerMode == 1 ? (ru ? "От скорости RoR" : "RoR Speed") : (ru ? "Физика FFB" : "Physics FFB")));
+    drawRow(listTop, 15, ru ? "Переключение автомата" : "Auto Gear Buttons", cfg_.classicAutoGear ? (ru ? "Классика (D/N/R)" : "Classic (1-Btn)") : (ru ? "Кнопки +/-" : "+/- Buttons"));
+    drawRow(listTop, 16, ru ? "Клавиатура" : "Keyboard Controls", cfg_.enableKeyboard ? (ru ? "Вкл" : "Enabled") : (ru ? "Выкл" : "Disabled"));
+    drawRow(listTop, 17, ru ? "Клавиши управления" : "Key Bindings", ru ? "Настроить" : "Customize");
+    drawRow(listTop, 18, ru ? "Персонаж (Боб)" : "Character (Bob)", cfg_.enableCharacter ? (ru ? "Вкл" : "Enabled") : (ru ? "Выкл" : "Disabled"));
+    // Camera
+    drawRow(listTop, 19, ru ? "Режим камеры" : "Camera Style", cfg_.originalCam ? (ru ? "Оригинал RoR" : "Original RoR") : (ru ? "Порт Chase" : "Port Chase"));
+    drawRow(listTop, 20, ru ? "Инверсия камеры X" : "Camera Invert X", cfg_.camInvertX ? (ru ? "Да" : "Inverted") : (ru ? "Нет" : "Normal"));
+    drawRow(listTop, 21, ru ? "Инверсия камеры Y" : "Camera Invert Y", cfg_.camInvertY ? (ru ? "Да" : "Inverted") : (ru ? "Нет" : "Normal"));
+    // Physics & Gameplay
+    drawRow(listTop, 22, ru ? "Мотор при спавне" : "Engine On Spawn", cfg_.spawnEngineOn ? (ru ? "Заведён" : "Running") : (ru ? "Заглушён" : "Off"));
+    drawRow(listTop, 23, ru ? "Аэродинамика" : "Air Drag Model", cfg_.rorDrag ? (ru ? "Классика RoR" : "RoR Classic") : (ru ? "Реалистичная" : "Realistic"));
+    drawRow(listTop, 24, ru ? "Авто Slow-Motion" : "Auto Slow-Motion", cfg_.autoSlowMo ? (ru ? "Вкл" : "On") : (ru ? "Выкл (1x)" : "Off (1x)"));
+    drawRow(listTop, 25, ru ? "Ящики и трамплин" : "Arena Crates & Ramp", cfg_.enableCourse ? (ru ? "Вкл" : "Enabled") : (ru ? "Выкл" : "Disabled"));
+    drawRow(listTop, 26, ru ? "Штраф за сброс (гонка)" : "Race Reset Penalty", cfg_.raceResetPenalty ? (ru ? "Отмена гонки" : "Cancel Race") : (ru ? "Выкл" : "Off"));
+    // Storage & Updates
+    drawRow(listTop, 27, ru ? "Папка загрузок репо" : "Repo Download Folder", cfg_.repoUseModsDir ? (ru ? "Папка модов/SAF" : "Mods / SAF Folder") : (ru ? "Кэш приложения" : "App Cache"));
+    drawRow(listTop, 28, ru ? "Выбрать SAF папку модов" : "Pick SAF Mods Folder", storageOk ? (ru ? "Выбрана" : "Active") : (ru ? "Выбрать" : "Pick"));
+    drawRow(listTop, 29, ru ? "Автопроверка обновлений" : "Auto-Check Updates", cfg_.autoUpdate ? (ru ? "При запуске" : "On Startup") : (ru ? "Откл" : "Off"));
+    std::string uVal = updater_.msg().empty() ? (std::string("v") + APP_VER_NAME) : updater_.msg();
+    drawRow(listTop, 30, ru ? "Обновление (GitHub)" : "App Update (GitHub)", uVal.c_str());
+    drawRow(listTop, 31, ru ? "GitHub нашего порта (GPLv3)" : "Port GitHub (GPLv3)", "RoRAndroid/RoR-Android");
+    drawRow(listTop, 32, ru ? "GitHub оригинала RoR (GPLv3)" : "Original RoR GitHub (GPLv3)", "RigsOfRods/rigs-of-rods");
 
-    float py = listTop + 31 * rowH + 6 * sc_ - scroll_;
+    float py = listTop + 33 * rowH + 6 * sc_ - scroll_;
     if (py >= listTop && py + 50 * sc_ <= listBottom)
     {
         text(m, py, TrStr(ru, "Button Preview:", "Предпросмотр кнопки:"), 1.35f * sc_, 0.75f, 0.85f, 0.95f);
@@ -6162,7 +6202,7 @@ void Game::drawScene(double dt)
         const auto& nodes = a.sim.nodes();
         for (auto& fl : a.flexes)
         {
-            fl.update(nodes);
+            fl.update(nodes, &a.sim.nodeContacts());
             for (auto& fs : fl.subs) syncDynMeshGPU(fs.dynVerts, fs.indices, fs.vbo, fs.ibo, fs.gpuInited);
         }
         {
@@ -6195,8 +6235,13 @@ void Game::drawScene(double dt)
             bool flOn = (m.flareIdx >= 0) && isFlareActive(a.sim, m.flareIdx);
             unsigned tid = m.isRenderdash ? (a.renderdashFboTex ? a.renderdashFboTex : renderdashTex_) : ((m.vcamIdx >= 0 && (size_t)m.vcamIdx < a.vcamTex.size() && a.vcamTex[m.vcamIdx]) ? a.vcamTex[m.vcamIdx] : ((flOn && m.texIdOn) ? m.texIdOn : m.texId));
             bool em = flOn || (m.flareIdx < 0 && m.hasEmissive);
+            bool hasDmg = (m.dmgTexId != 0) && hasVC && (locTexDmgSamp_ >= 0) && (locTexHasDmg_ >= 0);
             glUseProgram(progTex_); glUniform1f(locTexEmissive_, em ? 1.0f : 0.0f);
+            if (locTexDmgSamp_ >= 0) glUniform1i(locTexDmgSamp_, 1);
+            if (locTexHasDmg_ >= 0) glUniform1f(locTexHasDmg_, hasDmg ? 1.0f : 0.0f);
+            if (hasDmg) { glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, m.dmgTexId); glActiveTexture(GL_TEXTURE0); }
             drawStaticSub(vbo, ibo, ic, tid, matMvp, m.cr, m.cg, m.cb, aOv<1.f?std::min(m.ca,aOv):m.ca, m.alphaTest, modM, hasVC, m.vertexColor, m.scrollU, m.scrollV);
+            if (hasDmg) { glUniform1f(locTexHasDmg_, 0.0f); glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, whiteTex_); glActiveTexture(GL_TEXTURE0); }
             if (em) glUniform1f(locTexEmissive_, 0.0f);
         };
         glDisable(GL_CULL_FACE); drawSubmesh3D(a);
@@ -6225,8 +6270,13 @@ void Game::drawScene(double dt)
             bool flOn = (m.flareIdx >= 0) && isFlareActive(a.sim, m.flareIdx);
             unsigned tid = m.isRenderdash ? (a.renderdashFboTex ? a.renderdashFboTex : renderdashTex_) : ((m.vcamIdx >= 0 && (size_t)m.vcamIdx < a.vcamTex.size() && a.vcamTex[m.vcamIdx]) ? a.vcamTex[m.vcamIdx] : ((flOn && m.texIdOn) ? m.texIdOn : m.texId));
             bool em = flOn || (m.flareIdx < 0 && m.hasEmissive);
+            bool hasDmg = (m.dmgTexId != 0) && hasVC && (locTexDmgSamp_ >= 0) && (locTexHasDmg_ >= 0);
             glUseProgram(progTex_); glUniform1f(locTexEmissive_, em ? 1.0f : 0.0f);
+            if (locTexDmgSamp_ >= 0) glUniform1i(locTexDmgSamp_, 1);
+            if (locTexHasDmg_ >= 0) glUniform1f(locTexHasDmg_, hasDmg ? 1.0f : 0.0f);
+            if (hasDmg) { glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, m.dmgTexId); glActiveTexture(GL_TEXTURE0); }
             drawStaticSub(vbo, ibo, ic, tid, matMvp, m.cr, m.cg, m.cb, std::min(m.ca,0.94f), m.alphaTest, modM, hasVC, m.vertexColor, m.scrollU, m.scrollV);
+            if (hasDmg) { glUniform1f(locTexHasDmg_, 0.0f); glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, whiteTex_); glActiveTexture(GL_TEXTURE0); }
             if (em) glUniform1f(locTexEmissive_, 0.0f);
         };
         for (const auto& wm : a.wheelMeshes) {
@@ -6872,6 +6922,8 @@ void Game::drawSurveyMap()
         mvp_[0] = 2.0f / (float)W_; mvp_[5] = -2.0f / (float)H_; mvp_[10] = -1.0f;
         mvp_[12] = -1.0f; mvp_[13] = 1.0f; mvp_[15] = 1.0f;
         glDisable(GL_DEPTH_TEST);
+        glDisable(GL_CULL_FACE);
+        glDisable(GL_BLEND);
         glUseProgram(progTex_);
         glUniform1f(locTexEmissive_, 1.0f);
         if (locTexFogDist_ >= 0) glUniform1f(locTexFogDist_, 999999.0f);

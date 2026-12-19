@@ -604,7 +604,7 @@ inline void BuildProceduralRoadsCPU(const ModEntry& e, const std::string& baseDi
 
             auto pushT = [&](uint32_t a, uint32_t b, uint32_t c) {
                 tris.push_back(a); tris.push_back(b); tris.push_back(c);
-                if (ro.collision && out.field.colTris.size() < 450000)
+                if (ro.collision && out.field.colTris.size() < 1200000)
                     PushColTriangle(out.field, verts[a].p, verts[b].p, verts[c].p);
             };
             if (flip) { pushT(base, base+1, base+3); pushT(base+1, base+2, base+3); }
@@ -1111,7 +1111,7 @@ inline void LoadTerrainObjectsCPU(const ModEntry& e, const std::string& baseDir,
         for (const std::string& cmName : od->colMeshNames)
         {
             const ogremesh::RawMesh* cm = getColMesh(cmName);
-            if (cm && out.field.colTris.size() < 450000)
+            if (cm && out.field.colTris.size() < 1200000)
             {
                 for (const auto& sm : cm->subs)
                 {

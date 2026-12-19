@@ -7,21 +7,73 @@ project(ror_drive C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-# Передаются скриптом build_apk.sh
-set(ROR_SRC "" CACHE PATH "Исходники Rigs of Rods (нужен только парсер файлов машин)")
-set(STAGE_INC "" CACHE PATH "Папка с заголовками OGRE, fmt, OIS (копии из apt)")
-set(KEYWORD_CPP "" CACHE FILEPATH "Сгенерированный keyword_str.cpp")
+set(ROR_SRC "" CACHE PATH "Rigs of Rods source tree")
+set(STAGE_INC "" CACHE PATH "Staged headers: OGRE, fmt, OIS")
+set(KEYWORD_CPP "" CACHE FILEPATH "Generated keyword_str.cpp")
 
 set(PARSER_DIR ${CMAKE_SOURCE_DIR}/../ror-parser)
-set(RD ${ROR_SRC}/source/main/resources/rig_def_fileformat)
+set(ROR_MAIN ${ROR_SRC}/source/main)
+set(RD ${ROR_MAIN}/resources/rig_def_fileformat)
 
-file(GLOB_RECURSE ROR_DIRS LIST_DIRECTORIES true ${ROR_SRC}/source/main/*)
-set(ROR_INCLUDES ${ROR_SRC}/source/main)
+file(GLOB_RECURSE ROR_DIRS LIST_DIRECTORIES true ${ROR_MAIN}/*)
+set(ROR_INCLUDES ${ROR_MAIN})
 foreach(d ${ROR_DIRS})
   if(IS_DIRECTORY ${d} AND NOT d MATCHES "gui/imgui")
     list(APPEND ROR_INCLUDES ${d})
   endif()
 endforeach()
+
+
+# Build-local copy of Collisions.{h,cpp} with CELL_SIZE=8 (avoids Android Scudo 256MB per-class OOM
+# on giant road/ground plates like NeoQ2 while keeping 100% of collision triangles & exact physics math).
+file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/gen_col)
+file(READ ${ROR_MAIN}/physics/collision/Collisions.h _COL_H)
+string(FIND "${_COL_H}" "static const int CELL_SIZE = 2.0;" _COL_POS)
+if(_COL_POS EQUAL -1)
+  message(FATAL_ERROR "CELL_SIZE = 2.0 not found in Collisions.h")
+endif()
+string(REPLACE "static const int CELL_SIZE = 2.0;" "static const int CELL_SIZE = 8;" _COL_H "${_COL_H}")
+file(WRITE ${CMAKE_BINARY_DIR}/gen_col/Collisions.h "${_COL_H}")
+configure_file(${ROR_MAIN}/physics/collision/Collisions.cpp ${CMAKE_BINARY_DIR}/gen_col/Collisions.cpp COPYONLY)
+
+set(ROR_ORIG_PHYSICS_SRCS
+  ${ROR_MAIN}/physics/SimData.cpp
+  ${ROR_MAIN}/physics/Differentials.cpp
+  ${ROR_MAIN}/physics/CmdKeyInertia.cpp
+  ${ROR_MAIN}/physics/SlideNode.cpp
+  ${ROR_MAIN}/physics/collision/PointColDetector.cpp
+  ${ROR_MAIN}/physics/collision/DynamicCollisions.cpp
+  ${CMAKE_BINARY_DIR}/gen_col/Collisions.cpp
+  ${ROR_MAIN}/physics/air/AirBrake.cpp
+  ${ROR_MAIN}/physics/air/Airfoil.cpp
+  ${ROR_MAIN}/physics/air/TurboJet.cpp
+  ${ROR_MAIN}/physics/air/TurboProp.cpp
+  ${ROR_MAIN}/physics/water/Buoyance.cpp
+  ${ROR_MAIN}/physics/water/ScrewProp.cpp
+  ${ROR_MAIN}/physics/water/Wavefield.cpp
+  ${ROR_MAIN}/physics/ActorSlideNode.cpp
+  ${ROR_MAIN}/physics/ActorForcesEuler.cpp
+  ${ROR_MAIN}/physics/Actor.cpp
+  ${ROR_MAIN}/physics/ActorSpawner.cpp
+  ${ROR_MAIN}/physics/ActorSpawnerFlow.cpp
+  ${ROR_MAIN}/physics/flex/FlexObj.cpp
+  ${ROR_MAIN}/physics/flex/FlexMesh.cpp
+  ${ROR_MAIN}/physics/flex/FlexMeshWheel.cpp
+  ${ROR_MAIN}/physics/flex/FlexAirfoil.cpp
+  ${ROR_MAIN}/physics/flex/FlexBody.cpp
+  ${PARSER_DIR}/ror_phys_shim/FlexFactory_stub.cpp
+  ${ROR_MAIN}/gameplay/TorqueCurve.cpp
+  ${ROR_MAIN}/gameplay/Engine.cpp
+  ${ROR_MAIN}/gameplay/AutoPilot.cpp
+  ${ROR_MAIN}/gameplay/Landusemap.cpp
+  ${ROR_MAIN}/gfx/GfxData.cpp
+  ${ROR_MAIN}/resources/tuneup_fileformat/TuneupFileFormat.cpp
+  ${ROR_MAIN}/resources/addonpart_fileformat/AddonPartFileFormat.cpp
+  ${ROR_MAIN}/utils/GenericFileFormat.cpp
+  ${PARSER_DIR}/ror_phys_shim/stubs_orig.cpp
+  ${PARSER_DIR}/ror_phys_shim/ogre_phys_min.cpp
+  ${PARSER_DIR}/ror_phys_bridge/ror_orig_backend.cpp
+)
 
 add_library(native_app_glue STATIC ${ANDROID_NDK}/sources/android/native_app_glue/android_native_app_glue.c)
 target_include_directories(native_app_glue PUBLIC ${ANDROID_NDK}/sources/android/native_app_glue)
@@ -31,19 +83,20 @@ target_compile_options(miniz PRIVATE -w)
 
 add_library(ror_drive SHARED
   android_main.cpp game.cpp mods.cpp
-  ${PARSER_DIR}/rig_loader.cpp ${PARSER_DIR}/mini_spawner.cpp ${PARSER_DIR}/stubs.cpp ${PARSER_DIR}/ogre_min.cpp
+  ${PARSER_DIR}/rig_loader.cpp ${PARSER_DIR}/mini_spawner.cpp
   ${KEYWORD_CPP}
   ${RD}/RigDef_Parser.cpp ${RD}/RigDef_File.cpp ${RD}/RigDef_Node.cpp
-  ${RD}/RigDef_SequentialImporter.cpp ${RD}/RigDef_Validator.cpp)
+  ${RD}/RigDef_SequentialImporter.cpp ${RD}/RigDef_Validator.cpp
+  ${ROR_ORIG_PHYSICS_SRCS})
 
 target_include_directories(ror_drive PRIVATE
-  ${PARSER_DIR}/shim ${ROR_INCLUDES} ${ROR_SRC}/external/header_only
+  ${CMAKE_BINARY_DIR}/gen_col ${PARSER_DIR}/ror_phys_shim ${ROR_INCLUDES} ${ROR_SRC}/external/header_only
   ${STAGE_INC} ${STAGE_INC}/OGRE ${STAGE_INC}/OIS
   ${PARSER_DIR} ${CMAKE_SOURCE_DIR})
+
 set(APP_VER_CODE 1001 CACHE STRING "Version code")
 set(APP_VER_NAME "0.1001" CACHE STRING "Version name")
-target_compile_definitions(ror_drive PRIVATE FMT_HEADER_ONLY=1 APP_VER_CODE=${APP_VER_CODE} APP_VER_NAME="${APP_VER_NAME}")
-target_compile_options(ror_drive PRIVATE -w -O2)
-# android_native_app_glue ждёт, что ANativeActivity_onCreate не выбросят при линковке
+target_compile_definitions(ror_drive PRIVATE FMT_HEADER_ONLY=1 ROR_USE_ORIG_PHYSICS=1 APP_VER_CODE=${APP_VER_CODE} APP_VER_NAME="${APP_VER_NAME}")
+target_compile_options(ror_drive PRIVATE -w -O2 -include "${PARSER_DIR}/ror_phys_shim/as_stub.h")
 set_target_properties(ror_drive PROPERTIES LINK_FLAGS "-u ANativeActivity_onCreate")
 target_link_libraries(ror_drive native_app_glue miniz android log EGL GLESv2 OpenSLES)

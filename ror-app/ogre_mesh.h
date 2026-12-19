@@ -343,7 +343,7 @@ inline M3 EulerDegXYZ(float rxDeg, float ryDeg, float rzDeg)
 
 struct SubMatInfo
 {
-    unsigned texId = 0, texIdOn = 0;
+    unsigned texId = 0, texIdOn = 0, dmgTexId = 0;
     float cr = 1, cg = 1, cb = 1, ca = 1, scrollU = 0, scrollV = 0;
     bool hasEmissive = false, isRenderdash = false, alphaTest = false, transparent = false, doubleSided = false, vertexColor = false;
     int vcamIdx = -1, flareIdx = -1;
@@ -607,6 +607,7 @@ struct FlexSubRuntime
     std::vector<Locator> locs;
     std::vector<uint16_t> indices;
     std::vector<float> dynVerts;
+    std::vector<uint8_t> damaged;
 };
 
 struct FlexRuntime
@@ -823,7 +824,17 @@ struct FlexRuntime
         }
     }
 
-    void update(const std::vector<mini::RigSim::N>& nodes)
+    void resetDamage()
+    {
+        for (FlexSubRuntime& fs : subs)
+        {
+            if (!fs.mat.dmgTexId) continue;
+            std::fill(fs.damaged.begin(), fs.damaged.end(), 0);
+            for (size_t i = 0; i < fs.locs.size(); i++) fs.dynVerts[i * 12 + 11] = 0.0f;
+        }
+    }
+
+    void update(const std::vector<mini::RigSim::N>& nodes, const std::vector<uint8_t>* nodeContacts = nullptr)
     {
         for (FlexSubRuntime& fs : subs)
         {
@@ -847,6 +858,13 @@ struct FlexRuntime
                 float* d = &fs.dynVerts[i * 12];
                 d[0] = p.x; d[1] = p.y; d[2] = p.z;
                 d[3] = n.x; d[4] = n.y; d[5] = n.z;
+                if (fs.mat.dmgTexId)
+                {
+                    if (fs.damaged.size() != fs.locs.size()) fs.damaged.assign(fs.locs.size(), 0);
+                    if (nodeContacts && (size_t)l.ref < nodeContacts->size() && !fs.damaged[i] && (*nodeContacts)[l.ref])
+                        fs.damaged[i] = 1;
+                    d[11] = fs.damaged[i] ? 1.0f : 0.0f;
+                }
             }
         }
     }

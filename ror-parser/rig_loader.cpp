@@ -107,6 +107,8 @@ LoadedRig LoadRigFromMemory(const std::string& name, const std::string& data,
         if (!doc) { r.error = "parser returned nothing"; return r; }
         int warn = 0;
         r.model = SpawnMini(*doc, &warn, sectionConfig, &effTune);
+        r.model.orig_truck_name = name;
+        r.model.orig_truck_text = merged;
         r.log = RoR::g_parser_log; r.warnings = RoR::g_warn; r.errors = RoR::g_err;
         if (r.model.nodes.empty()) { r.error = "no nodes in file"; return r; }
         if (r.model.wheels == 0) r.log += "note: no wheels found (not a car?)\n";

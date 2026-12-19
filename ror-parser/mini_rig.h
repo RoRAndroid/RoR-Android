@@ -33,6 +33,10 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include <memory>
+#ifdef ROR_USE_ORIG_PHYSICS
+#include "ror_phys_bridge/ror_orig_backend.h"
+#endif
 #include "mini_drive.h"
 
 namespace mini {
@@ -804,6 +808,7 @@ struct RigModel
     std::vector<SimExhaust> exhausts;
     std::vector<SimParticle> particles;
     std::vector<SimVideoCam> videocameras;
+    std::string orig_truck_name, orig_truck_text;
 };
 
 static inline float fast_invSqrt(float v)
@@ -939,10 +944,33 @@ public:
 
     float minX = 0, maxX = 0, minY = 0, maxY = 0, minZ = 0, maxZ = 0;
 
+    std::vector<B>& beamsMut() { return beams_; }
+    std::vector<W>& wheelsMut() { return wheels_; }
+    void setBrokenCount(int b) { broken_ = b; }
+    void markNodeContact(size_t idx) {
+        if (idx >= node_contacted_.size()) node_contacted_.resize(nodes_.size(), 0);
+        if (idx < node_contacted_.size()) node_contacted_[idx] = 1;
+    }
+    const std::vector<uint8_t>& nodeContacts() const { return node_contacted_; }
+    void clearNodeContacts() { std::fill(node_contacted_.begin(), node_contacted_.end(), 0); }
+    void syncTelemetryFromOrig(float st, float ws) { steer_state_ = st; wheel_speed_ = ws; }
+    void setLastGrabForce(float f) { last_grab_force_ = f; }
+    void addPendingBreak(float e) { pending_break_ = std::fmax(pending_break_, e); }
+    void syncEngineFromOrig(float rpm, int g, float cl, float tq, bool run, bool cnt, float acc, float psi = 0.0f, int gbMode = -1) {
+        eng_.syncFromOrig(rpm, g, cl, tq, run, cnt, acc, psi, gbMode);
+    }
+    const float* cmdKeyInputs() const { return cmd_key_input_; }
+#ifdef ROR_USE_ORIG_PHYSICS
+    std::shared_ptr<ror_orig::OrigActorHandle> orig_;
+    bool usingOrig() const { return orig_ && ror_orig::IsActive(orig_.get()); }
+#else
+    bool usingOrig() const { return false; }
+#endif
+
     void init(const RigModel& m, const TerrainField* terr = nullptr, float spawnX = 0.0f, float spawnZ = 0.0f, bool start_engine = true, float spawnYawDeg = 0.0f, float spawnY = -1e9f)
     {
         terrain = terr;
-        nodes_.clear(); beams_.clear(); wheels_.clear(); submesh_tris_.clear();
+        nodes_.clear(); node_contacted_.clear(); beams_.clear(); wheels_.clear(); submesh_tris_.clear();
         rest_pos_.clear(); rest_L_.clear();
         rack_bias_ = 0.0f; steer_rack_fb_ = 0.0f;
         hydro_aileron_ = hydro_rudder_ = hydro_elevator_ = 0.0f;
@@ -1396,6 +1424,18 @@ public:
         rest_L_.reserve(beams_.size());
         for (const B& b : beams_) rest_L_.push_back(b.L);
         updateBounds();
+    
+#ifdef ROR_USE_ORIG_PHYSICS
+        orig_.reset();
+        if (!net_remote_ && !m.orig_truck_text.empty()) {
+            auto* oh = ror_orig::CreateActor(m.orig_truck_name, m.orig_truck_text, m.section_config,
+                                             terr, spawnX, spawnY, spawnZ, spawnYawDeg, start_engine);
+            if (oh) {
+                orig_.reset(oh, ror_orig::DestroyActor);
+                ror_orig::SyncFromActor(orig_.get(), *this);
+            }
+        }
+#endif
     }
 
     void placeOnSurface(float refX, float refZ, float spawnY = -1e9f)
@@ -1453,6 +1493,10 @@ public:
 
     void resetInPlace()
     {
+#ifdef ROR_USE_ORIG_PHYSICS
+        clearNodeContacts();
+        if (orig_) { ror_orig::ResetActorInPlace(orig_.get(), *this); return; }
+#endif
         if (nodes_.empty() || rest_pos_.size() != nodes_.size()) return;
         Stats st = stats();
         if (!st.finite) { st.com_x = rest_pos_[0].x; st.com_y = rest_pos_[0].y; st.com_z = rest_pos_[0].z; st.max_y = st.com_y + 3.0f; }
@@ -1582,6 +1626,9 @@ public:
 
     void translateAll(V3 delta)
     {
+#ifdef ROR_USE_ORIG_PHYSICS
+        if (orig_) ror_orig::TranslateActor(orig_.get(), delta.x, delta.y, delta.z);
+#endif
         if (nodes_.empty()) return;
         for (N& n : nodes_)
         {
@@ -1592,6 +1639,9 @@ public:
 
     void rotateYawAround(float rad, V3 center)
     {
+#ifdef ROR_USE_ORIG_PHYSICS
+        if (orig_) ror_orig::RotateActorYaw(orig_.get(), rad, center.x, center.y, center.z);
+#endif
         if (nodes_.empty() || std::fabs(rad) < 1e-7f) return;
         float c = std::cos(rad), s = std::sin(rad);
         for (N& n : nodes_)
@@ -1625,6 +1675,9 @@ public:
 
     void zeroMotion()
     {
+#ifdef ROR_USE_ORIG_PHYSICS
+        if (orig_) ror_orig::ZeroActorMotion(orig_.get());
+#endif
         for (N& n : nodes_)
         {
             n.vel = V3{0.0f, 0.0f, 0.0f};
@@ -1634,6 +1687,9 @@ public:
 
     void softResetClamp()
     {
+#ifdef ROR_USE_ORIG_PHYSICS
+        if (orig_) ror_orig::ZeroActorMotion(orig_.get());
+#endif
         if (nodes_.empty()) return;
         float maxY = -1e9f, minY = 1e9f;
         for (const N& n : nodes_)
@@ -1654,6 +1710,9 @@ public:
 
     void teleportTo(float wx, float wz)
     {
+#ifdef ROR_USE_ORIG_PHYSICS
+        if (orig_) { ror_orig::TeleportActorTo(orig_.get(), wx, wz, *this); return; }
+#endif
         if (nodes_.empty()) return;
         Stats st = stats();
         float dx = wx - st.com_x, dz = wz - st.com_z;
@@ -1692,6 +1751,9 @@ public:
 
     void step()
     {
+#ifdef ROR_USE_ORIG_PHYSICS
+        if (orig_ && ror_orig::StepActor(orig_.get(), *this)) return;
+#endif
         const float dt = kPhysicsDt;
 
         if (steer_mode == STEER_DIRECT)
@@ -2332,14 +2394,37 @@ public:
     bool engineContact() const { return net_remote_ ? net_eng_cont_ : (has_eng_ ? eng_.contact() : false); }
     bool engineStarter() const { return has_eng_ ? eng_.starter() : false; }
     int gearboxMode() const { return has_eng_ ? (int)eng_.gearboxMode() : 0; }
-    void toggleGearboxMode() { if (has_eng_) eng_.toggleGearboxMode(); }
-    void toggleContact() { if (has_eng_) eng_.toggleContact(); }
-    void setStarter(bool s) { if (has_eng_) eng_.setStarter(s); }
-    void quickStartEngine() { if (has_eng_ && !eng_.running()) eng_.startEngine(); }
+    void toggleGearboxMode() {
+#ifdef ROR_USE_ORIG_PHYSICS
+        if (orig_) { ror_orig::ToggleGearboxMode(orig_.get()); return; }
+#endif
+        if (has_eng_) eng_.toggleGearboxMode();
+    }
+    void toggleContact() {
+#ifdef ROR_USE_ORIG_PHYSICS
+        if (orig_) { ror_orig::ToggleContact(orig_.get()); return; }
+#endif
+        if (has_eng_) eng_.toggleContact();
+    }
+    void setStarter(bool s) {
+#ifdef ROR_USE_ORIG_PHYSICS
+        if (orig_) { ror_orig::SetStarter(orig_.get(), s); return; }
+#endif
+        if (has_eng_) eng_.setStarter(s);
+    }
+    void quickStartEngine() {
+#ifdef ROR_USE_ORIG_PHYSICS
+        if (orig_) { ror_orig::QuickStartEngine(orig_.get()); return; }
+#endif
+        if (has_eng_ && !eng_.running()) eng_.startEngine();
+    }
 
     void toggleAeroIgnition() { setAeroIgnition(!aeroIgnition()); }
     void setAeroIgnition(bool on)
     {
+#ifdef ROR_USE_ORIG_PHYSICS
+        if (orig_) ror_orig::SetAeroIgnition(orig_.get(), on);
+#endif
         for (auto& ap : aeroprops_) { ap.ignition = on; if (on && !ap.failed && ap.rpm < 200.0f) { ap.warmup = true; ap.warmup_start = ap.timer; } }
         for (auto& tj : turbojets_) { tj.ignition = on; if (on && !tj.failed && tj.rpm_pc < 15.0f) { tj.warmup = true; tj.warmup_start = tj.timer; } }
     }
@@ -2500,8 +2585,18 @@ public:
         outPow   = (headlights_ >= 2) ? 1.55f : 1.05f;
         return true;
     }
-    void shift(int delta) { if (has_eng_) eng_.shift(delta); }
-    void setManualClutch(float v) { clutch_in_ = v; if (has_eng_) eng_.setManualClutch(v); }
+    void shift(int delta) {
+#ifdef ROR_USE_ORIG_PHYSICS
+        if (orig_) { ror_orig::ShiftGear(orig_.get(), delta); return; }
+#endif
+        if (has_eng_) eng_.shift(delta);
+    }
+    void setManualClutch(float v) { clutch_in_ = v;
+#ifdef ROR_USE_ORIG_PHYSICS
+        if (orig_) { ror_orig::SetManualClutch(orig_.get(), v); return; }
+#endif
+        if (has_eng_) eng_.setManualClutch(v);
+    }
     bool consumeShiftSound() { return has_eng_ ? eng_.consumeShiftSound() : false; }
     bool consumeGearSlideSound() { return has_eng_ ? eng_.consumeGearSlideSound() : false; }
     bool consumeAirPurgeSound() { return has_eng_ ? eng_.consumeAirPurgeSound() : false; }
@@ -2534,8 +2629,16 @@ public:
         for (const auto& d : adiffs_) if (!d.kinds.empty() && d.kinds[d.kind_idx] == 'l') return true;
         return false;
     }
-    void toggleWheelDiffMode() { for (auto& d : wdiffs_) if (d.kinds.size() > 1) d.kind_idx = (d.kind_idx + 1) % (int)d.kinds.size(); }
-    void toggleAxleDiffMode()  { for (auto& d : adiffs_) if (d.kinds.size() > 1) d.kind_idx = (d.kind_idx + 1) % (int)d.kinds.size(); }
+    void toggleWheelDiffMode() {
+#ifdef ROR_USE_ORIG_PHYSICS
+        if (orig_) { ror_orig::ToggleWheelDiff(orig_.get()); return; }
+#endif
+         for (auto& d : wdiffs_) if (d.kinds.size() > 1) d.kind_idx = (d.kind_idx + 1) % (int)d.kinds.size(); }
+    void toggleAxleDiffMode()  {
+#ifdef ROR_USE_ORIG_PHYSICS
+        if (orig_) { ror_orig::ToggleAxleDiff(orig_.get()); return; }
+#endif
+         for (auto& d : adiffs_) if (d.kinds.size() > 1) d.kind_idx = (d.kind_idx + 1) % (int)d.kinds.size(); }
     const char* wheelDiffName() const
     {
         for (const auto& d : wdiffs_)
@@ -3832,6 +3935,7 @@ private:
     float tc_ratio_ = 1, tc_pulse_time_ = 0.0005f, alb_ratio_ = 1, alb_minspeed_ = 0.5f, alb_pulse_time_ = 0.0005f, tc_timer_ = 0, alb_timer_ = 0;
 
     std::vector<N> nodes_;
+    std::vector<uint8_t> node_contacted_;
     std::vector<B> beams_;
     std::vector<W> wheels_;
     std::vector<SimTri> submesh_tris_;

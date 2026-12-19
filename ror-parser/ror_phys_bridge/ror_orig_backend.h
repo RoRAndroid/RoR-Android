@@ -1,0 +1,46 @@
+// Bridge between mini::RigSim / mini::TerrainField and the authentic Rigs of Rods physics engine.
+#pragma once
+#include <string>
+
+namespace mini {
+struct TerrainField;
+class RigSim;
+}
+
+namespace ror_orig {
+
+struct OrigActorHandle;
+
+void ClearTerrain();
+void SyncTerrain(const mini::TerrainField* tf);
+void SyncTerrainAt(const mini::TerrainField* tf, float cx, float cz);
+
+OrigActorHandle* CreateActor(const std::string& name, const std::string& truckText,
+                             const std::string& sectionConfig,
+                             const mini::TerrainField* tf,
+                             float spawnX, float spawnY, float spawnZ,
+                             float yawDeg, bool startEngine);
+
+void DestroyActor(OrigActorHandle* h);
+bool StepActor(OrigActorHandle* h, mini::RigSim& sim);
+
+void TranslateActor(OrigActorHandle* h, float dx, float dy, float dz);
+void RotateActorYaw(OrigActorHandle* h, float rad, float cx, float cy, float cz);
+void ZeroActorMotion(OrigActorHandle* h);
+void ResetActorInPlace(OrigActorHandle* h, mini::RigSim& sim);
+void TeleportActorTo(OrigActorHandle* h, float wx, float wz, mini::RigSim& sim);
+void SyncFromActor(OrigActorHandle* h, mini::RigSim& sim);
+bool IsActive(const OrigActorHandle* h);
+
+// Engine / gearbox / drivetrain / aero controls forwarded into authentic RoR::Actor
+void ToggleContact(OrigActorHandle* h);
+void QuickStartEngine(OrigActorHandle* h);
+void SetStarter(OrigActorHandle* h, bool on);
+void ShiftGear(OrigActorHandle* h, int delta);
+void ToggleGearboxMode(OrigActorHandle* h);
+void SetManualClutch(OrigActorHandle* h, float val);
+void ToggleWheelDiff(OrigActorHandle* h);
+void ToggleAxleDiff(OrigActorHandle* h);
+void SetAeroIgnition(OrigActorHandle* h, bool on);
+
+} // namespace ror_orig

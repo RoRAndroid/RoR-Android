@@ -1,3 +1,4 @@
+#include <chrono>
 /*
     This file is part of RoR Android (Android port of Rigs of Rods).
     Copyright 2005-2012 Pierre-Michel Ricordel
@@ -504,6 +505,18 @@ public:
         driveActive_.store(act);
     }
 
+    void setEngineVolume(float v)
+    {
+        if (v < 0.0f) v = 0.0f;
+        if (v > 1.0f) v = 1.0f;
+        engineVol_.store(v);
+    }
+    void setImpactVolume(float v)
+    {
+        if (v < 0.0f) v = 0.0f;
+        if (v > 1.0f) v = 1.0f;
+        impactVol_.store(v);
+    }
     void setMenuMusicEnabled(bool en)
     {
         menuMusicEnabled_.store(en);
@@ -844,8 +857,19 @@ public:
         setTrig(TRIG_HORN, c.horn);
         setTrig(TRIG_TURN_SIGNAL, c.turnSignal);
         if (c.screechVal > 0.0f) { modVal(MOD_SCREETCH, c.screechVal); fireOnce(TRIG_SCREETCH, false); }
-        if (c.breakVal > 0.0f) { modVal(MOD_BREAK, c.breakVal); fireOnce(TRIG_BREAK, true); }
-        if (c.creakVal > 0.05f) { modVal(MOD_CREAK, c.creakVal); fireOnce(TRIG_CREAK, false); }
+        float iv = impactVol_.load();
+        if (iv > 0.005f) {
+            auto nowT = std::chrono::steady_clock::now();
+            if (c.breakVal > 0.0f) {
+                auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(nowT - lastBreakSound_).count();
+                if (ms >= 45) {
+                    lastBreakSound_ = nowT;
+                    modVal(MOD_BREAK, c.breakVal * iv);
+                    fireOnce(TRIG_BREAK, true);
+                }
+            }
+            if (c.creakVal > 0.05f) { modVal(MOD_CREAK, c.creakVal * iv); fireOnce(TRIG_CREAK, false); }
+        }
     }
 
     void modulate(int actorId, ModType mod, float value)
@@ -888,6 +912,9 @@ private:
     std::atomic<bool> paused_{false};
     std::atomic<bool> driveActive_{false};
     std::atomic<bool> menuMusicEnabled_{true};
+    std::atomic<float> engineVol_{1.0f};
+    std::atomic<float> impactVol_{1.0f};
+    std::chrono::steady_clock::time_point lastBreakSound_{};
     std::shared_ptr<const WavClip> menuMusicClip_;
     Voice menuMusicVoice_;
 
@@ -1032,7 +1059,8 @@ private:
     void applyInstGain(ScriptInst& si, const ActorAudio& aa, float g)
     {
         si.lastGain = g;
-        float baseG = g * aa.distGain * 0.72f;
+        float catScale = (si.tmpl.trig == TRIG_BREAK || si.tmpl.trig == TRIG_CREAK) ? 1.0f : engineVol_.load();
+        float baseG = g * aa.distGain * 0.72f * catScale;
         float panL = std::sqrt(0.5f * (1.0f - aa.pan));
         float panR = std::sqrt(0.5f * (1.0f + aa.pan));
 

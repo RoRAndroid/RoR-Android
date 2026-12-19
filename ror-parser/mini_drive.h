@@ -232,6 +232,12 @@ public:
         if (electric_ && autoselect_ > DRIVE) autoselect_ = DRIVE;
         updateShifts();
     }
+    void syncFromOrig(float rpm, int gear, float clutch, float torque, bool running, bool contact, float acc, float turboPsiVal = 0.0f, int gbMode = -1) {
+        if (gbMode >= 0 && gbMode <= 2) gearbox_mode_ = static_cast<GearboxMode>(gbMode);
+        cur_rpm_ = rpm; cur_gear_ = gear; cur_clutch_ = clutch; cur_clutch_torque_ = torque;
+        running_ = running; contact_ = contact; cur_acc_ = acc;
+        if (turboPsiVal > 0.0f) { has_turbo_ = true; turbo_new_ = false; turbo_rpm_[0] = turboPsiVal * 10000.0f; }
+    }
     void setManualClutch(float val)
     {
         if (gearbox_mode_ >= GB_MANUAL)
