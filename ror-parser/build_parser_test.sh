@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# This file is part of RoR Android (Android port of Rigs of Rods).
+# Copyright 2025-2026 RoR Android Contributors
+# Licensed under the GNU General Public License v3.0 or later (see COPYING).
 # Собирает парсер RigDef из Rigs of Rods и запускает его на .truck файлах.
 set -euo pipefail
 

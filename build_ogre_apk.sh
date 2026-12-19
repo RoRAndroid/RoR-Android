@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# This file is part of RoR Android (Android port of Rigs of Rods).
+# Copyright 2025-2026 RoR Android Contributors
+# Licensed under the GNU General Public License v3.0 or later (see COPYING).
 # Шаг 2: собрать OGRE Sample Browser под Android и упаковать в APK.
 #
 # OGRE 1.11 упаковывает APK через давно мёртвые `android update project` и

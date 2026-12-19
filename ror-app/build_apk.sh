@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# This file is part of RoR Android (Android port of Rigs of Rods).
+# Copyright 2025-2026 RoR Android Contributors
+# Licensed under the GNU General Public License v3.0 or later (see COPYING).
 # Сборка APK приложения RoR Android без Gradle и без OGRE:
 # NDK собирает libror_drive.so, aapt2/zipalign/apksigner упаковывают APK.
 # Нужны: ANDROID_NDK, ANDROID_HOME, ninja, zip, Java (keytool), заголовки libogre-1.12-dev,
@@ -115,6 +118,15 @@ fi
 if [ -n "$FONT_TTF" ] && [ -f "$FONT_TTF" ]; then
   cp "$FONT_TTF" "$WORK/assets/ror_res/fonts/DejaVuSans.ttf"
 fi
+cp "$ROOT/COPYING" "$WORK/assets/ror_res/COPYING" 2>/dev/null || true
+cp "$ROOT/AUTHORS.md" "$WORK/assets/ror_res/AUTHORS.md" 2>/dev/null || true
+cp "$ROOT/THIRD_PARTY_NOTICES.md" "$WORK/assets/ror_res/THIRD_PARTY_NOTICES.md" 2>/dev/null || true
+cat > "$WORK/assets/ror_res/SOURCE_OFFER.txt" <<'TXT'
+RoR Android — Port of Rigs of Rods for Android
+License: GNU General Public License v3.0 or later (see COPYING), NO WARRANTY.
+Corresponding Source: https://github.com/RoRAndroid/RoR-Android (branch: wip-driving)
+Upstream Rigs of Rods: https://github.com/RigsOfRods/rigs-of-rods
+TXT
 BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
 JAR="$(ls "$ANDROID_HOME"/platforms/android-*/android.jar | sort -V | tail -n 1)"
 command -v javac >/dev/null || die "нет javac (нужен JDK для NetHelper.java)"

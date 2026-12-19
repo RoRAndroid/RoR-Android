@@ -1,3 +1,9 @@
+/*
+    Portions derived from OGRE (https://www.ogre3d.org/)
+    Copyright (c) 2000-2013 Torus Knot Software Ltd (MIT License)
+    Adapted & modified for RoR Android (GNU GPL v3 or later), 2025-2026.
+*/
+
 // Минимальная замена libOgreMain: парсеру RoR нужны только заголовки OGRE
 // и около десятка функций. Их реализация лежит в ogre_min.cpp.
 #pragma once

@@ -1,3 +1,9 @@
+/*
+    Portions derived from OGRE (https://www.ogre3d.org/)
+    Copyright (c) 2000-2013 Torus Knot Software Ltd (MIT License)
+    Adapted & modified for RoR Android (GNU GPL v3 or later), 2025-2026.
+*/
+
 // Реализация тех немногих функций OGRE (MIT-лицензия, OGRECave/ogre), которые
 // нужны парсеру RigDef. Это позволяет собирать приложение без сборки OGRE.
 #include <OgreString.h>

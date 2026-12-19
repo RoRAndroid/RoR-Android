@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# This file is part of RoR Android (Android port of Rigs of Rods).
+# Copyright 2025-2026 RoR Android Contributors
+# Licensed under the GNU General Public License v3.0 or later (see COPYING).
 # Собирает host_test: приложение на ПК с Mesa EGL, кадры сохраняет в /tmp/*.ppm.
 # Нужны: libegl-dev libgles2-mesa-dev (и всё из ror-parser/build_parser_test.sh).
 set -euo pipefail

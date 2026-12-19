@@ -1,3 +1,25 @@
+/*
+    This file is part of RoR Android (Android port of Rigs of Rods).
+    Copyright 2005-2012 Pierre-Michel Ricordel
+    Copyright 2007-2012 Thomas Fischer
+    Copyright 2013-2026 Petr Ohlidal & Rigs of Rods Contributors
+    Copyright 2025-2026 RoR Android Contributors
+    Modified / ported for Android (C++17 / OpenGL ES 2.0 / NDK), 2025-2026.
+
+    RoR Android is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 3 of the License, or
+    (at your option) any later version.
+
+    RoR Android is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License
+    along with RoR Android. If not, see <https://www.gnu.org/licenses/>.
+*/
+
 #define ROR_TEX_IMPLEMENTATION
 #define STB_TRUETYPE_IMPLEMENTATION
 #include "game.h"
@@ -3902,7 +3924,7 @@ void Game::layout()
             }
             else
             {
-                float maxScroll = std::max(0.0f, (31 * rowH + 64 * sc_) - (listBottom - listTop));
+                float maxScroll = std::max(0.0f, (31 * rowH + 88 * sc_) - (listBottom - listTop));
                 scroll_ = std::min(std::max(scroll_, 0.0f), maxScroll);
                 float bw = 44 * sc_, bh2 = 25 * sc_, rx = W_ - m - bw * 2 - 12 * sc_;
                 auto addPair = [&](int idx, int idM, int idP) {
@@ -5334,7 +5356,7 @@ void Game::drawSettingsTab(float listTop, float listBottom, float m)
         return;
     }
 
-    float contentH = 31.0f * rowH + 64 * sc_, viewH = std::max(1.0f, listBottom - listTop);
+    float contentH = 31.0f * rowH + 88 * sc_, viewH = std::max(1.0f, listBottom - listTop);
     float maxScroll = std::max(0.0f, contentH - viewH);
     scroll_ = std::min(std::max(scroll_, 0.0f), maxScroll);
 
@@ -5373,8 +5395,8 @@ void Game::drawSettingsTab(float listTop, float listBottom, float m)
     drawRow(listTop, 25, ru ? "Кнопка фона в меню" : "Menu BG Switch Button", cfg_.showBgSwitchBtn ? (ru ? "Показать" : "Visible") : (ru ? "Скрыть" : "Hidden"));
     drawRow(listTop, 26, ru ? "Папка загрузок репо" : "Repo Download Folder", cfg_.repoUseModsDir ? (ru ? "Папка модов/SAF" : "Mods / SAF Folder") : (ru ? "Кэш приложения" : "App Cache"));
     drawRow(listTop, 27, ru ? "Выбрать SAF папку модов" : "Pick SAF Mods Folder", storageOk ? (ru ? "Выбрана" : "Active") : (ru ? "Выбрать" : "Pick"));
-    drawRow(listTop, 28, ru ? "GitHub нашего порта" : "Port GitHub", "RoRAndroid/RoR-Android");
-    drawRow(listTop, 29, ru ? "GitHub оригинала RoR" : "Original RoR GitHub", "RigsOfRods/rigs-of-rods");
+    drawRow(listTop, 28, ru ? "GitHub нашего порта (GPLv3)" : "Port GitHub (GPLv3)", "RoRAndroid/RoR-Android");
+    drawRow(listTop, 29, ru ? "GitHub оригинала RoR (GPLv3)" : "Original RoR GitHub (GPLv3)", "RigsOfRods/rigs-of-rods");
     drawRow(listTop, 30, ru ? "Штраф за сброс (гонка)" : "Race Reset Penalty", cfg_.raceResetPenalty ? (ru ? "Отмена гонки" : "Cancel Race") : (ru ? "Выкл" : "Off"));
 
     float py = listTop + 31 * rowH + 6 * sc_ - scroll_;
@@ -5390,6 +5412,10 @@ void Game::drawSettingsTab(float listTop, float listBottom, float m)
         drawButton(prev, false, false);
         state_ = oldSt;
         cfg_.btnOpacity = oldOp;
+        text(m, py + 48 * sc_,
+             ru ? "Лицензия: GNU GPL v3+ (БЕЗ ГАРАНТИЙ) | Исходники: ветка wip-driving (см. COPYING)"
+                : "License: GNU GPL v3 or later (NO WARRANTY) | Source: branch wip-driving (see COPYING)",
+             1.05f * sc_, 0.68f, 0.86f, 0.96f);
     }
 
     if (maxScroll > 1.0f)

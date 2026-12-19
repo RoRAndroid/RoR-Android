@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# This file is part of RoR Android (Android port of Rigs of Rods).
+# Copyright 2025-2026 RoR Android Contributors
+# Licensed under the GNU General Public License v3.0 or later (see COPYING).
 # Шаг 1: кросс-сборка OGRE под Android (arm64, GLES3) через NDK.
 #
 # Запуск (Linux или WSL2):

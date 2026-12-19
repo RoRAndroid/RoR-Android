@@ -62,7 +62,7 @@ jobs:
           gh release delete latest --cleanup-tag -y || true
           gh release create latest ror-android.apk \
             --title "Latest build v0.${VER_CODE}" \
-            --notes "Version: v0.${VER_CODE} | Automatic build of ${GITHUB_SHA::7} (branch ${GITHUB_REF_NAME})"
+            --notes "Version: v0.${VER_CODE} | Commit: ${GITHUB_SHA} (branch ${GITHUB_REF_NAME}) | License: GNU GPL v3 or later (NO WARRANTY, see COPYING) | Source: https://github.com/${{ github.repository }}/tree/${GITHUB_SHA} | Upstream: https://github.com/RigsOfRods/rigs-of-rods"
 
       - name: Push build log tail to ci-logs branch
         if: always()

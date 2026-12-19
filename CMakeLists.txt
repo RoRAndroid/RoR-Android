@@ -1,3 +1,7 @@
+# This file is part of RoR Android (Android port of Rigs of Rods).
+# Copyright 2025-2026 RoR Android Contributors
+# Licensed under the GNU General Public License v3.0 or later (see COPYING).
+
 # Скелет нативной библиотеки для Android-приложения.
 # Подключается из Gradle (externalNativeBuild { cmake { path ... } }).
 # Принимает префикс, куда build_ogre_android.sh установил OGRE:

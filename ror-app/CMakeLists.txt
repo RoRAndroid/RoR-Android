@@ -1,3 +1,7 @@
+# This file is part of RoR Android (Android port of Rigs of Rods).
+# Copyright 2025-2026 RoR Android Contributors
+# Licensed under the GNU General Public License v3.0 or later (see COPYING).
+
 cmake_minimum_required(VERSION 3.18)
 project(ror_drive C CXX)
 set(CMAKE_CXX_STANDARD 17)
