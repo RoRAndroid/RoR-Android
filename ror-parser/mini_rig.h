@@ -953,7 +953,17 @@ public:
     }
     const std::vector<uint8_t>& nodeContacts() const { return node_contacted_; }
     void clearNodeContacts() { std::fill(node_contacted_.begin(), node_contacted_.end(), 0); }
-    void syncTelemetryFromOrig(float st, float ws) { steer_state_ = st; wheel_speed_ = ws; }
+    void syncTelemetryFromOrig(float st, float ws, bool albP, bool tcP, bool ccA, float tyreSlip) {
+        steer_state_ = st; wheel_speed_ = ws; alb_pulse_ = albP; tc_pulse_ = tcP; cc_active_ = ccA; tyre_slip_avg_ = tyreSlip;
+    }
+    uint32_t orig_snd_mask_ = 0;
+    void syncSoundCaptureFromOrig(uint32_t onceMask, float pumpW, float creakV, float breakV) {
+        orig_snd_mask_ |= onceMask;
+        cmd_pump_work_ = pumpW;
+        if (creakV > pending_creak_) pending_creak_ = creakV;
+        if (breakV > pending_break_) pending_break_ = breakV;
+    }
+    void syncAeroHydrosFromOrig(float ai, float ru, float el) { hydro_aileron_ = ai; hydro_rudder_ = ru; hydro_elevator_ = el; }
     void setLastGrabForce(float f) { last_grab_force_ = f; }
     void addPendingBreak(float e) { pending_break_ = std::fmax(pending_break_, e); }
     void syncEngineFromOrig(float rpm, int g, float cl, float tq, bool run, bool cnt, float acc, float psi = 0.0f, int gbMode = -1) {
@@ -2481,6 +2491,10 @@ public:
     const std::vector<AeroPropRuntime>& aeroPropStates() const { return aeroprops_; }
     const std::vector<TurbojetRuntime>& turbojetStates() const { return turbojets_; }
     const std::vector<AirbrakeRuntime>& airbrakeStates() const { return airbrakes_; }
+    std::vector<WingRuntime>& wingsMut() { return wings_; }
+    std::vector<AeroPropRuntime>& aeroPropsMut() { return aeroprops_; }
+    std::vector<TurbojetRuntime>& turbojetsMut() { return turbojets_; }
+    std::vector<AirbrakeRuntime>& airbrakesMut() { return airbrakes_; }
 
     int netFirstWheelNode() const { return net_first_wheel_node_; }
     void applyNetworkState(float engRpm, float engForce, float engClutch, int gearVal, float hydroSteer,
@@ -2597,12 +2611,42 @@ public:
 #endif
         if (has_eng_) eng_.setManualClutch(v);
     }
-    bool consumeShiftSound() { return has_eng_ ? eng_.consumeShiftSound() : false; }
-    bool consumeGearSlideSound() { return has_eng_ ? eng_.consumeGearSlideSound() : false; }
-    bool consumeAirPurgeSound() { return has_eng_ ? eng_.consumeAirPurgeSound() : false; }
-    bool consumeBovSound() { return has_eng_ ? eng_.consumeBovSound() : false; }
-    bool consumeWgSound() { return has_eng_ ? eng_.consumeWgSound() : false; }
-    bool consumeBackfireSound() { return has_eng_ ? eng_.consumeBackfireSound() : false; }
+    bool consumeShiftSound() {
+#ifdef ROR_USE_ORIG_PHYSICS
+        if (orig_) { bool v = (orig_snd_mask_ & (1u << 0)) != 0; orig_snd_mask_ &= ~(1u << 0); return v; }
+#endif
+        return has_eng_ ? eng_.consumeShiftSound() : false;
+    }
+    bool consumeGearSlideSound() {
+#ifdef ROR_USE_ORIG_PHYSICS
+        if (orig_) { bool v = (orig_snd_mask_ & (1u << 1)) != 0; orig_snd_mask_ &= ~(1u << 1); return v; }
+#endif
+        return has_eng_ ? eng_.consumeGearSlideSound() : false;
+    }
+    bool consumeAirPurgeSound() {
+#ifdef ROR_USE_ORIG_PHYSICS
+        if (orig_) { bool v = (orig_snd_mask_ & (1u << 2)) != 0; orig_snd_mask_ &= ~(1u << 2); return v; }
+#endif
+        return has_eng_ ? eng_.consumeAirPurgeSound() : false;
+    }
+    bool consumeBovSound() {
+#ifdef ROR_USE_ORIG_PHYSICS
+        if (orig_) { bool v = (orig_snd_mask_ & (1u << 3)) != 0; orig_snd_mask_ &= ~(1u << 3); return v; }
+#endif
+        return has_eng_ ? eng_.consumeBovSound() : false;
+    }
+    bool consumeWgSound() {
+#ifdef ROR_USE_ORIG_PHYSICS
+        if (orig_) { bool v = (orig_snd_mask_ & (1u << 4)) != 0; orig_snd_mask_ &= ~(1u << 4); return v; }
+#endif
+        return has_eng_ ? eng_.consumeWgSound() : false;
+    }
+    bool consumeBackfireSound() {
+#ifdef ROR_USE_ORIG_PHYSICS
+        if (orig_) { bool v = (orig_snd_mask_ & (1u << 5)) != 0; orig_snd_mask_ &= ~(1u << 5); return v; }
+#endif
+        return has_eng_ ? eng_.consumeBackfireSound() : false;
+    }
     float engineTurboRpm() const { return has_eng_ ? eng_.turboRpm() : 0.0f; }
     int extcamMode() const { return extcam_mode_; }
     int extcamNode() const { return extcam_node_; }
@@ -2611,6 +2655,9 @@ public:
     bool cruiseActive() const { return cc_active_; }
     float cruiseTargetMs() const { return cc_target_; }
     void toggleCruiseControl() {
+#ifdef ROR_USE_ORIG_PHYSICS
+        if (orig_) { ror_orig::ToggleCruiseControl(orig_.get()); return; }
+#endif
         if (cc_active_) cc_active_ = false;
         else if (wheel_speed_ >= std::fmax(1.0f, cc_min_speed_)) { cc_active_ = true; cc_target_ = wheel_speed_; }
     }
@@ -2651,6 +2698,9 @@ public:
     }
     void toggleTransferCaseMode()
     {
+#ifdef ROR_USE_ORIG_PHYSICS
+        if (orig_) { ror_orig::ToggleTransferCaseMode(orig_.get()); return; }
+#endif
         if (!tcase_.present || tcase_.a2 < 0 || !tcase_.has_2wd || tcase_.a2 >= (int)wdiffs_.size()) return;
         tcase_4wd_ = !tcase_4wd_;
         int p = tcase_4wd_ ? 1 : 0;
@@ -2660,12 +2710,18 @@ public:
     }
     void toggleTransferCaseRatio()
     {
+#ifdef ROR_USE_ORIG_PHYSICS
+        if (orig_) { ror_orig::ToggleTransferCaseRatio(orig_.get()); return; }
+#endif
         if (!tcase_.present || tcase_.gear_ratios.size() <= 1 || !has_eng_) return;
         tcase_gear_idx_ = (tcase_gear_idx_ + 1) % (int)tcase_.gear_ratios.size();
         eng_.setTCaseRatio(tcase_.gear_ratios[tcase_gear_idx_]);
     }
     std::string transferCaseName() const
     {
+#ifdef ROR_USE_ORIG_PHYSICS
+        if (orig_) return ror_orig::GetTransferCaseName(orig_.get());
+#endif
         if (!tcase_.present) return "";
         std::string s = tcase_4wd_ ? "4WD" : "2WD";
         if (tcase_.gear_ratios.size() > 1) s += (tcase_gear_idx_ == 0) ? " Hi" : " Lo";
@@ -3961,6 +4017,9 @@ struct ActorPairCache
 
 inline void CollideVehicles(RigSim& A, RigSim& B, ActorPairCache& cache, bool rebuild)
 {
+#ifdef ROR_USE_ORIG_PHYSICS
+    if (A.usingOrig() && B.usingOrig()) return; // handled by RoR::ResolveInterActorCollisions
+#endif
     const float rad = std::fmax(0.28f, std::fmax(A.collisionRange(), B.collisionRange()));
     const float margin = 0.65f;
     if (A.maxX + margin < B.minX || B.maxX + margin < A.minX ||
@@ -4142,6 +4201,10 @@ inline void ClearLinksToActor(std::vector<RigSim*>& sims, int removedIdx)
 
 inline bool ToggleHooks(std::vector<RigSim*>& sims, int actorIdx)
 {
+#ifdef ROR_USE_ORIG_PHYSICS
+    if (actorIdx >= 0 && actorIdx < (int)sims.size() && sims[actorIdx] && sims[actorIdx]->usingOrig())
+        return ror_orig::ToggleHooks(sims[actorIdx]->orig_.get(), -1);
+#endif
     if (actorIdx < 0 || actorIdx >= (int)sims.size()) return false;
     RigSim& A = *sims[actorIdx];
     const auto& nA = A.nodes();
@@ -4175,6 +4238,10 @@ inline bool ToggleHooks(std::vector<RigSim*>& sims, int actorIdx)
 
 inline bool ToggleTies(std::vector<RigSim*>& sims, int actorIdx)
 {
+#ifdef ROR_USE_ORIG_PHYSICS
+    if (actorIdx >= 0 && actorIdx < (int)sims.size() && sims[actorIdx] && sims[actorIdx]->usingOrig())
+        return ror_orig::ToggleTies(sims[actorIdx]->orig_.get(), -1);
+#endif
     if (actorIdx < 0 || actorIdx >= (int)sims.size()) return false;
     RigSim& A = *sims[actorIdx];
     const auto& nA = A.nodes();
@@ -4208,6 +4275,10 @@ inline bool ToggleTies(std::vector<RigSim*>& sims, int actorIdx)
 
 inline bool ToggleRopes(std::vector<RigSim*>& sims, int actorIdx)
 {
+#ifdef ROR_USE_ORIG_PHYSICS
+    if (actorIdx >= 0 && actorIdx < (int)sims.size() && sims[actorIdx] && sims[actorIdx]->usingOrig())
+        return ror_orig::ToggleRopes(sims[actorIdx]->orig_.get(), -1);
+#endif
     if (actorIdx < 0 || actorIdx >= (int)sims.size()) return false;
     RigSim& A = *sims[actorIdx];
     const auto& nA = A.nodes();
@@ -4240,6 +4311,9 @@ inline bool ToggleRopes(std::vector<RigSim*>& sims, int actorIdx)
 
 inline void StepActorLinks(std::vector<RigSim*>& sims, float dt)
 {
+#ifdef ROR_USE_ORIG_PHYSICS
+    ror_orig::StepInterActorPhysics();
+#endif
     for (int i = 0; i < (int)sims.size(); i++)
     {
         RigSim& A = *sims[i];

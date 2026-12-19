@@ -23,6 +23,7 @@ OrigActorHandle* CreateActor(const std::string& name, const std::string& truckTe
 
 void DestroyActor(OrigActorHandle* h);
 bool StepActor(OrigActorHandle* h, mini::RigSim& sim);
+void StepInterActorPhysics();
 
 void TranslateActor(OrigActorHandle* h, float dx, float dy, float dz);
 void RotateActorYaw(OrigActorHandle* h, float rad, float cx, float cy, float cz);
@@ -32,7 +33,7 @@ void TeleportActorTo(OrigActorHandle* h, float wx, float wz, mini::RigSim& sim);
 void SyncFromActor(OrigActorHandle* h, mini::RigSim& sim);
 bool IsActive(const OrigActorHandle* h);
 
-// Engine / gearbox / drivetrain / aero controls forwarded into authentic RoR::Actor
+// Engine / gearbox / drivetrain / aero / link controls forwarded into authentic RoR::Actor
 void ToggleContact(OrigActorHandle* h);
 void QuickStartEngine(OrigActorHandle* h);
 void SetStarter(OrigActorHandle* h, bool on);
@@ -42,5 +43,12 @@ void SetManualClutch(OrigActorHandle* h, float val);
 void ToggleWheelDiff(OrigActorHandle* h);
 void ToggleAxleDiff(OrigActorHandle* h);
 void SetAeroIgnition(OrigActorHandle* h, bool on);
+void ToggleCruiseControl(OrigActorHandle* h);
+void ToggleTransferCaseMode(OrigActorHandle* h);
+void ToggleTransferCaseRatio(OrigActorHandle* h);
+std::string GetTransferCaseName(const OrigActorHandle* h);
+bool ToggleHooks(OrigActorHandle* h, int group = -1);
+bool ToggleTies(OrigActorHandle* h, int group = -1);
+bool ToggleRopes(OrigActorHandle* h, int group = -1);
 
 } // namespace ror_orig

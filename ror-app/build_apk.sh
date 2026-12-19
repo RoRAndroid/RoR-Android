@@ -82,6 +82,7 @@ mkdir -p "$WORK/assets/ror_res/materials" "$WORK/assets/ror_res/meshes" "$WORK/a
          "$WORK/assets/ror_res/paged" "$WORK/assets/ror_res/config" "$WORK/assets/ror_res/fonts" "$WORK/assets/ror_res/airfoils"
 cp "$ROR_SRC/resources/materials/"*.material "$WORK/assets/ror_res/materials/" 2>/dev/null || true
 cp "$ROR_SRC/resources/meshes/"*.mesh "$WORK/assets/ror_res/meshes/" 2>/dev/null || true
+cp "$ROR_SRC/resources/meshes/"*.skeleton "$WORK/assets/ror_res/meshes/" 2>/dev/null || true
 cp "$ROR_SRC/resources/meshes/"*.odef "$WORK/assets/ror_res/meshes/" 2>/dev/null || true
 for f in "$ROR_SRC/resources/textures/"*; do
   [ -f "$f" ] || continue

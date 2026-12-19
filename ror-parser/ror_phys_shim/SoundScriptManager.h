@@ -1,8 +1,10 @@
-#include "Language.h"
-#include "GameContext.h"
 #pragma once
 #include "ForwardDeclarations.h"
 #include "RefCountingObject.h"
+#include "Language.h"
+#include "GameContext.h"
+#include <cstdint>
+#include <unordered_map>
 namespace RoR {
 enum SoundTriggers {
     SS_TRIG_NONE = -1,
@@ -114,25 +116,64 @@ public:
     void setGain(float) {}
     void setPitch(float) {}
 };
+struct ActorSoundCapture {
+    uint32_t onceMask = 0;
+    float pumpWork = 0.0f;
+    float creakVal = 0.0f;
+    float breakVal = 0.0f;
+};
 class SoundScriptManager {
 public:
-    void trigOnce(ActorPtr, int, int = 0) {} void trigOnce(int, int, int = 0) {}
-    void trigStart(ActorPtr, int, int = 0) {} void trigStart(int, int, int = 0) {}
-    void trigStop(ActorPtr, int, int = 0) {} void trigStop(int, int, int = 0) {}
-    void trigToggle(ActorPtr, int, int = 0) {} void trigKill(int, int, int = 0) {}
+    std::unordered_map<int, ActorSoundCapture> m_cap;
+    void recordTrig(int id, int trig) {
+        if (id <= 0) return;
+        auto& c = m_cap[id];
+        if (trig == SS_TRIG_SHIFT) c.onceMask |= (1u << 0);
+        else if (trig == SS_TRIG_GEARSLIDE) c.onceMask |= (1u << 1);
+        else if (trig == SS_TRIG_AIR_PURGE) c.onceMask |= (1u << 2);
+        else if (trig == SS_TRIG_TURBOBOV) c.onceMask |= (1u << 3);
+        else if (trig == SS_TRIG_TURBOWASTEGATE) c.onceMask |= (1u << 4);
+        else if (trig == SS_TRIG_TURBOBACKFIRE) c.onceMask |= (1u << 5);
+        else if (trig == SS_TRIG_BREAK) c.onceMask |= (1u << 6);
+    }
+    void trigOnce(ActorPtr, int t, int = 0) {}
+    void trigOnce(int id, int t, int = 0) { recordTrig(id, t); }
+    void trigStart(ActorPtr, int, int = 0) {}
+    void trigStart(int id, int t, int = 0) {
+        if (t == SS_TRIG_TURBOBOV || t == SS_TRIG_TURBOWASTEGATE || t == SS_TRIG_TURBOBACKFIRE || t == SS_TRIG_SHIFT)
+            recordTrig(id, t);
+    }
+    void trigStop(ActorPtr, int, int = 0) {}
+    void trigStop(int id, int t, int = 0) { if (id > 0 && t == SS_TRIG_PUMP) m_cap[id].pumpWork = 0.0f; }
+    void trigToggle(ActorPtr, int, int = 0) {}
+    void trigKill(int, int, int = 0) {}
     void trigKill(ActorPtr, int, int = 0) {}
-    void modulate(ActorPtr, int, float, int = 0) {} void modulate(int, int, float, int = 0) {}
+    void modulate(ActorPtr, int, float, int = 0) {}
+    void modulate(int id, int m, float v, int = 0) {
+        if (id <= 0) return;
+        auto& c = m_cap[id];
+        if (m == SS_MOD_PUMP) c.pumpWork = std::max(c.pumpWork, v);
+        else if (m == SS_MOD_CREAK) c.creakVal = std::max(c.creakVal, v);
+        else if (m == SS_MOD_BREAK) c.breakVal = std::max(c.breakVal, v);
+    }
     bool getTrigState(int, int, int = 0) { return false; }
     bool getTrigState(ActorPtr, int, int = 0) { return false; }
     void setCamera(Ogre::Vector3, Ogre::Vector3, Ogre::Vector3, Ogre::Vector3) {}
     void setEnabled(bool) {}
     void removeInstance(SoundScriptInstancePtr) {}
+    ActorSoundCapture consume(int id) {
+        auto it = m_cap.find(id);
+        if (it == m_cap.end()) return ActorSoundCapture{};
+        ActorSoundCapture res = it->second;
+        it->second = ActorSoundCapture{};
+        return res;
+    }
+    void eraseActor(int id) { m_cap.erase(id); }
 };
 }
-#define SOUND_PLAY_ONCE(a, s) ((void)0)
-#define SOUND_START(a, s) ((void)0)
-#define SOUND_STOP(a, s) ((void)0)
-#define SOUND_KILL(a, s) ((void)0)
-#define SOUND_MODULATE(a, s, v) ((void)0)
-
-#define SOUND_RESTART_ONCE(a, s) ((void)0)
+#define SOUND_PLAY_ONCE(a, s) do { if (RoR::App::GetSoundScriptManager()) RoR::App::GetSoundScriptManager()->trigOnce((a), (s)); } while(0)
+#define SOUND_START(a, s)     do { if (RoR::App::GetSoundScriptManager()) RoR::App::GetSoundScriptManager()->trigStart((a), (s)); } while(0)
+#define SOUND_STOP(a, s)      do { if (RoR::App::GetSoundScriptManager()) RoR::App::GetSoundScriptManager()->trigStop((a), (s)); } while(0)
+#define SOUND_KILL(a, s)      ((void)0)
+#define SOUND_MODULATE(a, s, v) do { if (RoR::App::GetSoundScriptManager()) RoR::App::GetSoundScriptManager()->modulate((a), (s), (float)(v)); } while(0)
+#define SOUND_RESTART_ONCE(a, s) SOUND_PLAY_ONCE(a, s)

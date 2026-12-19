@@ -1,4 +1,7 @@
+#include "ogre_min.h"
 #include "embedded_ground_models.h"
+#include "embedded_torque_models.h"
+#include "embedded_inertia_models.h"
 #include <OgreWireBoundingBox.h>
 // Minimal self-contained OgreMain replacement for RoR original physics on Android NDK (GPLv3 / MIT OGRE math).
 #include <Ogre.h>
@@ -22,6 +25,22 @@
 #include <sstream>
 #include <string>
 #include <vector>
+
+bool ReadBuiltinAsset(const std::string& relPath, std::string& outData);
+static bool ReadAirfoilBuiltin(const std::string& name, std::string& outData) {
+    std::string bn = name;
+    size_t sl = bn.find_last_of("/\\");
+    if (sl != std::string::npos) bn = bn.substr(sl + 1);
+    std::string lo = bn;
+    for (char& c : lo) if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+    if (ReadBuiltinAsset("ror_res/airfoils/" + bn, outData) && !outData.empty()) return true;
+    if (lo != bn && ReadBuiltinAsset("ror_res/airfoils/" + lo, outData) && !outData.empty()) return true;
+    if (lo.find('.') == std::string::npos) {
+        if (ReadBuiltinAsset("ror_res/airfoils/" + bn + ".afl", outData) && !outData.empty()) return true;
+        if (lo != bn && ReadBuiltinAsset("ror_res/airfoils/" + lo + ".afl", outData) && !outData.empty()) return true;
+    }
+    return false;
+}
 
 namespace Ogre {
 
@@ -346,10 +365,53 @@ struct StubSceneNode : public SceneNode {
 };
 static StubSceneNode* stubNode() { static StubSceneNode n; return &n; }
 SceneManager* rorStubGetSceneManager() { return &dummy<SceneManager>(); }
+Camera* rorStubGetCamera() { return &dummy<Camera>(); }
 
 static MaterialPtr stubMatPtr() { static MaterialPtr p(&dummy<Material>(), noopDeleter<Material>); return p; }
 static TexturePtr stubTexPtr() { static TexturePtr p(&dummy<Texture>(), noopDeleter<Texture>); return p; }
-static MeshPtr stubMeshPtr() { static MeshPtr p(&dummy<Mesh>(), noopDeleter<Mesh>); return p; }
+Resource::Resource(ResourceManager* creator, const String& name, ResourceHandle handle, const String& group, bool isManual, ManualResourceLoader* loader)
+    : mCreator(creator), mName(name), mHandle(handle), mGroup(group), mLoadingState(LOADSTATE_UNLOADED), mIsBackgroundLoaded(0), mIsManual(isManual ? 1 : 0), mSize(0), mLoader(loader), mStateCount(0) {}
+Resource::~Resource() {}
+void Resource::prepare(bool) {}
+void Resource::load(bool) { mLoadingState = LOADSTATE_LOADED; }
+void Resource::reload(LoadingFlags) {}
+void Resource::unload() {}
+void Resource::touch() {}
+void Resource::escalateLoading() {}
+void Resource::addListener(Listener*) {}
+void Resource::removeListener(Listener*) {}
+void Resource::changeGroupOwnership(const String& g) { mGroup = g; }
+void Resource::_dirtyState() {}
+size_t Resource::calculateSize() const { return 0; }
+
+Mesh::Mesh(ResourceManager* creator, const String& name, ResourceHandle handle, const String& group, bool isManual, ManualResourceLoader* loader)
+    : Resource(creator, name, handle, group, isManual, loader) {}
+Mesh::~Mesh() {}
+void Mesh::loadImpl() {}
+void Mesh::unloadImpl() {}
+void Mesh::prepareImpl() {}
+void Mesh::unprepareImpl() {}
+void Mesh::postLoadImpl() {}
+void Mesh::reload(LoadingFlags) {}
+size_t Mesh::calculateSize() const { return 0; }
+VertexAnimationType Mesh::getSharedVertexDataAnimationType() const { return VAT_NONE; }
+Animation* Mesh::createAnimation(const String&, Real) { return nullptr; }
+Animation* Mesh::getAnimation(const String&) const { return nullptr; }
+Animation* Mesh::_getAnimationImpl(const String&) const { return nullptr; }
+bool Mesh::hasAnimation(const String&) const { return false; }
+void Mesh::removeAnimation(const String&) {}
+unsigned short Mesh::getNumAnimations() const { return 0; }
+Animation* Mesh::getAnimation(unsigned short) const { return nullptr; }
+void Mesh::removeAllAnimations() {}
+
+struct StubMesh : public Mesh {
+    StubMesh() : Mesh(nullptr, "ror_stub_mesh", 0, "General", true, nullptr) {}
+};
+static MeshPtr stubMeshPtr() {
+    static StubMesh s;
+    static MeshPtr p(&s, noopDeleter<Mesh>);
+    return p;
+}
 
 MaterialManager& MaterialManager::getSingleton() { return dummy<MaterialManager>(); }
 MaterialPtr MaterialManager::getByName(const String&, const String&) { return stubMatPtr(); }
@@ -397,10 +459,48 @@ TexturePtr TextureManager::create(const String&, const String&, bool, ManualReso
 TexturePtr TextureManager::load(const String&, const String&, TextureType, int, Real, PixelFormat, bool) { return stubTexPtr(); }
 
 ResourceGroupManager& ResourceGroupManager::getSingleton() { return dummy<ResourceGroupManager>(); }
-bool ResourceGroupManager::resourceExists(const String&, const String&) const { return false; }
-const String& ResourceGroupManager::findGroupContainingResource(const String&) const { static String s; return s; }
+static const char* findEmbeddedCfg(const String& resName, size_t& outLen) {
+    String bn = resName;
+    size_t sl = bn.find_last_of("/\\");
+    if (sl != String::npos) bn = bn.substr(sl + 1);
+    StringUtil::toLowerCase(bn);
+    if (bn == "torque_models.cfg") { outLen = sizeof(kEmbeddedTorqueModelsCfg) - 1; return kEmbeddedTorqueModelsCfg; }
+    if (bn == "inertia_models.cfg") { outLen = sizeof(kEmbeddedInertiaModelsCfg) - 1; return kEmbeddedInertiaModelsCfg; }
+    outLen = 0; return nullptr;
+}
+bool ResourceGroupManager::resourceExists(const String&, const String& resName) const {
+    size_t n = 0; return findEmbeddedCfg(resName, n) != nullptr;
+}
+static bool isAirfoilResName(const String& name) {
+    String lo = name; StringUtil::toLowerCase(lo);
+    if (lo.size() >= 4 && lo.compare(lo.size() - 4, 4, ".afl") == 0) return true;
+    return lo.find('.') == String::npos && !lo.empty();
+}
+const String& ResourceGroupManager::findGroupContainingResource(const String& resName) const {
+    static const String kGeneral = "General";
+    static const String kEmpty = "";
+    size_t n = 0;
+    if (findEmbeddedCfg(resName, n)) return kGeneral;
+    if (isAirfoilResName(resName)) {
+        std::string tmp;
+        if (ReadAirfoilBuiltin(resName, tmp) && !tmp.empty()) return kGeneral;
+    }
+    return kEmpty;
+}
 DataStreamPtr ResourceGroupManager::createResource(const String&, const String&, bool, const String&) { return DataStreamPtr(); }
-DataStreamPtr ResourceGroupManager::openResourceImpl(const String&, const String&, bool, Resource*, bool) const { return DataStreamPtr(); }
+DataStreamPtr ResourceGroupManager::openResourceImpl(const String& resName, const String&, bool, Resource*, bool) const {
+    size_t n = 0;
+    if (const char* cfg = findEmbeddedCfg(resName, n)) {
+        return DataStreamPtr(new MemStream(resName, cfg, n));
+    }
+    if (isAirfoilResName(resName)) {
+        std::string data;
+        if (ReadAirfoilBuiltin(resName, data) && !data.empty()) {
+            return DataStreamPtr(new MemStream(resName, data.data(), data.size()));
+        }
+    }
+    return DataStreamPtr();
+}
 void ResourceManager::remove(const String&, const String&) {}
 void ResourceManager::remove(ResourceHandle) {}
 

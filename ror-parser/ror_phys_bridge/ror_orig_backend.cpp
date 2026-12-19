@@ -3,6 +3,14 @@
 #include "mini_rig.h"
 
 #include "Actor.h"
+#include "SoundScriptManager.h"
+#include "PointColDetector.h"
+#include "DynamicCollisions.h"
+#include "AeroEngine.h"
+#include "TurboJet.h"
+#include "TurboProp.h"
+#include "ScrewProp.h"
+#include "FlexAirfoil.h"
 #include "ActorSpawner.h"
 #include "Application.h"
 #include "CacheSystem.h"
@@ -49,6 +57,23 @@ void ActorManager::UpdatePhysicsSimulation() {
 }
 } // namespace RoR
 namespace RoR {
+void ActorManager::DeleteActorInternal(ActorPtr actor) {
+    if (!actor) return;
+    for (size_t i = 0; i < m_actors.size(); i++) {
+        if (m_actors[i].GetRef() == actor.GetRef()) { m_actors.erase(m_actors.begin() + (ptrdiff_t)i); break; }
+    }
+    if (RoR::App::GetSoundScriptManager()) {
+        RoR::App::GetSoundScriptManager()->eraseActor(actor->ar_instance_id);
+    }
+    if (actor->ar_state != RoR::ActorState::DISPOSED) {
+        actor->m_deletion_scene_nodes.clear();
+        actor->m_deletion_entities.clear();
+        actor->ar_flares.clear();
+        for (int i = 0; i < actor->ar_num_wings; i++) actor->ar_wings[i].cnode = nullptr;
+        actor->dispose();
+    }
+}
+
 void ActorManager::WakeUpAllActors() {
     Actor* actor = g_pp_actor;
     if (!actor || !actor->ar_nodes || !actor->ar_beams || actor->ar_num_nodes <= 0) return;
@@ -104,6 +129,28 @@ void ActorManager::WakeUpAllActors() {
         if (actor->ar_nodes[i].nd_tyre_node || actor->ar_nodes[i].nd_rim_node) {
             actor->m_net_first_wheel_node = i;
             break;
+        }
+    }
+}
+void ActorManager::SyncWithSimThread() {
+    if (m_actors.size() < 2) return;
+    for (auto& actor : m_actors) {
+        if (!actor || !actor->ar_update_physics) continue;
+        actor->CalcBeamsInterActor();
+        if (actor->m_inter_point_col_detector && actor->ar_submesh_ground_model) {
+            actor->m_inter_point_col_detector->UpdateInterPoint();
+            if (actor->ar_collision_relevant) {
+                ResolveInterActorCollisions(
+                    PHYSICS_DT,
+                    *actor->m_inter_point_col_detector,
+                    actor->ar_num_collcabs,
+                    actor->ar_collcabs,
+                    actor->ar_cabs,
+                    actor->ar_inter_collcabrate,
+                    actor->ar_nodes,
+                    actor->ar_collision_range,
+                    *actor->ar_submesh_ground_model);
+            }
         }
     }
 }
@@ -257,6 +304,7 @@ struct OrigActorHandle {
     int stepCount = 0;
     int lastMode = 1;
     int prevBroken = 0;
+    int prevAirbrake = -1;
     bool prevStarter = false;
     bool valid = false;
     bool hasWarnedMismatch = false;
@@ -354,9 +402,9 @@ OrigActorHandle* CreateActor(const std::string& name, const std::string& truckTe
         rq.asr_enter = true;
 
         RoR::ActorPtr actor = new RoR::Actor(g_next_id++, 0, doc, rq);
-        RoR::ActorSpawner spawner;
-        spawner.ConfigureSections(sectionConfig, doc);
-        spawner.ProcessNewActor(actor, rq, doc);
+        auto spawner = std::make_unique<RoR::ActorSpawner>();
+        spawner->ConfigureSections(sectionConfig, doc);
+        spawner->ProcessNewActor(actor, rq, doc);
 
         if (!actor->ar_nodes || actor->ar_num_nodes <= 0 || !actor->ar_beams) {
             ROR_LOGE("CreateActor(%s): spawner produced no nodes/beams", name.c_str());
@@ -382,7 +430,7 @@ OrigActorHandle* CreateActor(const std::string& name, const std::string& truckTe
 
         PlaceActorNodes(h, tf, spawnX, spawnY, spawnZ, yawDeg);
         g_pp_actor = actor.GetRef();
-        g_pp_submesh_gm = spawner.GetSubmeshGroundmodelName();
+        g_pp_submesh_gm = spawner->GetSubmeshGroundmodelName();
         g_step_mgr.WakeUpAllActors();
         g_pp_actor = nullptr;
         g_pp_submesh_gm.clear();
@@ -392,6 +440,11 @@ OrigActorHandle* CreateActor(const std::string& name, const std::string& truckTe
         if (actor->ar_engine) {
             if (startEngine) actor->ar_engine->startEngine();
             else actor->ar_engine->offStart();
+        }
+        if (startEngine) {
+            for (int i = 0; i < actor->ar_num_aeroengines; i++) {
+                if (actor->ar_aeroengines[i]) actor->ar_aeroengines[i]->setIgnition(true);
+            }
         }
         h->valid = true;
         ROR_LOGI("CreateActor(%s): OK nodes=%d beams=%d wheels=%d eng=%d",
@@ -409,10 +462,7 @@ OrigActorHandle* CreateActor(const std::string& name, const std::string& truckTe
 
 void DestroyActor(OrigActorHandle* h) {
     if (h && h->actor) {
-        auto& v = g_step_mgr.GetActors();
-        for (size_t i = 0; i < v.size(); i++) {
-            if (v[i].GetRef() == h->actor.GetRef()) { v.erase(v.begin() + (ptrdiff_t)i); break; }
-        }
+        g_step_mgr.DeleteActorInternal(h->actor);
     }
     delete h;
 }
@@ -470,7 +520,66 @@ void SyncFromActor(OrigActorHandle* h, mini::RigSim& sim) {
         sw[i].net_rp = wl.wh_net_rp;
     }
 
-    sim.syncTelemetryFromOrig(a->ar_hydro_dir_state, a->ar_avg_wheel_speed);
+    float maxTyreSlip = 0.0f;
+    for (int i = 0; i < a->ar_num_wheels; i++) {
+        for (int j = 0; j < a->ar_wheels[i].wh_num_nodes; j++) {
+            const auto* wn = a->ar_wheels[i].wh_nodes[j];
+            if (wn) maxTyreSlip = std::max(maxTyreSlip, wn->nd_avg_collision_slip);
+        }
+    }
+    sim.syncTelemetryFromOrig(a->ar_hydro_dir_state, a->ar_wheel_speed,
+                              a->alb_pulse_state, a->tc_pulse_state,
+                              a->getCruiseControl(), maxTyreSlip);
+    if (RoR::App::GetSoundScriptManager()) {
+        auto sc = RoR::App::GetSoundScriptManager()->consume(a->ar_instance_id);
+        sim.syncSoundCaptureFromOrig(sc.onceMask, sc.pumpWork, sc.creakVal, sc.breakVal);
+    }
+    sim.syncAeroHydrosFromOrig(a->ar_hydro_aileron_state, a->ar_hydro_rudder_state, a->ar_hydro_elevator_state);
+    if (a->ar_num_wings > 0) {
+        auto& ws = sim.wingsMut();
+        size_t wcnt = std::min((size_t)a->ar_num_wings, ws.size());
+        for (size_t i = 0; i < wcnt; i++) {
+            auto* fa = a->ar_wings[i].fa;
+            if (!fa) continue;
+            ws[i].aoa = fa->aoa;
+            ws[i].broken = fa->broken;
+        }
+    }
+    if (a->ar_num_aeroengines > 0) {
+        auto& aps = sim.aeroPropsMut();
+        auto& tjs = sim.turbojetsMut();
+        size_t apIdx = 0, tjIdx = 0;
+        if (a->getCruiseControl()) {
+        a->UpdateCruiseControl(PHYSICS_DT);
+    }
+    for (int i = 0; i < a->ar_num_aeroengines; i++) {
+            auto& ae = a->ar_aeroengines[i];
+            if (!ae) continue;
+            if (ae->getType() == RoR::AeroEngineType::AE_TURBOJET) {
+                if (tjIdx < tjs.size()) {
+                    auto* tj = static_cast<RoR::Turbojet*>(ae.GetRef());
+                    tjs[tjIdx].rpm_pc = ae->getRPMpc();
+                    tjs[tjIdx].ignition = ae->getIgnition();
+                    tjs[tjIdx].failed = ae->isFailed();
+                    tjs[tjIdx].reverse = ae->getReverse();
+                    tjs[tjIdx].afterburner = tj ? (tj->getAfterburner() > 0.5f) : false;
+                }
+                tjIdx++;
+            } else {
+                if (apIdx < aps.size()) {
+                    aps[apIdx].rpm = ae->getRPM();
+                    aps[apIdx].ignition = ae->getIgnition();
+                    aps[apIdx].failed = ae->isFailed();
+                    aps[apIdx].reverse = ae->getReverse();
+                }
+                apIdx++;
+            }
+        }
+    }
+    if (!sim.airbrakesMut().empty()) {
+        float abRatio = std::max(0.0f, std::min(1.0f, (float)a->ar_airbrake_intensity / 5.0f));
+        for (auto& ab : sim.airbrakesMut()) ab.ratio = abRatio;
+    }
     if (a->ar_engine) {
         int gbMode = 0;
         auto am = a->ar_engine->getAutoMode();
@@ -508,10 +617,61 @@ bool StepActor(OrigActorHandle* h, mini::RigSim& sim) {
     a->ar_brake = sim.controls.brake;
     a->ar_parking_brake = sim.controls.handbrake;
     a->ar_hydro_dir_command = std::max(-1.0f, std::min(1.0f, sim.controls.steer));
-    a->ar_hydro_aileron_command = sim.controls.aileron;
-    a->ar_hydro_elevator_command = sim.controls.elevator;
-    a->ar_hydro_rudder_command = sim.controls.rudder;
-    a->ar_airbrake_intensity = (int)std::round(std::max(0.0f, std::min(1.0f, sim.controls.airbrake)) * 5.0f);
+    float clAil = std::max(-1.0f, std::min(1.0f, sim.controls.aileron));
+    float clRud = std::max(-1.0f, std::min(1.0f, sim.controls.rudder));
+    float clElv = std::max(-1.0f, std::min(1.0f, sim.controls.elevator));
+    a->ar_aileron = clAil;
+    a->ar_rudder = clRud;
+    a->ar_elevator = clElv;
+    a->ar_hydro_aileron_command = clAil;
+    a->ar_hydro_rudder_command = clRud;
+    a->ar_hydro_elevator_command = clElv;
+    a->ar_aerial_flap = std::max(0, std::min(5, sim.controls.flap_step));
+    int abInt = (int)std::round(std::max(0.0f, std::min(1.0f, sim.controls.airbrake)) * 5.0f);
+    if (abInt != h->prevAirbrake) {
+        h->prevAirbrake = abInt;
+        a->setAirbrakeIntensity((float)abInt);
+    }
+    if (a->ar_num_wings > 0) {
+        float flapAng = FLAP_ANGLES[a->ar_aerial_flap];
+        auto& ws = sim.wingsMut();
+        for (int i = 0; i < a->ar_num_wings; i++) {
+            auto* fa = a->ar_wings[i].fa;
+            if (!fa) continue;
+            float ctrl = 0.0f;
+            bool hasCtrl = true;
+            switch (fa->type) {
+            case 'a': ctrl = clAil; break;
+            case 'b': ctrl = -clAil; break;
+            case 'r': ctrl = clRud; break;
+            case 'e': case 'S': case 'T': ctrl = clElv; break;
+            case 'f': ctrl = flapAng; break;
+            case 'c': case 'V': ctrl = (clAil + clElv) * 0.5f; break;
+            case 'd': case 'U': ctrl = (-clAil + clElv) * 0.5f; break;
+            case 'g': ctrl = (clAil + flapAng) * 0.5f; break;
+            case 'h': ctrl = (-clAil + flapAng) * 0.5f; break;
+            case 'i': ctrl = (-clElv + clRud) * 0.5f; break;
+            case 'j': ctrl = (clElv + clRud) * 0.5f; break;
+            default: hasCtrl = false; break;
+            }
+            if (hasCtrl) fa->setControlDeflection(ctrl);
+            fa->updateVerticesPhysics();
+            if ((size_t)i < ws.size()) {
+                ws[i].deflection = (ctrl < 0.0f) ? (-ctrl * ws[i].def.min_def) : (ctrl * ws[i].def.max_def);
+            }
+        }
+    }
+    {
+        float boatThr = sim.controls.throttle - sim.controls.brake;
+        if (sim.controls.reverse) boatThr = -sim.controls.throttle;
+        for (int i = 0; i < a->ar_num_screwprops; i++) {
+            if (a->ar_screwprops[i]) {
+                a->ar_screwprops[i]->setThrottle(boatThr);
+                a->ar_screwprops[i]->setRudder(sim.controls.rudder);
+            }
+        }
+    }
+    if (g_wave && g_tf && g_tf->hasWater) g_wave->FrameStepWaveField(PHYSICS_DT);
     for (int i = 0; i < a->ar_num_aeroengines; i++) {
         if (a->ar_aeroengines[i]) {
             a->ar_aeroengines[i]->setThrottle(sim.controls.aero_throttle);
@@ -723,6 +883,39 @@ void SetAeroIgnition(OrigActorHandle* h, bool on) {
     for (int i = 0; i < h->actor->ar_num_aeroengines; i++) {
         if (h->actor->ar_aeroengines[i]) h->actor->ar_aeroengines[i]->setIgnition(on);
     }
+}
+
+void StepInterActorPhysics() {
+    g_step_mgr.SyncWithSimThread();
+}
+
+void ToggleCruiseControl(OrigActorHandle* h) {
+    if (IsActive(h)) h->actor->cruisecontrolToggle();
+}
+void ToggleTransferCaseMode(OrigActorHandle* h) {
+    if (IsActive(h)) h->actor->toggleTransferCaseMode();
+}
+void ToggleTransferCaseRatio(OrigActorHandle* h) {
+    if (IsActive(h)) h->actor->toggleTransferCaseGearRatio();
+}
+std::string GetTransferCaseName(const OrigActorHandle* h) {
+    if (!IsActive(h)) return "";
+    return h->actor->getTransferCaseName();
+}
+bool ToggleHooks(OrigActorHandle* h, int group) {
+    if (!IsActive(h)) return false;
+    h->actor->hookToggle(group, RoR::ActorLinkingRequestType::HOOK_TOGGLE, RoR::NODENUM_INVALID);
+    return h->actor->isLocked();
+}
+bool ToggleTies(OrigActorHandle* h, int group) {
+    if (!IsActive(h)) return false;
+    h->actor->tieToggle(group, RoR::ActorLinkingRequestType::TIE_TOGGLE);
+    return h->actor->isTied();
+}
+bool ToggleRopes(OrigActorHandle* h, int group) {
+    if (!IsActive(h)) return false;
+    h->actor->ropeToggle(group, RoR::ActorLinkingRequestType::ROPE_TOGGLE);
+    return true;
 }
 
 } // namespace ror_orig

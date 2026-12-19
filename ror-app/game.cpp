@@ -674,8 +674,30 @@ void Game::gfxInit()
     glGenBuffers(1, &dynIbo_);
     dynVboCap_ = dynIboCap_ = 0;
     font_.initFromBuiltin();
-    menuBgTex_ = 0; menuBgTried_ = false; bobTex_ = 0;
-    { std::string raw; if (ReadBuiltinAsset("ror_res/textures/character.dds", raw) || ReadBuiltinAsset("ror_res/textures/character-alpha.png", raw)) { int w=0,h=0; bool a=false; std::vector<uint8_t> rgba; if (tex::DecodeImage(raw.data(), raw.size(), w, h, a, rgba)) bobTex_ = tex::UploadTextureGL(w, h, rgba); } }
+    menuBgTex_ = 0; menuBgTried_ = false; bobTex_ = 0; bobVbo_ = 0; bobIbo_ = 0;
+    {
+        std::string raw;
+        if (ReadBuiltinAsset("ror_res/textures/character.dds", raw) || ReadBuiltinAsset("ror_res/textures/character-alpha.png", raw)) {
+            int w = 0, h = 0; bool a = false; std::vector<uint8_t> rgba;
+            if (tex::DecodeImage(raw.data(), raw.size(), w, h, a, rgba)) {
+                while (w > 512 || h > 512) tex::Downsample2x(w, h, rgba);
+                bobTex_ = tex::UploadTextureGL(w, h, rgba);
+            }
+        }
+        if (!bobModel_.loaded) {
+            std::string mraw, sraw;
+            if (ReadBuiltinAsset("ror_res/meshes/character.mesh", mraw) &&
+                ReadBuiltinAsset("ror_res/meshes/character.skeleton", sraw)) {
+                bool mok = bobModel_.loadMesh((const uint8_t*)mraw.data(), mraw.size());
+                bool sok = mok && bobModel_.loadSkeleton((const uint8_t*)sraw.data(), sraw.size());
+                char cb[128];
+                std::snprintf(cb, sizeof(cb), "BOB: mesh=%d skel=%d bones=%zu anims=%zu verts=%zu idx=%zu",
+                              mok ? 1 : 0, sok ? 1 : 0, bobModel_.bones.size(), bobModel_.anims.size(),
+                              bobModel_.basePos.size() / 3, bobModel_.indices.size());
+                PlatformLog(cb);
+            }
+        }
+    }
     gfxReady_ = true;
     for (Actor& a : actors_) a.assetsDirty = true;
     if (selectedMapIdx_ >= 0) terrainDirty_ = true;
@@ -689,7 +711,7 @@ Game::~Game()
 void Game::gfxLost()
 {
     gfxReady_ = false;
-    whiteTex_ = 0; renderdashTex_ = 0; glowTex_ = 0; menuBgTex_ = 0; menuBgTried_ = false; bobTex_ = 0; font_.lostGL();
+    whiteTex_ = 0; renderdashTex_ = 0; glowTex_ = 0; menuBgTex_ = 0; menuBgTried_ = false; bobTex_ = 0; bobVbo_ = 0; bobIbo_ = 0; font_.lostGL();
     dash_ = DashTexSet(); localThumbs_.clear(); repoThumbs_.clear();
     progSky_ = 0; progWater_ = 0; sceneFbo_ = 0; sceneTex_ = 0; sceneRbo_ = 0; sceneFboW_ = 0; sceneFboH_ = 0;
     dynVbo_ = 0; dynIbo_ = 0; dynVboCap_ = 0; dynIboCap_ = 0;
@@ -3289,11 +3311,48 @@ void Game::drawBobAndWorldMarkers(double dt)
         drawBox3(x, y + 1.62f, z, 0.13f, 0.15f, 0.13f, yaw, 0.92f, 0.76f, 0.62f);
         drawBox3(x, y + 1.78f, z, 0.14f, 0.05f, 0.15f, yaw, 0.92f, 0.62f, 0.12f);
     };
-    if (onFoot_ && camMode_ != CAM_CINE)
-        drawCharMesh(bobX_, bobY_, bobZ_, bobYaw_, bobPhase_, 0.22f, 0.56f, 0.88f);
+    auto drawOrigChar = [&](float x, float y, float z, float yaw, const char* animName, float animT, float cr, float cg, float cb, float fbPhase) {
+        if (!bobModel_.loaded || !bobTex_) {
+            drawCharMesh(x, y, z, yaw, fbPhase, cr, cg, cb);
+            return;
+        }
+        int ai = bobModel_.findAnim(animName);
+        if (ai < 0) ai = bobModel_.findAnim("Idle_sway");
+        const float* vptr = bobModel_.skin(ai, animT);
+        if (!vptr || bobModel_.indices.empty()) return;
+        if (!bobVbo_) glGenBuffers(1, &bobVbo_);
+        if (!bobIbo_) {
+            glGenBuffers(1, &bobIbo_);
+            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, bobIbo_);
+            glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)(bobModel_.indices.size() * sizeof(uint16_t)), bobModel_.indices.data(), GL_STATIC_DRAW);
+            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+        }
+        glBindBuffer(GL_ARRAY_BUFFER, bobVbo_);
+        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(bobModel_.outVerts.size() * sizeof(float)), vptr, GL_DYNAMIC_DRAW);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+        float sy = std::sin(yaw), cy = std::cos(yaw);
+        float modelM[16] = {
+            sy, 0.0f, -cy, 0.0f,
+            0.0f, 1.0f, 0.0f, 0.0f,
+            cy, 0.0f,  sy, 0.0f,
+            x, y, z, 1.0f
+        };
+        float cMvp[16];
+        mul4(mvp_, modelM, cMvp);
+        glDisable(GL_CULL_FACE);
+        drawStaticSub(bobVbo_, bobIbo_, (int)bobModel_.indices.size(), bobTex_, cMvp, cr, cg, cb, 1.0f, false, modelM, false, false, 0.0f, 0.0f);
+    };
+    if (onFoot_ && camMode_ != CAM_CINE) {
+        const char* an = bobSwimming_ ? (bobMoving_ ? "Swim_loop" : "Spot_swim")
+                                      : (bobMoving_ ? "Run" : (bobTurning_ ? "Turn" : "Idle_sway"));
+        drawOrigChar(bobX_, bobY_, bobZ_, bobYaw_ + camYaw_, an, bobAnimTime_, 1.0f, 1.0f, 1.0f, bobPhase_);
+    }
     if (net_.state() == rornet::NetClient::ST_CONNECTED) {
-        for (const auto& rc : net_.charsSnapshot())
-            drawCharMesh(rc.x, rc.y, rc.z, rc.yaw, rc.animTime * 4.0f, 0.88f, 0.48f, 0.18f);
+        for (const auto& rc : net_.charsSnapshot()) {
+            const char* an = rc.animMode.empty() ? "Idle_sway" : rc.animMode.c_str();
+            float cr = 1.0f, cg = 0.85f, cb = 0.72f;
+            drawOrigChar(rc.x, rc.y, rc.z, rc.yaw, an, rc.animTime, cr, cg, cb, rc.animTime * 4.0f);
+        }
     }
     if (terrain_.loaded) {
         for (size_t ti = 0; ti < terrain_.telepoints.size(); ti++) {
@@ -5021,9 +5080,13 @@ void Game::updateControls()
         float spd = 5.4f;
         bobX_ += std::sin(lookAng) * mv * spd * bdt;
         bobZ_ -= std::cos(lookAng) * mv * spd * bdt;
-        if (std::fabs(mv) > 0.1f) bobPhase_ += bdt * 11.0f;
+        bobMoving_ = (std::fabs(mv) > 0.1f);
+        bobTurning_ = (!bobMoving_ && (left || right));
+        if (bobMoving_) bobPhase_ += bdt * 11.0f;
+        bobAnimTime_ += bdt;
         float gY = terrain_.loaded ? terrain_.field.sampleSurfaceBelow(bobX_, bobZ_, bobY_ + 1.5f, false) : 0.0f;
         bool inWat = terrain_.loaded && terrain_.field.hasWater && bobY_ < terrain_.field.waterY - 1.1f;
+        bobSwimming_ = inWat;
         if (inWat) {
             bobVy_ += ((jump ? 10.0f : 2.5f) - bobVy_ * 4.0f) * bdt;
             bobY_ += bobVy_ * bdt;
@@ -5894,7 +5957,7 @@ void Game::syncLocalNetStreams()
                 auto st = actors_[activeActor_].sim.stats(); cx = st.com_x; cy = st.com_y; cz = st.com_z;
                 float fx=1,fz=0; actors_[activeActor_].sim.forward(fx,fz); cyaw = std::atan2(fx, -fz);
             }
-            net_.sendCharState(charStreamId_, cx, cy, cz, cyaw, onFoot_ ? (bobPhase_ > 0.0f ? "Walk" : "Idle_sway") : "Driving", (float)lightAnimSec_);
+            net_.sendCharState(charStreamId_, cx, cy, cz, cyaw, onFoot_ ? (bobSwimming_ ? (bobMoving_ ? "Swim_loop" : "Spot_swim") : (bobMoving_ ? "Run" : (bobTurning_ ? "Turn" : "Idle_sway"))) : "Driving", (float)lightAnimSec_);
         }
     }
     for (Actor& a : actors_)
@@ -6708,14 +6771,95 @@ void Game::drawDrive(double dt)
     if (cur.sim.isAircraft())
     {
         float altM = cur.sim.nodes().empty() ? 0.0f : cur.sim.nodes()[0].pos.y;
-        std::snprintf(b, sizeof(b), "THR %.0f%% | RPM %.0f%% | IAS %.0f kt | ALT %.0fm | FLP %d%s%s",
-                      cur.aeroThrottle * 100.0f, cur.sim.aeroRpmPc(0), cur.sim.airspeedKnots(), altM,
+        float vsiMs = cur.sim.nodes().empty() ? 0.0f : cur.sim.nodes()[0].vel.y;
+        float iasKt = cur.sim.airspeedKnots();
+        float pitchRad = cur.sim.chassisPitchRad();
+        float rollRad = cur.sim.chassisRollRad();
+        float hdgDeg = std::fmod(cur.sim.chassisHeadingNorm() * 360.0f + 360.0f, 360.0f);
+        float groundY = 0.0f;
+        if (terrain_.loaded && !cur.sim.nodes().empty()) {
+            mini::V3 gn{0,1,0};
+            terrain_.field.sample(cur.sim.nodes()[0].pos.x, cur.sim.nodes()[0].pos.z, groundY, gn);
+            if (terrain_.field.hasWater && terrain_.field.waterY > groundY) groundY = terrain_.field.waterY;
+        }
+        float aglM = std::max(0.0f, altM - groundY);
+
+        // Top compact telemetry strip
+        std::snprintf(b, sizeof(b), "THR %.0f%% | RPM %.0f%% | HDG %03.0f | IAS %.0f kt | ALT %.0fm (AGL %.0f) | VSI %+.1f | FLP %d%s%s%s",
+                      cur.aeroThrottle * 100.0f, cur.sim.aeroRpmPc(0), hdgDeg, iasKt, altM, aglM, vsiMs,
                       cur.sim.controls.flap_step,
                       cur.sim.aeroIgnition() ? "" : " | IGN OFF",
-                      cur.sim.aeroAfterburner() ? " | AB" : "");
-        float aw = textWidth(b, 1.25f * sc_);
-        rect((W_ - aw) * 0.5f - 8 * sc_, m + 26 * sc_, aw + 16 * sc_, 18 * sc_, 0.04f, 0.07f, 0.12f, 0.72f);
-        text((W_ - aw) * 0.5f, m + 28 * sc_, b, 1.25f * sc_, cur.sim.aeroIgnition() ? 0.40f : 1.0f, cur.sim.aeroIgnition() ? 0.95f : 0.42f, cur.sim.aeroIgnition() ? 0.65f : 0.35f);
+                      cur.sim.aeroAfterburner() ? " | AB" : "",
+                      cur.sim.controls.reverser ? " | REV" : "");
+        float aw = textWidth(b, 1.15f * sc_);
+        rect((W_ - aw) * 0.5f - 8 * sc_, m + 26 * sc_, aw + 16 * sc_, 18 * sc_, 0.04f, 0.07f, 0.12f, 0.78f);
+        text((W_ - aw) * 0.5f, m + 28 * sc_, b, 1.15f * sc_,
+             cur.sim.aeroIgnition() ? 0.42f : 1.0f,
+             cur.sim.aeroIgnition() ? 0.95f : 0.42f,
+             cur.sim.aeroIgnition() ? 0.68f : 0.35f);
+
+        // Primary Flight Display: Artificial Horizon (attitude indicator)
+        float hs = 74.0f * sc_;
+        float hx = W_ * 0.5f - hs * 0.5f, hy = m + 50.0f * sc_;
+        float hcx = hx + hs * 0.5f, hcy = hy + hs * 0.5f;
+        auto pushTri2 = [&](float x0, float y0, float x1, float y1, float x2, float y2, float r, float g, float bl, float a) {
+            float v[3][6] = {{x0,y0,r,g,bl,a},{x1,y1,r,g,bl,a},{x2,y2,r,g,bl,a}};
+            uiVerts_.insert(uiVerts_.end(), &v[0][0], &v[0][0] + 18);
+        };
+        auto drawLine2 = [&](float x0, float y0, float x1, float y1, float th, float r, float g, float bl, float a) {
+            float dx = x1 - x0, dy = y1 - y0, len = std::hypot(dx, dy);
+            if (len < 0.5f) return;
+            float nx = (-dy / len) * (th * 0.5f), ny = (dx / len) * (th * 0.5f);
+            pushTri2(x0+nx, y0+ny, x1+nx, y1+ny, x1-nx, y1-ny, r, g, bl, a);
+            pushTri2(x0+nx, y0+ny, x1-nx, y1-ny, x0-nx, y0-ny, r, g, bl, a);
+        };
+        // Horizon sky background + rotated ground quad clipped to [hx,hx+hs] x [hy,hy+hs]
+        rect(hx, hy, hs, hs, 0.14f, 0.42f, 0.72f, 0.78f);
+        float pOff = std::max(-0.45f, std::min(0.45f, pitchRad / 1.1f)) * hs;
+        float ux = std::sin(rollRad), uy = std::cos(rollRad); // screen-down normal to horizon
+        float vx = uy, vy = -ux;
+        float ox = hcx + ux * pOff, oy = hcy + uy * pOff;
+        // Sutherland-Hodgman clip of ground half-plane (dot(p - o, u) >= 0) against bezel box
+        float poly[8][2] = {{hx, hy}, {hx+hs, hy}, {hx+hs, hy+hs}, {hx, hy+hs}};
+        int pn = 4;
+        float clipped[8][2]; int cn = 0;
+        for (int i = 0; i < pn; i++) {
+            float ax = poly[i][0], ay = poly[i][1];
+            float bx = poly[(i+1)%pn][0], by = poly[(i+1)%pn][1];
+            float da = (ax - ox)*ux + (ay - oy)*uy;
+            float db = (bx - ox)*ux + (by - oy)*uy;
+            if (da >= 0.0f) { clipped[cn][0] = ax; clipped[cn][1] = ay; cn++; }
+            if ((da >= 0.0f) != (db >= 0.0f)) {
+                float t = da / (da - db);
+                clipped[cn][0] = ax + (bx - ax)*t; clipped[cn][1] = ay + (by - ay)*t; cn++;
+            }
+        }
+        for (int i = 1; i + 1 < cn; i++)
+            pushTri2(clipped[0][0], clipped[0][1], clipped[i][0], clipped[i][1], clipped[i+1][0], clipped[i+1][1], 0.46f, 0.30f, 0.14f, 0.88f);
+        // Pitch ladder (-15 / +15 deg)
+        for (int pd : {-20, -10, 10, 20}) {
+            float off = ((float)pd * 0.0174533f / 1.1f) * hs;
+            float lx0 = hcx + ux * (pOff - off) - vx * (hs * 0.16f);
+            float ly0 = hcy + uy * (pOff - off) - vy * (hs * 0.16f);
+            float lx1 = hcx + ux * (pOff - off) + vx * (hs * 0.16f);
+            float ly1 = hcy + uy * (pOff - off) + vy * (hs * 0.16f);
+            if (lx0 > hx+2 && lx0 < hx+hs-2 && ly0 > hy+2 && ly0 < hy+hs-2 &&
+                lx1 > hx+2 && lx1 < hx+hs-2 && ly1 > hy+2 && ly1 < hy+hs-2)
+                drawLine2(lx0, ly0, lx1, ly1, 1.2f * sc_, 0.92f, 0.95f, 1.0f, 0.72f);
+        }
+        // Fixed yellow aircraft reference wings
+        drawLine2(hcx - 16*sc_, hcy, hcx - 5*sc_, hcy, 2.2f*sc_, 1.0f, 0.84f, 0.12f, 0.96f);
+        drawLine2(hcx + 5*sc_,  hcy, hcx + 16*sc_, hcy, 2.2f*sc_, 1.0f, 0.84f, 0.12f, 0.96f);
+        rect(hcx - 1.5f*sc_, hcy - 1.5f*sc_, 3.0f*sc_, 3.0f*sc_, 1.0f, 0.84f, 0.12f, 0.96f);
+        drawOutlineRect(hx, hy, hs, hs, 1.4f * sc_, 0.45f, 0.82f, 0.96f, 0.92f);
+        // Side micro-readouts (IAS left, ALT/VSI right)
+        char lb[24];
+        std::snprintf(lb, sizeof(lb), "%.0f kt", iasKt);
+        text(hx - textWidth(lb, 1.05f*sc_) - 6*sc_, hcy - 5*sc_, lb, 1.05f*sc_, 0.88f, 0.96f, 1.0f);
+        std::snprintf(lb, sizeof(lb), "%.0fm", altM);
+        text(hx + hs + 6*sc_, hcy - 11*sc_, lb, 1.05f*sc_, 0.88f, 0.96f, 1.0f);
+        std::snprintf(lb, sizeof(lb), "%+.1fm/s", vsiMs);
+        text(hx + hs + 6*sc_, hcy + 3*sc_, lb, 1.0f*sc_, vsiMs < -5.0f ? 1.0f : 0.72f, vsiMs < -5.0f ? 0.42f : 0.92f, 0.75f);
     }
     if (cfg_.showHudDebug && cur.sim.brokenBeams() > 0)
     {

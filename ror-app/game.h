@@ -26,6 +26,7 @@
 #include "mini_rig.h"
 #include "tex_loader.h"
 #include "ogre_mesh.h"
+#include "character_anim.h"
 #include "terrain.h"
 #include "sound_engine.h"
 #include "repo_client.h"
@@ -455,7 +456,10 @@ private:
     bool showMenuTimeBar_ = false, gfxReady_ = false, topHudCollapsed_ = false;
     bool onFoot_ = false, bobGrounded_ = true;
     float bobX_ = 0, bobY_ = 0, bobZ_ = 0, bobVy_ = 0, bobYaw_ = 0, bobPhase_ = 0;
-    unsigned bobTex_ = 0;
+    unsigned bobTex_ = 0, bobVbo_ = 0, bobIbo_ = 0;
+    rorchar::CharacterModel bobModel_;
+    float bobAnimTime_ = 0.0f;
+    bool bobMoving_ = false, bobTurning_ = false, bobSwimming_ = false;
     int menuBgIdx_ = -1, raceNextIdx_ = 0, tpIdx_ = 0, activeRaceIdx_ = -1, raceLap_ = 0, prevRaceCpIdx_ = -1;
     double raceTimer_ = 0.0, raceLapTimer_ = 0.0;
     float editHudBarY_ = 132.0f;

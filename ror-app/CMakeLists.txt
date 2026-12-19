@@ -36,6 +36,24 @@ string(REPLACE "static const int CELL_SIZE = 2.0;" "static const int CELL_SIZE =
 file(WRITE ${CMAKE_BINARY_DIR}/gen_col/Collisions.h "${_COL_H}")
 configure_file(${ROR_MAIN}/physics/collision/Collisions.cpp ${CMAKE_BINARY_DIR}/gen_col/Collisions.cpp COPYONLY)
 
+
+# Build-local ActorSpawner.h: zero-initialize uninitialized airplane/wing/material flags
+# (prevents SEGV in Autopilot::setInertialReferences on RESET for planes without wingtip lights).
+file(READ ${ROR_MAIN}/physics/ActorSpawner.h _AS_H)
+string(REPLACE "bool                     m_apply_simple_materials;" "bool                     m_apply_simple_materials = false;" _AS_H "${_AS_H}")
+string(REPLACE "int                            m_airplane_left_light;"  "int                            m_airplane_left_light = 0;"  _AS_H "${_AS_H}")
+string(REPLACE "int                            m_airplane_right_light;" "int                            m_airplane_right_light = 0;" _AS_H "${_AS_H}")
+string(REPLACE "float                          m_wing_area;"            "float                          m_wing_area = 0.0f;"         _AS_H "${_AS_H}")
+string(REPLACE "float                          m_fuse_z_min;"           "float                          m_fuse_z_min = 0.0f;"        _AS_H "${_AS_H}")
+string(REPLACE "float                          m_fuse_z_max;"           "float                          m_fuse_z_max = 0.0f;"        _AS_H "${_AS_H}")
+string(REPLACE "float                          m_fuse_y_min;"           "float                          m_fuse_y_min = 0.0f;"        _AS_H "${_AS_H}")
+string(REPLACE "float                          m_fuse_y_max;"           "float                          m_fuse_y_max = 0.0f;"        _AS_H "${_AS_H}")
+string(REPLACE "int                            m_first_wing_index;"     "int                            m_first_wing_index = -1;"    _AS_H "${_AS_H}")
+file(WRITE ${CMAKE_BINARY_DIR}/gen_col/ActorSpawner.h "${_AS_H}")
+file(READ ${ROR_MAIN}/physics/ActorSpawner.cpp _AS_CPP)
+string(REPLACE "RoR::VideoCamera vcam;" "return; // headless GLES2\n        RoR::VideoCamera vcam;" _AS_CPP "${_AS_CPP}")
+file(WRITE ${CMAKE_BINARY_DIR}/gen_col/ActorSpawner.cpp "${_AS_CPP}")
+
 set(ROR_ORIG_PHYSICS_SRCS
   ${ROR_MAIN}/physics/SimData.cpp
   ${ROR_MAIN}/physics/Differentials.cpp
@@ -54,7 +72,7 @@ set(ROR_ORIG_PHYSICS_SRCS
   ${ROR_MAIN}/physics/ActorSlideNode.cpp
   ${ROR_MAIN}/physics/ActorForcesEuler.cpp
   ${ROR_MAIN}/physics/Actor.cpp
-  ${ROR_MAIN}/physics/ActorSpawner.cpp
+  ${CMAKE_BINARY_DIR}/gen_col/ActorSpawner.cpp
   ${ROR_MAIN}/physics/ActorSpawnerFlow.cpp
   ${ROR_MAIN}/physics/flex/FlexObj.cpp
   ${ROR_MAIN}/physics/flex/FlexMesh.cpp
@@ -65,6 +83,7 @@ set(ROR_ORIG_PHYSICS_SRCS
   ${ROR_MAIN}/gameplay/TorqueCurve.cpp
   ${ROR_MAIN}/gameplay/Engine.cpp
   ${ROR_MAIN}/gameplay/AutoPilot.cpp
+  ${ROR_MAIN}/gameplay/CruiseControl.cpp
   ${ROR_MAIN}/gameplay/Landusemap.cpp
   ${ROR_MAIN}/gfx/GfxData.cpp
   ${ROR_MAIN}/resources/tuneup_fileformat/TuneupFileFormat.cpp
