@@ -8163,9 +8163,8 @@ void Game::frame(double dt)
     netClockSec_ += dt;
     pollNetwork();
     if (pendingClearCars_ && !mapLoading_.load() && !mapUploading_)
-waitPhysics(); physNeedsSync_ = false;
-    if (pendingClearCars_ && !mapLoading_.load() && !mapUploading_)
     {
+        waitPhysics(); physNeedsSync_ = false;
         pendingClearCars_ = false;
         for (int i = (int)actors_.size() - 1; i >= 0; i--)
         {
