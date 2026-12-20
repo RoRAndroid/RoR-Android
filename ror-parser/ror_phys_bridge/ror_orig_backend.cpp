@@ -403,6 +403,7 @@ static void PlaceActorNodes(OrigActorHandle* h, const mini::TerrainField* tf,
         nd.Forces = Ogre::Vector3::ZERO;
         nd.nd_has_ground_contact = false;
         nd.nd_has_mesh_contact = false;
+        nd.nd_avg_collision_slip = 0.0f;
     }
 }
 
@@ -538,14 +539,15 @@ void SyncFromActor(OrigActorHandle* h, mini::RigSim& sim) {
     auto& sb = sim.beamsMut();
     size_t bc = std::min((size_t)a->ar_num_beams, sb.size());
     int brk = 0;
-    for (int i = 0; i < a->ar_num_beams; i++) if (a->ar_beams[i].bm_broken) brk++;
     for (size_t i = 0; i < bc; i++) {
         const auto& bm = a->ar_beams[i];
+        if (bm.bm_broken) brk++;
         sb[i].broken = bm.bm_broken;
         sb[i].disabled = bm.bm_disabled;
         sb[i].stress = bm.stress;
         sb[i].L = bm.L;
     }
+    for (int i = (int)bc; i < a->ar_num_beams; i++) if (a->ar_beams[i].bm_broken) brk++;
     // Authentic RoR break sound is emitted directly by ActorForcesEuler via SoundScriptManager
     h->prevBroken = brk;
     sim.setBrokenCount(brk);
@@ -562,9 +564,11 @@ void SyncFromActor(OrigActorHandle* h, mini::RigSim& sim) {
 
     float maxTyreSlip = 0.0f;
     for (int i = 0; i < a->ar_num_wheels; i++) {
+        if (a->ar_wheels[i].wh_is_detached) continue;
         for (int j = 0; j < a->ar_wheels[i].wh_num_nodes; j++) {
             const auto* wn = a->ar_wheels[i].wh_nodes[j];
-            if (wn) maxTyreSlip = std::max(maxTyreSlip, wn->nd_avg_collision_slip);
+            if (wn && (wn->nd_has_ground_contact || wn->nd_has_mesh_contact))
+                maxTyreSlip = std::max(maxTyreSlip, wn->nd_avg_collision_slip);
         }
     }
     sim.syncTelemetryFromOrig(a->ar_hydro_dir_state, a->ar_wheel_speed,
@@ -765,8 +769,18 @@ bool StepActor(OrigActorHandle* h, mini::RigSim& sim) {
         ROR_LOGE("StepActor exception, disabling orig handle");
         return false;
     }
+    if (doUpdate) {
+        size_t nc = std::min((size_t)a->ar_num_nodes, sim.nodeCount());
+        for (size_t i = 0; i < nc; i++) {
+            const auto& nd = a->ar_nodes[i];
+            if (nd.nd_has_ground_contact || nd.nd_has_mesh_contact) sim.markNodeContact(i);
+        }
+    }
+    if (!std::isfinite(a->ar_nodes[0].AbsPosition.y) || !std::isfinite(a->ar_nodes[0].RelPosition.x)) {
+        h->valid = false;
+        ROR_LOGE("Actor NaN detected in StepActor");
+    }
     h->stepCount++;
-    SyncFromActor(h, sim);
     return h->valid;
 }
 

@@ -858,7 +858,8 @@ public:
         setTrig(TRIG_TC_ACTIVE, c.tc);
         setTrig(TRIG_HORN, c.horn);
         setTrig(TRIG_TURN_SIGNAL, c.turnSignal);
-        if (c.screechVal > 0.0f) { modVal(MOD_SCREETCH, c.screechVal); fireOnce(TRIG_SCREETCH, false); }
+        if (c.screechVal > 0.0f) { modVal(MOD_SCREETCH, std::min(1.0f, c.screechVal)); fireOnce(TRIG_SCREETCH, false); }
+        else { modVal(MOD_SCREETCH, 0.0f); setTrig(TRIG_SCREETCH, false); }
         float iv = impactVol_.load();
         if (iv > 0.005f) {
             if (c.breakVal > 0.0f) {

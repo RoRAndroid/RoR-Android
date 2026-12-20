@@ -1791,6 +1791,12 @@ public:
         updateBounds();
     }
 
+    void syncFromOrig() {
+#ifdef ROR_USE_ORIG_PHYSICS
+        if (orig_) ror_orig::SyncFromActor(orig_.get(), *this);
+#endif
+    }
+
     void step()
     {
 #ifdef ROR_USE_ORIG_PHYSICS

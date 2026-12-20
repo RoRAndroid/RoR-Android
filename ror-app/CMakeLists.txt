@@ -116,6 +116,6 @@ target_include_directories(ror_drive PRIVATE
 set(APP_VER_CODE 1001 CACHE STRING "Version code")
 set(APP_VER_NAME "0.1001" CACHE STRING "Version name")
 target_compile_definitions(ror_drive PRIVATE FMT_HEADER_ONLY=1 ROR_USE_ORIG_PHYSICS=1 APP_VER_CODE=${APP_VER_CODE} APP_VER_NAME="${APP_VER_NAME}")
-target_compile_options(ror_drive PRIVATE -w -O2 -include "${PARSER_DIR}/ror_phys_shim/as_stub.h")
+target_compile_options(ror_drive PRIVATE -w -O3 -include "${PARSER_DIR}/ror_phys_shim/as_stub.h")
 set_target_properties(ror_drive PROPERTIES LINK_FLAGS "-u ANativeActivity_onCreate")
 target_link_libraries(ror_drive native_app_glue miniz android log EGL GLESv2 OpenSLES)
