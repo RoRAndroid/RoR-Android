@@ -476,6 +476,12 @@ private:
     int locTUIPos_ = 0, locTUIUV_ = 0, locTUICol_ = 0, locTUIScr_ = 0, locTUITex_ = 0, locTUIFlipY_ = 0;
     float uiFlipY_ = 1.0f;
     unsigned sceneFbo_ = 0, sceneTex_ = 0, sceneRbo_ = 0; int sceneFboW_ = 0, sceneFboH_ = 0;
+    unsigned progTexRefl_ = 0;
+    int locRPos_=0, locRNorm_=0, locRUV_=0, locRVertCol_=-1, locRMvp_=0, locRModel_=0, locRSamp_=0;
+    int locRCol_=0, locRAlpha_=0, locRUseVC_=-1, locRDmgSamp_=-1, locRHasDmg_=-1, locRUVScroll_=-1;
+    int locRLightDir_=-1, locRLightCol_=-1, locRAmbCol_=-1, locREmissive_=0;
+    int locRHeadPos_=0, locRHeadDir_=0, locRHeadRange_=0, locRHeadPow_=0, locRCamPos_=-1, locRFogCol_=-1, locRFogDist_=-1;
+    int locRSpecSamp_=-1, locRHasSpec_=-1, locRSpecParams_=-1, locRSkyTop_=-1, locRSkyHor_=-1, locRSunDir_=-1;
     int locTexPos_ = 0, locTexNorm_ = 0, locTexUV_ = 0, locTexVertCol_ = -1, locTexMvp_ = 0, locTexModel_ = 0, locTexSamp_ = 0;
     int locTexCol_ = 0, locTexAlpha_ = 0, locTexUseVertCol_ = -1, locTexDmgSamp_ = -1, locTexHasDmg_ = -1, locTexUVScroll_ = -1, locTexLightDir_ = -1, locTexLightCol_ = -1, locTexAmbCol_ = -1, locTexEmissive_ = 0;
     int locTexHeadPos_ = 0, locTexHeadDir_ = 0, locTexHeadRange_ = 0, locTexHeadPow_ = 0, locTexCamPos_ = -1, locTexFogCol_ = -1, locTexFogDist_ = -1;
