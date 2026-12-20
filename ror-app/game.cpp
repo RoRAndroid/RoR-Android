@@ -2734,6 +2734,13 @@ void Game::rescan(bool force)
                   scan_.cache_hits > 0 ? " (cached)" : "");
     status_ = b;
     if (!scan_.note.empty()) status_ += "\n" + scan_.note;
+    size_t prevWp = customWallpapers_.size();
+    customWallpapersScanned_ = false;
+    scanCustomWallpapers();
+    if (cfg_.menuBgMode != 0 && customWallpapers_.size() != prevWp) {
+        if (gfxReady_ && menuBgTex_) { glDeleteTextures(1, &menuBgTex_); menuBgTex_ = 0; }
+        menuBgTried_ = false;
+    }
 }
 
 void Game::rebuildPairCaches()
@@ -4390,7 +4397,12 @@ void Game::buttonPressed(int id)
         else if (camMode_ == CAM_FREE) freeCamSpd_ = std::max(3.0f, freeCamSpd_ * 0.7f);
         else { camDist_ = std::min(40.0f, camDist_ * 1.25f); rorCamDist_ = std::min(80.0f, rorCamDist_ * 1.18f); }
         break;
-    case B_RESCAN: rescan(true); customWallpapersScanned_ = false; menuBgTried_ = false; break;
+    case B_RESCAN:
+        rescan(true);
+        customWallpapersScanned_ = false;
+        if (gfxReady_ && menuBgTex_) { glDeleteTextures(1, &menuBgTex_); menuBgTex_ = 0; }
+        menuBgTried_ = false;
+        break;
     case B_PERM: if (requestStorage) requestStorage(); break;
 
     case B_TAB_VEH:   activeInputReq_ = 0; menuTab_ = TAB_VEHICLES; showBindsMenu_ = false; showGfxMenu_ = false; showColorMenu_ = false; captureBindIdx_ = -1; scroll_ = 0; break;
@@ -4553,9 +4565,12 @@ void Game::buttonPressed(int id)
     case B_SET_BGMODE:
         cfg_.menuBgMode = (cfg_.menuBgMode + 1) % 3;
         customWallpapersScanned_ = false;
+        scanCustomWallpapers();
         if (gfxReady_ && menuBgTex_) { glDeleteTextures(1, &menuBgTex_); menuBgTex_ = 0; }
         menuBgIdx_ = 0; menuBgTried_ = false;
         saveSettings();
+        if (cfg_.menuBgMode == 1 && customWallpapers_.empty())
+            status_ = cfg_.langRu ? "В папке wallpapers/ нет .jpg/.png файлов" : "No .jpg/.png files found in wallpapers/";
         break;
     case B_MENU_BG_NEXT:
         customWallpapersScanned_ = false;
@@ -5764,7 +5779,9 @@ void Game::scanCustomWallpapers()
             mkdir((d + "/wallpapers").c_str(), 0777);
         }
         addDir(d + "/wallpapers");
+        addDir(d + "/mods/wallpapers");
         addDir(d + "/saf_mods/wallpapers");
+        addDir(d + "/saf_mods/mods/wallpapers");
     }
     for (const std::string& wd : wpDirs) {
         DIR* dp = opendir(wd.c_str());
@@ -5781,6 +5798,14 @@ void Game::scanCustomWallpapers()
         closedir(dp);
     }
     std::sort(customWallpapers_.begin(), customWallpapers_.end());
+    customWallpapers_.erase(std::unique(customWallpapers_.begin(), customWallpapers_.end()), customWallpapers_.end());
+    {
+        char lb[160];
+        std::snprintf(lb, sizeof(lb), "WP scan: found=%zu mode=%d", customWallpapers_.size(), cfg_.menuBgMode);
+        PlatformLog(lb);
+        for (size_t i = 0; i < customWallpapers_.size() && i < 5; i++)
+            PlatformLog(("WP file: " + customWallpapers_[i]).c_str());
+    }
 }
 
 void Game::drawMenu()
@@ -5789,12 +5814,18 @@ void Game::drawMenu()
     if (gfxReady_ && !menuBgTried_)
     {
         menuBgTried_ = true;
-        auto tryLoadRaw = [&](const std::string& raw) {
+        auto tryLoadRaw = [&](const std::string& raw, const char* tag) {
             int w = 0, h = 0; bool a = false; std::vector<uint8_t> rgba;
-            if (tex::DecodeImage(raw.data(), raw.size(), w, h, a, rgba)) {
-                menuBgW_ = w; menuBgH_ = h;
-                menuBgTex_ = tex::UploadTextureGL(w, h, rgba);
+            if (!tex::DecodeImage(raw.data(), raw.size(), w, h, a, rgba)) {
+                char lb[192]; std::snprintf(lb, sizeof(lb), "WP decode FAIL: %s (%zu bytes)", tag, raw.size());
+                PlatformLog(lb);
+                return;
             }
+            while (w > 2048 || h > 2048) tex::Downsample2x(w, h, rgba);
+            menuBgW_ = w; menuBgH_ = h;
+            menuBgTex_ = tex::UploadTextureGL(w, h, rgba);
+            char lb[192]; std::snprintf(lb, sizeof(lb), "WP loaded: %s (%dx%d tex=%u)", tag, w, h, menuBgTex_);
+            PlatformLog(lb);
         };
         int nCust = (int)customWallpapers_.size();
         bool useCustOnly = (cfg_.menuBgMode == 1 && nCust > 0);
@@ -5809,13 +5840,13 @@ void Game::drawMenu()
                 std::ifstream f(customWallpapers_[(size_t)ci], std::ios::binary);
                 if (f) {
                     std::string raw((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-                    if (!raw.empty()) tryLoadRaw(raw);
+                    if (!raw.empty()) tryLoadRaw(raw, customWallpapers_[(size_t)ci].c_str());
                 }
             } else {
                 char wp[64];
                 std::snprintf(wp, sizeof(wp), "ror_res/wallpapers/loading_%02d.jpg", idx);
                 std::string raw;
-                if (ReadBuiltinAsset(wp, raw)) tryLoadRaw(raw);
+                if (ReadBuiltinAsset(wp, raw)) tryLoadRaw(raw, wp);
             }
         }
     }

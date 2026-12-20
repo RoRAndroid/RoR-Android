@@ -426,7 +426,7 @@ public class NetHelper {
 
     public static void onSafTreePicked(final Activity act, final Uri treeUri, final int flags) {
         try {
-            act.getContentResolver().takePersistableUriPermission(treeUri, flags & Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            act.getContentResolver().takePersistableUriPermission(treeUri, flags & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION));
         } catch (Throwable ignored) {}
         act.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit().putString(KEY_TREE_URI, treeUri.toString()).apply();
@@ -470,7 +470,7 @@ public class NetHelper {
     }
 
     private static void syncTreeRecursive(Activity act, Uri treeUri, String docId, File dstDir, int depth, HashSet<String> seen) {
-        if (depth > 2) return;
+        if (depth > 3) return;
         if (!dstDir.exists()) dstDir.mkdirs();
         if (depth == 0) {
             try {
@@ -540,6 +540,7 @@ public class NetHelper {
     }
 
     private static void pruneExtraFiles(File dir, HashSet<String> seen) {
+        if (dir.getName().equalsIgnoreCase("wallpapers")) return;
         File[] list = dir.listFiles();
         if (list == null) return;
         for (File f : list) {
