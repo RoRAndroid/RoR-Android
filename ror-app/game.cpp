@@ -1700,10 +1700,12 @@ void Game::renderSurveyMapFBO()
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
     SkyState mSky = computeSkyState(); mSky.lightDir[0]=0.4f; mSky.lightDir[1]=0.85f; mSky.lightDir[2]=0.3f;
-    mSky.lightCol[0]=mSky.lightCol[1]=mSky.lightCol[2]=0.65f; mSky.ambCol[0]=mSky.ambCol[1]=mSky.ambCol[2]=0.45f; mSky.fogDist=999999.f;
+    mSky.lightCol[0]=mSky.lightCol[1]=mSky.lightCol[2]=0.65f; mSky.ambCol[0]=mSky.ambCol[1]=mSky.ambCol[2]=0.45f; mSky.fogDist=1e9f;
+    glFrontFace(GL_CW);
     drawTerrainSurface(ortho, mSky, 0.0f);
     glUseProgram(progTex_); glUniform3fv(locTexLightDir_,1,mSky.lightDir); glUniform3fv(locTexLightCol_,1,mSky.lightCol);
-    glUniform3fv(locTexAmbCol_,1,mSky.ambCol); glUniform1f(locTexFogDist_,999999.f); glUniform1f(locTexEmissive_,0); glUniform1f(locTexHeadPow_,0);
+    glUniform3fv(locTexAmbCol_,1,mSky.ambCol); glUniform1f(locTexFogDist_,1e9f); glUniform1f(locTexEmissive_,0); glUniform1f(locTexHeadPow_,0);
+    if (locTexHasDmg_ >= 0) glUniform1f(locTexHasDmg_, 0.0f);
     for (const auto& inst : terrain_.objects) {
         if (inst.protoIdx < 0 || inst.protoIdx >= (int)terrain_.protos.size()) continue;
         float objMvp[16]; mul4(ortho, inst.modelMat, objMvp);
@@ -1737,6 +1739,7 @@ void Game::renderSurveyMapFBO()
         std::memcpy(mvp_, savedMvp, sizeof(mvp_));
     }
 
+    glFrontFace(GL_CCW);
     glDisable(GL_DEPTH_TEST);
     glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prevFbo);
     glDeleteFramebuffers(1, &fbo);
@@ -7968,6 +7971,7 @@ void Game::drawSurveyMap()
         glDisable(GL_BLEND);
         glUseProgram(progTex_);
         glUniform1f(locTexEmissive_, 1.0f);
+        if (locTexHasDmg_ >= 0) glUniform1f(locTexHasDmg_, 0.0f);
         if (locTexFogDist_ >= 0) glUniform1f(locTexFogDist_, 999999.0f);
         drawTexturedBatch(quad, idx, 6, terrain_.surveyTex, 1.0f, 1.0f, 1.0f, 1.0f, false, 4);
         glUniform1f(locTexEmissive_, 0.0f);
