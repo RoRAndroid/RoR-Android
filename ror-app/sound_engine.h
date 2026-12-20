@@ -785,15 +785,17 @@ public:
             for (ScriptInst& si : aa->insts)
             {
                 if (si.tmpl.trig != tr) continue;
-                auto fire = [&](int vi) {
-                    if (vi < 0 || vi >= (int)voices_.size()) return;
-                    Voice& v = voices_[vi];
-                    if (!restart && v.playing) return;
+                if (si.startVoice >= 0 && si.startVoice < (int)voices_.size()) {
+                    Voice& v = voices_[si.startVoice];
+                    if (!restart && v.playing) continue; // exact RoR SoundScriptInstance::runOnce()
                     v.loop = false; v.phase = 0.0; v.playing = true;
-                };
-                fire(si.startVoice);
-                for (int vi : si.layerVoices) fire(vi);
-                fire(si.stopVoice);
+                }
+                for (int vi : si.layerVoices) {
+                    if (vi < 0 || vi >= (int)voices_.size()) continue;
+                    Voice& v = voices_[vi];
+                    if (!restart && v.playing) continue;
+                    v.loop = false; v.phase = 0.0; v.playing = true;
+                }
             }
         };
         auto modVal = [&](ModType mod, float value) {
@@ -838,12 +840,12 @@ public:
             modVal(MOD_INJECTOR, c.inj);
             modVal(MOD_TORQUE, c.torque);
             modVal(MOD_TURBO, c.turbo);
-            if (c.shiftOnce) fireOnce(TRIG_SHIFT, true);
-            if (c.gearSlideOnce) fireOnce(TRIG_GEARSLIDE, true);
-            if (c.airPurgeOnce) fireOnce(TRIG_AIR_PURGE, true);
-            if (c.bovOnce) fireOnce(TRIG_TURBOBOV, true);
-            if (c.wgOnce) fireOnce(TRIG_TURBOWASTEGATE, true);
-            if (c.backfireOnce) fireOnce(TRIG_TURBOBACKFIRE, true);
+            if (c.shiftOnce) fireOnce(TRIG_SHIFT, false);
+            if (c.gearSlideOnce) fireOnce(TRIG_GEARSLIDE, false);
+            if (c.airPurgeOnce) fireOnce(TRIG_AIR_PURGE, false);
+            if (c.bovOnce) fireOnce(TRIG_TURBOBOV, false);
+            if (c.wgOnce) fireOnce(TRIG_TURBOWASTEGATE, false);
+            if (c.backfireOnce) fireOnce(TRIG_TURBOBACKFIRE, false);
             setTrig(TRIG_REVERSE_GEAR, c.rev);
         }
         if (c.pumpVal > 0.0f) { setTrig(TRIG_PUMP, true); modVal(MOD_PUMP, c.pumpVal); }
@@ -859,16 +861,24 @@ public:
         if (c.screechVal > 0.0f) { modVal(MOD_SCREETCH, c.screechVal); fireOnce(TRIG_SCREETCH, false); }
         float iv = impactVol_.load();
         if (iv > 0.005f) {
-            auto nowT = std::chrono::steady_clock::now();
             if (c.breakVal > 0.0f) {
-                auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(nowT - lastBreakSound_).count();
-                if (ms >= 45) {
-                    lastBreakSound_ = nowT;
-                    modVal(MOD_BREAK, c.breakVal * iv);
-                    fireOnce(TRIG_BREAK, true);
+                float bNorm = (c.breakVal > 1.0f) ? std::min(0.45f, std::log10(c.breakVal) * 0.10f) : c.breakVal * 0.45f;
+                for (ScriptInst& si : aa->insts) {
+                    if (si.tmpl.trig == TRIG_BREAK) {
+                        if (si.tmpl.pitchSrc == MOD_BREAK) applyInstPitch(si, 1.0f + bNorm);
+                        applyInstGain(si, *aa, iv);
+                    }
                 }
+                fireOnce(TRIG_BREAK, false); // never restart/layer while playing (RoR runOnce)
             }
-            if (c.creakVal > 0.05f) { modVal(MOD_CREAK, c.creakVal * iv); fireOnce(TRIG_CREAK, false); }
+            if (c.creakVal > 0.08f) {
+                float cNorm = std::min(1.0f, c.creakVal);
+                modVal(MOD_CREAK, cNorm);
+                for (ScriptInst& si : aa->insts) {
+                    if (si.tmpl.trig == TRIG_CREAK) applyInstGain(si, *aa, si.lastGain * iv);
+                }
+                fireOnce(TRIG_CREAK, false);
+            }
         }
     }
 
@@ -915,6 +925,7 @@ private:
     std::atomic<float> engineVol_{1.0f};
     std::atomic<float> impactVol_{1.0f};
     std::chrono::steady_clock::time_point lastBreakSound_{};
+    std::chrono::steady_clock::time_point lastCreakSound_{};
     std::shared_ptr<const WavClip> menuMusicClip_;
     Voice menuMusicVoice_;
 

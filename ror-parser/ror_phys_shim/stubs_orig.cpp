@@ -68,7 +68,13 @@ Network* GetNetwork() { return nullptr; }
 // --- Temporary host/link stubs (will connect to terrain.h & actor manager in Layer 4) ---
 namespace RoR {
 std::string ToLocalizedString(SimGearboxMode) { return "AUTO"; }
-bool ActorManager::AreActorsDirectlyLinked(const ActorPtr&, const ActorPtr&) { return false; }
+bool ActorManager::AreActorsDirectlyLinked(const ActorPtr& a1, const ActorPtr& a2) {
+    for (auto& entry : inter_actor_links) {
+        auto& p = entry.second;
+        if ((p.first == a1 && p.second == a2) || (p.first == a2 && p.second == a1)) return true;
+    }
+    return false;
+}
 const ActorPtr& ActorManager::GetActorById(int id) { static ActorPtr s_null; for (const ActorPtr& a : m_actors) { if (a && a->ar_instance_id == id) return a; } return s_null; }
 int ActorManager::GetNetTimeOffset(int) { return 0; }
 void ActorManager::UpdateNetTimeOffset(int, int) {}

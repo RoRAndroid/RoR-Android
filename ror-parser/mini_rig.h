@@ -1718,6 +1718,38 @@ public:
         zeroMotion();
     }
 
+    void applySaveState(const std::vector<float>& npos,
+                        const std::vector<float>& bL,
+                        const std::vector<int>& bBrk,
+                        const std::vector<int>& bDis,
+                        bool engContact, bool engRunning,
+                        float engRpm, int engGear, int gearboxMode)
+    {
+        clearNodeContacts();
+#ifdef ROR_USE_ORIG_PHYSICS
+        if (orig_) {
+            ror_orig::ApplySaveState(orig_.get(), npos, bL, bBrk, bDis,
+                                     engContact, engRunning, engRpm, engGear, gearboxMode, *this);
+            return;
+        }
+#endif
+        for (size_t i = 0; i < nodes_.size() && i * 6 + 5 < npos.size(); i++) {
+            nodes_[i].pos = {npos[i * 6 + 0], npos[i * 6 + 1], npos[i * 6 + 2]};
+            nodes_[i].vel = {npos[i * 6 + 3], npos[i * 6 + 4], npos[i * 6 + 5]};
+            nodes_[i].force = {0, 0, 0};
+        }
+        for (size_t i = 0; i < beams_.size() && i < bL.size(); i++) {
+            beams_[i].L = bL[i];
+            beams_[i].broken = (i < (size_t)bBrk.size() && bBrk[i] != 0);
+            beams_[i].disabled = (i < (size_t)bDis.size() && bDis[i] != 0);
+        }
+        if (has_eng_) {
+            if (eng_.contact() != engContact) eng_.toggleContact();
+            if (engRunning && !eng_.running()) eng_.startEngine();
+        }
+        updateBounds();
+    }
+
     void teleportTo(float wx, float wz)
     {
 #ifdef ROR_USE_ORIG_PHYSICS
@@ -2496,7 +2528,17 @@ public:
     std::vector<TurbojetRuntime>& turbojetsMut() { return turbojets_; }
     std::vector<AirbrakeRuntime>& airbrakesMut() { return airbrakes_; }
 
-    int netFirstWheelNode() const { return net_first_wheel_node_; }
+    int netFirstWheelNode() const { return (orig_ && orig_first_wheel_node_ > 0) ? orig_first_wheel_node_ : net_first_wheel_node_; }
+    int netAnimKeyCount(int fallback) const { return (orig_ && orig_anim_key_count_ >= 0) ? orig_anim_key_count_ : fallback; }
+    const std::vector<uint8_t>& netAnimBits() const { return orig_anim_bits_; }
+    float netAeroRpm() const { return orig_aero_rpm_; }
+    void syncNetMetaFromOrig(int firstWheel, int animKeyCnt, const std::vector<uint8_t>& animBits, float aeroRpm) {
+        orig_first_wheel_node_ = firstWheel;
+        orig_anim_key_count_ = animKeyCnt;
+        orig_anim_bits_ = animBits;
+        orig_aero_rpm_ = aeroRpm;
+    }
+    void setNetRemote(bool v) { net_remote_ = v; }
     void applyNetworkState(float engRpm, float engForce, float engClutch, int gearVal, float hydroSteer,
                            float brakeVal, float wheelSpd, uint32_t flagMask, uint32_t lightMask)
     {
@@ -4005,6 +4047,9 @@ private:
     float cine_lf_ = 0, cine_lu_ = 0, cine_lr_ = 0;
     std::vector<SimFlare> flares_;
     int headlights_ = 0, blink_ = 0, net_first_wheel_node_ = 0, net_gear_ = 1;
+    int orig_first_wheel_node_ = -1, orig_anim_key_count_ = -1;
+    float orig_aero_rpm_ = 0.0f;
+    std::vector<uint8_t> orig_anim_bits_;
     bool foglights_ = false, beacons_ = false, blink_autoreset_ = false;
     bool net_remote_ = false, net_eng_run_ = false, net_eng_cont_ = false, net_horn_ = false;
     float net_eng_rpm_ = 0.0f, net_eng_inj_ = 0.0f;
@@ -4317,6 +4362,9 @@ inline void StepActorLinks(std::vector<RigSim*>& sims, float dt)
     for (int i = 0; i < (int)sims.size(); i++)
     {
         RigSim& A = *sims[i];
+#ifdef ROR_USE_ORIG_PHYSICS
+        if (A.usingOrig()) continue;
+#endif
         auto& nA = A.nodesMut();
         const auto& bA = A.beams();
 

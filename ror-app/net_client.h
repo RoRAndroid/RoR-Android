@@ -134,7 +134,28 @@ struct ServerInfo
     uint8_t has_password;
     char    info[4096];
 };
+struct NetCharMsgGeneric
+{
+    int32_t command;
+};
+struct NetCharMsgPos
+{
+    int32_t command;
+    float   pos_x, pos_y, pos_z;
+    float   rot_angle;
+    float   anim_time;
+    char    anim_name[10];
+};
+struct NetCharMsgAttach
+{
+    int32_t command;
+    int32_t source_id;
+    int32_t stream_id;
+    int32_t position;
+};
 #pragma pack(pop)
+static_assert(sizeof(NetCharMsgPos) == 34, "NetCharMsgPos layout");
+static_assert(sizeof(NetCharMsgAttach) == 16, "NetCharMsgAttach layout");
 
 static_assert(sizeof(StreamRegister) == sizeof(ActorStreamRegister), "StreamRegister layout");
 
@@ -228,7 +249,10 @@ struct NetEvent
 struct RemoteCharData
 {
     int source = 0; uint32_t streamid = 0; std::string username; int colour = 0;
-    float x = 0, y = 0, z = 0, yaw = 0, animTime = 0; std::string animMode; bool hasPos = false;
+    float x = 0, y = 0, z = 0, yaw = 0, animTime = 0; std::string animMode;
+    float prevX = 0, prevY = 0, prevZ = 0, prevYaw = 0;
+    double prevSec = 0.0, curSec = 0.0;
+    bool hasPos = false, hasPrev = false, attached = false;
 };
 
 struct RemoteStreamData
@@ -238,14 +262,24 @@ struct RemoteStreamData
     int source = 0;
     int expectedRel = -1;
     int expectedWheels = 0;
-    VehicleState st{};
+    VehicleState st{}, prevSt{};
     int32_t prevTime = 0, curTime = 0;
+    double prevRecvSec = 0.0, curRecvSec = 0.0;
     float refX = 0, refY = 0, refZ = 0;
     float prevRefX = 0, prevRefY = 0, prevRefZ = 0;
     std::vector<float> prevRel, curRel;
     std::vector<float> prevWheels, curWheels;
     bool hasPrev = false;
 };
+
+inline int CalcNetBufferSize(const mini::RigSim& sim, int animKeyCount)
+{
+    int fw = std::min((int)sim.nodeCount(), std::max(1, sim.netFirstWheelNode()));
+    int nw = (int)sim.wheelCount();
+    int akc = sim.netAnimKeyCount(animKeyCount);
+    int ab = (akc / 8) + (akc % 8 != 0 ? 1 : 0);
+    return 12 + (fw - 1) * 6 + nw * 4 + ab;
+}
 
 class NetClient
 {
@@ -342,15 +376,18 @@ public:
         }
     }
 
-    uint32_t registerActorStream(const std::string& bqName, const std::string& sectionCfg)
+    uint32_t registerActorStream(const std::string& bqName, const std::string& sectionCfg,
+                                 const std::string& skinName = "", int bufSize = 0)
     {
         if (state_.load() != ST_CONNECTED) return 0;
         uint32_t sid = nextStreamId_++;
         ActorStreamRegister reg{};
         reg.type = 0; reg.status = 0;
         reg.origin_sourceid = uid_; reg.origin_streamid = (int32_t)sid;
+        reg.bufferSize = bufSize;
         reg.time = (int32_t)nowMs();
         std::snprintf(reg.name, sizeof(reg.name), "%s", bqName.c_str());
+        std::snprintf(reg.skin, sizeof(reg.skin), "%s", skinName.c_str());
         std::snprintf(reg.sectionconfig, sizeof(reg.sectionconfig), "%s", sectionCfg.c_str());
         queuePacket(sid, MSG2_STREAM_REGISTER, sizeof(reg), &reg);
         return sid;
@@ -373,14 +410,15 @@ public:
         const auto& nodes = sim.nodes();
         int firstWheel = std::min((int)nodes.size(), std::max(1, sim.netFirstWheelNode()));
         int nWheels = (int)sim.wheelCount();
-        int animBytes = (animKeyCount / 8) + (animKeyCount % 8 != 0 ? 1 : 0);
+        int akc = sim.netAnimKeyCount(animKeyCount);
+        int animBytes = (akc / 8) + (akc % 8 != 0 ? 1 : 0);
         size_t payloadLen = sizeof(VehicleState) + 12 + (size_t)(firstWheel - 1) * 6 + (size_t)nWheels * 4 + (size_t)animBytes;
         if (sizeof(Header) + payloadLen >= kMaxMsgLen) return;
 
         std::vector<uint8_t> buf(payloadLen, 0);
         VehicleState* vs = (VehicleState*)buf.data();
         vs->time = (int32_t)nowMs();
-        vs->engine_speed = sim.engineRpm();
+        vs->engine_speed = sim.hasEngine() ? sim.engineRpm() : sim.netAeroRpm();
         vs->engine_force = sim.injectorRatio();
         vs->engine_clutch = sim.clutch();
         vs->engine_gear = sim.gear();
@@ -412,6 +450,11 @@ public:
 
         float* wf = (float*)ptr;
         for (int i = 0; i < nWheels; i++) wf[i] = sim.wheels()[i].net_rp;
+        ptr += (size_t)nWheels * 4;
+        const auto& abits = sim.netAnimBits();
+        if (animBytes > 0 && !abits.empty()) {
+            std::memcpy(ptr, abits.data(), std::min((size_t)animBytes, abits.size()));
+        }
 
         queuePacket(sid, MSG2_STREAM_DATA_DISCARDABLE, (int)payloadLen, buf.data());
     }
@@ -427,7 +470,24 @@ public:
         std::lock_guard<std::mutex> lk(dataMtx_);
         auto it = remoteStreams_.find(key);
         if (it == remoteStreams_.end() || !it->second.updated) return false;
-        out = it->second;
+        const RemoteStreamData& src = it->second;
+        out = src;
+        if (src.hasPrev && src.curRecvSec > src.prevRecvSec) {
+            double dtPkt = std::max(0.04, std::min(0.25, src.curRecvSec - src.prevRecvSec));
+            float a = (float)std::max(0.0, std::min(1.0, (nowSec() - src.curRecvSec) / dtPkt));
+            auto lerp = [a](float p, float c) { return p + (c - p) * a; };
+            out.refX = lerp(src.prevRefX, src.refX);
+            out.refY = lerp(src.prevRefY, src.refY);
+            out.refZ = lerp(src.prevRefZ, src.refZ);
+            size_t nr = std::min(src.prevRel.size(), src.curRel.size());
+            for (size_t i = 0; i < nr; i++) out.curRel[i] = lerp(src.prevRel[i], src.curRel[i]);
+            size_t nw = std::min(src.prevWheels.size(), src.curWheels.size());
+            for (size_t i = 0; i < nw; i++) out.curWheels[i] = lerp(src.prevWheels[i], src.curWheels[i]);
+            out.st.hydrodirstate = lerp(src.prevSt.hydrodirstate, src.st.hydrodirstate);
+            out.st.brake         = lerp(src.prevSt.brake, src.st.brake);
+            out.st.engine_speed  = lerp(src.prevSt.engine_speed, src.st.engine_speed);
+            out.st.wheelspeed    = lerp(src.prevSt.wheelspeed, src.st.wheelspeed);
+        }
         return true;
     }
 
@@ -445,30 +505,62 @@ public:
     {
         std::lock_guard<std::mutex> lk(dataMtx_);
         std::vector<RemoteCharData> out;
-        for (const auto& kv : remoteChars_) if (kv.second.hasPos) out.push_back(kv.second);
+        double now = nowSec();
+        for (const auto& kv : remoteChars_) {
+            const RemoteCharData& src = kv.second;
+            if (!src.hasPos || src.attached) continue;
+            RemoteCharData c = src;
+            if (src.hasPrev && src.curSec > src.prevSec) {
+                double dtPkt = std::max(0.04, std::min(0.25, src.curSec - src.prevSec));
+                float a = (float)std::max(0.0, std::min(1.0, (now - src.curSec) / dtPkt));
+                c.x = src.prevX + (src.x - src.prevX) * a;
+                c.y = src.prevY + (src.y - src.prevY) * a;
+                c.z = src.prevZ + (src.z - src.prevZ) * a;
+                float dy = std::atan2(std::sin(src.yaw - src.prevYaw), std::cos(src.yaw - src.prevYaw));
+                c.yaw = src.prevYaw + dy * a;
+            }
+            out.push_back(std::move(c));
+        }
         return out;
     }
 
-    uint32_t registerCharStream(const std::string& name)
+    uint32_t registerCharStream(const std::string&)
     {
         if (state_.load() != ST_CONNECTED) return 0;
         uint32_t sid = nextStreamId_++;
         StreamRegister reg{}; reg.type = 1; reg.status = 1;
         reg.origin_sourceid = uid_; reg.origin_streamid = (int32_t)sid;
-        std::snprintf(reg.name, sizeof(reg.name), "%s", name.empty() ? "character" : name.c_str());
+        std::snprintf(reg.name, sizeof(reg.name), "default");
+        reg.data[0] = 2;
         queuePacket(sid, MSG2_STREAM_REGISTER, sizeof(reg), &reg);
         return sid;
     }
 
-    void sendCharState(uint32_t sid, float x, float y, float z, float yaw, const char* animMode, float animTime)
+    void sendCharState(uint32_t sid, float x, float y, float z, float rotAngle, const char* animMode, float animDelta)
     {
         if (state_.load() != ST_CONNECTED || sid == 0) return;
-        struct { int32_t cmd; float px, py, pz, qx, qy, qz, qw; char anim[256]; float atime; } msg{};
-        msg.cmd = 1; msg.px = x; msg.py = y; msg.pz = z;
-        msg.qy = std::sin(yaw * 0.5f); msg.qw = std::cos(yaw * 0.5f);
-        std::snprintf(msg.anim, sizeof(msg.anim), "%s", animMode ? animMode : "Idle_sway");
-        msg.atime = animTime;
+        NetCharMsgPos msg{};
+        msg.command = 1;
+        msg.pos_x = x; msg.pos_y = y; msg.pos_z = z;
+        msg.rot_angle = rotAngle;
+        msg.anim_time = animDelta;
+        const char* an = animMode ? animMode : "Idle_sway";
+        std::strncpy(msg.anim_name, an, sizeof(msg.anim_name) - 1);
         queuePacket(sid, MSG2_STREAM_DATA_DISCARDABLE, (int)sizeof(msg), &msg);
+    }
+
+    void sendCharAttach(uint32_t sid, int32_t srcId, int32_t streamId, int32_t pos = 0)
+    {
+        if (state_.load() != ST_CONNECTED || sid == 0 || streamId == 0) return;
+        NetCharMsgAttach msg{2, srcId, streamId, pos};
+        queuePacket(sid, MSG2_STREAM_DATA, (int)sizeof(msg), &msg);
+    }
+
+    void sendCharDetach(uint32_t sid)
+    {
+        if (state_.load() != ST_CONNECTED || sid == 0) return;
+        NetCharMsgGeneric msg{3};
+        queuePacket(sid, MSG2_STREAM_DATA, (int)sizeof(msg), &msg);
     }
 
     std::vector<UserInfo> usersSnapshot()
@@ -489,6 +581,11 @@ public:
     std::string listStatus_ = "Tap REFRESH to fetch online servers";
 
 private:
+    double nowSec() const
+    {
+        using namespace std::chrono;
+        return duration<double>(steady_clock::now() - t0_).count();
+    }
     uint32_t nowMs() const
     {
         using namespace std::chrono;
@@ -788,17 +885,35 @@ private:
                     uint64_t ckey = StreamKey(h.source, h.streamid);
                     std::lock_guard<std::mutex> lk(dataMtx_);
                     auto cit = remoteChars_.find(ckey);
-                    if (cit != remoteChars_.end() && h.size >= 32) {
-                        struct { int32_t cmd; float px, py, pz, qx, qy, qz, qw; } ch{};
-                        std::memcpy(&ch, buf, sizeof(ch));
-                        if (ch.cmd == 1 && std::isfinite(ch.px) && std::isfinite(ch.py) && std::isfinite(ch.pz)) {
-                            cit->second.x = ch.px; cit->second.y = ch.py; cit->second.z = ch.pz;
-                            cit->second.yaw = std::atan2(2.0f*(ch.qw*ch.qy + ch.qx*ch.qz), 1.0f - 2.0f*(ch.qy*ch.qy + ch.qz*ch.qz));
-                            cit->second.hasPos = true;
-                            if (h.size >= 32 + 260) {
-                                char am[256]; std::memcpy(am, buf + 32, 256); am[255] = 0; cit->second.animMode = am;
-                                std::memcpy(&cit->second.animTime, buf + 32 + 256, 4);
+                    if (cit != remoteChars_.end() && h.size >= sizeof(NetCharMsgGeneric)) {
+                        NetCharMsgGeneric gm{}; std::memcpy(&gm, buf, sizeof(gm));
+                        if (gm.command == 1 && h.size >= sizeof(NetCharMsgPos)) {
+                            NetCharMsgPos ch{}; std::memcpy(&ch, buf, sizeof(ch));
+                            if (std::isfinite(ch.pos_x) && std::isfinite(ch.pos_y) && std::isfinite(ch.pos_z) && std::isfinite(ch.rot_angle)) {
+                                if (cit->second.hasPos) {
+                                    cit->second.prevX = cit->second.x; cit->second.prevY = cit->second.y; cit->second.prevZ = cit->second.z;
+                                    cit->second.prevYaw = cit->second.yaw; cit->second.prevSec = cit->second.curSec;
+                                    cit->second.hasPrev = true;
+                                }
+                                cit->second.x = ch.pos_x; cit->second.y = ch.pos_y; cit->second.z = ch.pos_z;
+                                cit->second.yaw = ch.rot_angle + 1.57079632679f;
+                                cit->second.curSec = nowSec();
+                                cit->second.hasPos = true;
+                                cit->second.attached = false;
+                                char am[11]; std::memcpy(am, ch.anim_name, 10); am[10] = 0;
+                                std::string modeStr = am[0] ? std::string(am) : std::string("Idle_sway");
+                                float dtAnim = std::isfinite(ch.anim_time) ? ch.anim_time : 0.0f;
+                                if (cit->second.animMode != modeStr) {
+                                    cit->second.animMode = modeStr;
+                                    cit->second.animTime = dtAnim;
+                                } else {
+                                    cit->second.animTime += dtAnim;
+                                }
                             }
+                        } else if (gm.command == 2) {
+                            cit->second.attached = true;
+                        } else if (gm.command == 3) {
+                            cit->second.attached = false;
                         }
                         continue;
                     }
@@ -810,12 +925,14 @@ private:
                     RemoteStreamData& rd = remoteStreams_[key];
                     if (rd.updated)
                     {
+                        rd.prevSt = rd.st; rd.prevRecvSec = rd.curRecvSec;
                         rd.prevTime = rd.curTime; rd.prevRefX = rd.refX; rd.prevRefY = rd.refY; rd.prevRefZ = rd.refZ;
                         rd.prevRel.swap(rd.curRel); rd.prevWheels.swap(rd.curWheels);
                         rd.hasPrev = true;
                     }
                     std::memcpy(&rd.st, buf, sizeof(VehicleState));
                     rd.curTime = rd.st.time;
+                    rd.curRecvSec = nowSec();
                     const uint8_t* ptr = (const uint8_t*)buf + sizeof(VehicleState);
                     float rf[3]; std::memcpy(rf, ptr, 12); ptr += 12;
                     rd.source = h.source;

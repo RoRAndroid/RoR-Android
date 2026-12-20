@@ -47,10 +47,24 @@ static RoR::Actor* g_step_actor = nullptr;
 static bool g_step_do_update = false;
 static RoR::Actor* g_pp_actor = nullptr;
 static std::string g_pp_submesh_gm;
+static int g_pp_first_wheel = 0;
+static int g_pp_anim_cnt = 0;
+static RoR::Actor* g_meta_actor = nullptr;
+static std::vector<uint8_t> g_meta_anim_bits;
 namespace RoR {
 ActorManager::ActorManager() {}
 ActorManager::~ActorManager() {}
 void ActorManager::UpdatePhysicsSimulation() {
+    if (g_meta_actor) {
+        int akc = (int)g_meta_actor->m_prop_anim_key_states.size();
+        g_meta_anim_bits.assign((size_t)(akc / 8 + (akc % 8 != 0 ? 1 : 0)), 0);
+        for (int i = 0; i < akc; i++) {
+            if (g_meta_actor->m_prop_anim_key_states[(size_t)i].anim_active) {
+                g_meta_anim_bits[(size_t)(i / 8)] |= (uint8_t)(1u << (7 - (i % 8)));
+            }
+        }
+        return;
+    }
     if (g_step_actor && (g_step_actor->ar_update_physics = g_step_actor->CalcForcesEulerPrepare(g_step_do_update))) {
         g_step_actor->CalcForcesEulerCompute(g_step_do_update, 33);
     }
@@ -61,6 +75,13 @@ void ActorManager::DeleteActorInternal(ActorPtr actor) {
     if (!actor) return;
     for (size_t i = 0; i < m_actors.size(); i++) {
         if (m_actors[i].GetRef() == actor.GetRef()) { m_actors.erase(m_actors.begin() + (ptrdiff_t)i); break; }
+    }
+    for (auto it = inter_actor_links.begin(); it != inter_actor_links.end(); ) {
+        if (it->second.first.GetRef() == actor.GetRef() || it->second.second.GetRef() == actor.GetRef()) {
+            it = inter_actor_links.erase(it);
+        } else {
+            ++it;
+        }
     }
     if (RoR::App::GetSoundScriptManager()) {
         RoR::App::GetSoundScriptManager()->eraseActor(actor->ar_instance_id);
@@ -131,6 +152,8 @@ void ActorManager::WakeUpAllActors() {
             break;
         }
     }
+    g_pp_first_wheel = actor->m_net_first_wheel_node;
+    g_pp_anim_cnt = (int)actor->m_prop_anim_key_states.size();
 }
 void ActorManager::SyncWithSimThread() {
     if (m_actors.size() < 2) return;
@@ -260,12 +283,21 @@ void SyncTerrain(const mini::TerrainField* tf) {
 
     float wx = g_tf ? std::max(100.0f, g_tf->worldX) : 3000.0f;
     float wz = g_tf ? std::max(100.0f, g_tf->worldZ) : 3000.0f;
+    float wy = 500.0f;
+    if (g_tf) {
+        float mh = 0.0f;
+        for (float h : g_tf->heights) if (std::isfinite(h) && h > mh) mh = h;
+        for (const auto& t : g_tf->colTris) {
+            mh = std::max(mh, std::max(t.a.y, std::max(t.b.y, t.c.y)));
+        }
+        wy = std::max(500.0f, mh + 250.0f);
+    }
     size_t totalTris = g_tf ? g_tf->colTris.size() : (size_t)0;
 
-    ROR_LOGI("SyncTerrain START: %.0fx%.0f tris=%zu (100%% lossless, CELL_SIZE=8)", wx, wz, totalTris);
+    ROR_LOGI("SyncTerrain START: %.0fx%.0fx%.0f tris=%zu (100%% lossless, CELL_SIZE=8)", wx, wy, wz, totalTris);
 
     g_col.reset();
-    g_col = std::make_unique<RoR::Collisions>(Ogre::Vector3(wx, 500.0f, wz));
+    g_col = std::make_unique<RoR::Collisions>(Ogre::Vector3(wx, wy, wz));
     PopulateGroundModels(*g_col);
 
     size_t added = 0;
@@ -280,7 +312,7 @@ void SyncTerrain(const mini::TerrainField* tf) {
     g_col->finishLoadingTerrain();
 
     g_wave.reset();
-    g_wave = std::make_unique<RoR::Wavefield>(Ogre::Vector3(wx, 500.0f, wz));
+    g_wave = std::make_unique<RoR::Wavefield>(Ogre::Vector3(wx, wy, wz));
     float waterLvl = (g_tf && g_tf->hasWater) ? g_tf->waterY : -9999.0f;
     g_wave->SetStaticWaterHeight(waterLvl);
     g_wave->SetWavesHeight(0.0f);
@@ -302,6 +334,8 @@ struct OrigActorHandle {
     std::vector<Ogre::Vector3> restLocal;
     std::vector<float> restL, restStr, restDef, restMaxP, restMaxN, restMM;
     int stepCount = 0;
+    int netFirstWheelNode = 0;
+    int netAnimKeyCount = 0;
     int lastMode = 1;
     int prevBroken = 0;
     int prevAirbrake = -1;
@@ -349,6 +383,10 @@ static void PlaceActorNodes(OrigActorHandle* h, const mini::TerrainField* tf,
             float wx = spawnX + a->ar_nodes[i].RelPosition.x;
             float wz = spawnZ + a->ar_nodes[i].RelPosition.z;
             float gy = tf->sampleSurfaceBelow(wx, wz, maxLim, false);
+            if (g_col) {
+                float cgy = g_col->getSurfaceHeightBelow(wx, wz, maxLim);
+                if (std::isfinite(cgy) && cgy <= maxLim && cgy > gy) gy = cgy;
+            }
             float need = (gy + 0.06f) - (a->ar_nodes[i].RelPosition.y + verticalOffset);
             if (need > 0.0f) verticalOffset += need;
         }
@@ -432,6 +470,8 @@ OrigActorHandle* CreateActor(const std::string& name, const std::string& truckTe
         g_pp_actor = actor.GetRef();
         g_pp_submesh_gm = spawner->GetSubmeshGroundmodelName();
         g_step_mgr.WakeUpAllActors();
+        h->netFirstWheelNode = g_pp_first_wheel;
+        h->netAnimKeyCount = g_pp_anim_cnt;
         g_pp_actor = nullptr;
         g_pp_submesh_gm.clear();
         actor->ar_state = RoR::ActorState::LOCAL_SIMULATED;
@@ -506,7 +546,7 @@ void SyncFromActor(OrigActorHandle* h, mini::RigSim& sim) {
         sb[i].stress = bm.stress;
         sb[i].L = bm.L;
     }
-    if (brk > h->prevBroken) sim.addPendingBreak((float)(brk - h->prevBroken) * 1500.0f);
+    // Authentic RoR break sound is emitted directly by ActorForcesEuler via SoundScriptManager
     h->prevBroken = brk;
     sim.setBrokenCount(brk);
 
@@ -595,6 +635,14 @@ void SyncFromActor(OrigActorHandle* h, mini::RigSim& sim) {
             sim.controls.throttle,
             a->ar_engine->getTurboPSI(),
             gbMode);
+    }
+    {
+        float aeroRpm = 0.0f;
+        if (a->ar_num_aeroengines > 0 && a->ar_aeroengines[0]) aeroRpm = a->ar_aeroengines[0]->getRPM();
+        g_meta_actor = a;
+        g_step_mgr.UpdatePhysicsSimulation();
+        g_meta_actor = nullptr;
+        sim.syncNetMetaFromOrig(h->netFirstWheelNode, h->netAnimKeyCount, g_meta_anim_bits, aeroRpm);
     }
     sim.updateBounds();
 }
@@ -739,8 +787,8 @@ void RotateActorYaw(OrigActorHandle* h, float rad, float cx, float cy, float cz)
     for (int i = 0; i < a->ar_num_nodes; i++) {
         Ogre::Vector3 wp = a->ar_origin + a->ar_nodes[i].RelPosition;
         float dx = wp.x - cx, dz = wp.z - cz;
-        wp.x = cx + dx * cs - dz * sn;
-        wp.z = cz + dx * sn + dz * cs;
+        wp.x = cx + dx * cs + dz * sn;
+        wp.z = cz - dx * sn + dz * cs;
         a->ar_nodes[i].RelPosition = wp - a->ar_origin;
         a->ar_nodes[i].AbsPosition = wp;
     }
@@ -769,7 +817,15 @@ void ResetActorInPlace(OrigActorHandle* h, mini::RigSim& sim) {
         b.minmaxposnegstress = h->restMM[i];
         b.bm_broken = false; b.bm_disabled = false; b.stress = 0.0f;
     }
-    for (int i = 0; i < a->ar_num_wheels; i++) a->ar_wheels[i].wh_is_detached = false;
+    for (int i = 0; i < a->ar_num_wheels; i++) {
+        auto& wl = a->ar_wheels[i];
+        wl.wh_is_detached = false;
+        wl.wh_speed = 0.0f; wl.wh_avg_speed = 0.0f;
+        wl.wh_torque = 0.0f; wl.wh_last_retorque = 0.0f; wl.wh_net_rp = 0.0f;
+    }
+    for (int i = 0; i < a->ar_num_wings; i++) {
+        if (a->ar_wings[i].fa) a->ar_wings[i].fa->broken = false;
+    }
     h->prevBroken = 0;
     sim.clearNodeContacts();
     PlaceActorNodes(h, sim.terrain, st.com_x, st.max_y + 1.0f, st.com_z, yawDeg);
@@ -848,6 +904,52 @@ void TeleportActorTo(OrigActorHandle* h, float wx, float wz, mini::RigSim& sim) 
     h->valid = true;
     SyncFromActor(h, sim);
     ROR_LOGI("TeleportActorTo(%.1f, %.1f) dy=%.2f", wx, wz, dy);
+}
+
+void ApplySaveState(OrigActorHandle* h,
+                    const std::vector<float>& npos,
+                    const std::vector<float>& bL,
+                    const std::vector<int>& bBrk,
+                    const std::vector<int>& bDis,
+                    bool engContact, bool engRunning,
+                    float engRpm, int engGear, int gearboxMode,
+                    mini::RigSim& sim) {
+    if (!h || !h->actor) return;
+    RoR::Actor* a = h->actor.GetRef();
+    a->ar_origin = Ogre::Vector3::ZERO;
+    for (int i = 0; i < a->ar_num_nodes && (size_t)i * 6 + 5 < npos.size(); i++) {
+        auto& nd = a->ar_nodes[i];
+        nd.RelPosition = Ogre::Vector3(npos[i * 6 + 0], npos[i * 6 + 1], npos[i * 6 + 2]);
+        nd.AbsPosition = nd.RelPosition;
+        nd.Velocity    = Ogre::Vector3(npos[i * 6 + 3], npos[i * 6 + 4], npos[i * 6 + 5]);
+        nd.Forces      = Ogre::Vector3::ZERO;
+        nd.nd_has_ground_contact = false;
+        nd.nd_has_mesh_contact = false;
+    }
+    int brk = 0;
+    for (int i = 0; i < a->ar_num_beams && (size_t)i < bL.size(); i++) {
+        auto& b = a->ar_beams[i];
+        b.L = bL[i];
+        b.bm_broken = ((size_t)i < bBrk.size() && bBrk[i] != 0);
+        b.bm_disabled = ((size_t)i < bDis.size() && bDis[i] != 0);
+        b.stress = 0.0f;
+        if (b.bm_broken) brk++;
+    }
+    for (int i = 0; i < a->ar_num_wheels; i++) {
+        auto& wl = a->ar_wheels[i];
+        wl.wh_speed = 0.0f; wl.wh_avg_speed = 0.0f;
+        wl.wh_torque = 0.0f; wl.wh_last_retorque = 0.0f; wl.wh_net_rp = 0.0f;
+    }
+    if (a->ar_engine) {
+        char am = (gearboxMode == 1) ? 1 : (gearboxMode >= 2 ? 2 : 0);
+        char asel = (am == 0) ? (engGear < 0 ? (char)RoR::Engine::REAR : (engGear == 0 ? (char)RoR::Engine::NEUTRAL : (char)RoR::Engine::DRIVE))
+                              : (char)RoR::Engine::MANUALMODE;
+        a->ar_engine->pushNetworkState(engRpm, 0.0f, 0.0f, engGear, engRunning, engContact, am, asel);
+        h->lastMode = (engGear < 0) ? -1 : (engGear == 0 ? 0 : 1);
+    }
+    h->prevBroken = brk;
+    h->valid = true;
+    SyncFromActor(h, sim);
 }
 
 void ToggleContact(OrigActorHandle* h) {
@@ -941,6 +1043,6 @@ Ogre::Vector3 Terrain::GetNormalAt(float x, float, float z) {
 }
 Ogre::Vector3 Terrain::getMaxTerrainSize() {
     if (!ror_orig::g_tf || !ror_orig::g_tf->active) return Ogre::Vector3(3000.0f, 500.0f, 3000.0f);
-    return Ogre::Vector3(ror_orig::g_tf->worldX, 500.0f, ror_orig::g_tf->worldZ);
+    return Ogre::Vector3(ror_orig::g_tf->worldX, ror_orig::g_col ? 2000.0f : 500.0f, ror_orig::g_tf->worldZ);
 }
 } // namespace RoR

@@ -1,6 +1,7 @@
 // Bridge between mini::RigSim / mini::TerrainField and the authentic Rigs of Rods physics engine.
 #pragma once
 #include <string>
+#include <vector>
 
 namespace mini {
 struct TerrainField;
@@ -31,6 +32,14 @@ void ZeroActorMotion(OrigActorHandle* h);
 void ResetActorInPlace(OrigActorHandle* h, mini::RigSim& sim);
 void TeleportActorTo(OrigActorHandle* h, float wx, float wz, mini::RigSim& sim);
 void SyncFromActor(OrigActorHandle* h, mini::RigSim& sim);
+void ApplySaveState(OrigActorHandle* h,
+                    const std::vector<float>& npos,
+                    const std::vector<float>& bL,
+                    const std::vector<int>& bBrk,
+                    const std::vector<int>& bDis,
+                    bool engContact, bool engRunning,
+                    float engRpm, int engGear, int gearboxMode,
+                    mini::RigSim& sim);
 bool IsActive(const OrigActorHandle* h);
 
 // Engine / gearbox / drivetrain / aero / link controls forwarded into authentic RoR::Actor

@@ -135,8 +135,8 @@ private:
         B_LIGHTS, B_BLINK, B_BEACON,
         B_DIFF_TOG, B_TCASE_4WD, B_TCASE_LO, B_LINK_HOOK, B_LINK_TIE, B_LINK_ROPE,
         B_MAP_TOG, B_MAP_ZOOM, B_CAM_CTR,
-        B_SET_INV_X, B_SET_INV_Y, B_SET_STEER, B_SET_SLOWMO, B_SET_CAM_MODE, B_SET_LANG, B_SET_MENUMUSIC, B_SET_DASH, B_SET_GFX, B_GFX_BACK, B_GFX_SCALE, B_GFX_DIST, B_GFX_SPLAT, B_GFX_LIGHTS, B_GFX_PART, B_GFX_MIRROR, B_SET_AUTOUPD, B_SET_UPD_NOW, B_UPD_ACTION, B_SET_RADIAL, B_RAD_ACT, B_RAD_CAR, B_SET_HUD_EDIT, B_ELEV_UP, B_ELEV_DN, B_RUD_L, B_RUD_R, B_FLAPS, B_AIRBRAKE, B_REVERSER, B_AERO_IGN,
-        B_HUD_PRESET, B_HUD_SZ_M, B_HUD_SZ_P, B_HUD_RESET, B_HUD_DONE,
+        B_SET_INV_X, B_SET_INV_Y, B_SET_STEER, B_SET_SLOWMO, B_SET_CAM_MODE, B_SET_LANG, B_SET_MENUMUSIC, B_SET_DASH, B_SET_GFX, B_GFX_BACK, B_GFX_SCALE, B_GFX_DIST, B_GFX_SPLAT, B_GFX_LIGHTS, B_GFX_PART, B_GFX_MIRROR, B_GFX_REFL, B_SET_BGMODE, B_SET_AUTOUPD, B_SET_UPD_NOW, B_UPD_ACTION, B_SET_RADIAL, B_RAD_ACT, B_RAD_CAR, B_SET_HUD_EDIT, B_ELEV_UP, B_ELEV_DN, B_RUD_L, B_RUD_R, B_FLAPS, B_AIRBRAKE, B_REVERSER, B_AERO_IGN,
+        B_HUD_PRESET, B_HUD_SZ_M, B_HUD_SZ_P, B_HUD_HIDE, B_HUD_RESET, B_HUD_DONE,
         B_MENU_TIME_TOG, B_TIME_M1H, B_TIME_P1H, B_TIME_DAY, B_TIME_DUSK, B_TIME_NIGHT, B_TIME_SPD, B_GFX_PRESET,
         B_HUD_COMPACT, B_DEL_CAR, B_PARK_TOG, B_CHAR_TOG, B_CHAR_JUMP,
         B_SAVE_STATE, B_LOAD_STATE, B_OPEN_ORIG_GITHUB, B_TP_NEXT, B_MENU_BG_NEXT, B_OPEN_GITHUB,
@@ -157,9 +157,10 @@ private:
     enum HudSlot {
         HS_LEFT = 0, HS_RIGHT, HS_GAS, HS_BRAKE, HS_GEAR, HS_HAND, HS_HORN, HS_CLUTCH,
         HS_MENU, HS_RESET, HS_RESET_POS, HS_SLOWMO, HS_CAM, HS_CAM_CTR, HS_WIRE, HS_GRAB, HS_MAP, HS_CTRL, HS_CMD,
+        HS_HUD_SPEEDO, HS_HUD_AERO_BAR, HS_HUD_AERO_PFD, HS_HUD_INFO, HS_HUD_CHAT,
         HS_COUNT
     };
-    struct HudSlotCfg { bool custom = false; float cx = 0.5f, cy = 0.5f, scale = 1.0f; int colorIdx = 0; uint32_t hexColor = 0; };
+    struct HudSlotCfg { bool custom = false; bool hidden = false; float cx = 0.5f, cy = 0.5f, scale = 1.0f; int colorIdx = 0; uint32_t hexColor = 0; };
     struct AppSettings
     {
         float btnScale = 1.0f;
@@ -196,13 +197,14 @@ private:
         bool autoUpdate = true;
         int renderScalePct = 100;
         int gfxDistMode = 2; // 0=180m, 1=350m, 2=550m, 3=900m
-        bool gfxSplat = true, gfxLights = true, gfxParticles = true, gfxMirrors = true;
+        bool gfxSplat = true, gfxLights = true, gfxParticles = true, gfxMirrors = true, gfxReflections = true;
         bool spawnEngineOn = true;
         bool enableKeyboard = true;
         bool classicAutoGear = false;
         bool showHudDebug = true;
         bool enableCharacter = true;
         bool showBgSwitchBtn = true;
+        int menuBgMode = 0;
         bool repoUseModsDir = true;
         bool raceResetPenalty = true;
         std::string mpHost = "127.0.0.1";
@@ -349,6 +351,8 @@ private:
     void drawSurveyMap();
     int btnIdToHudSlot(int id) const;
     Rect applyHudSlot(int slot, Rect defRect) const;
+    Rect defaultHudInfoRect(int slot) const;
+    bool isHudSlotHidden(int slot) const;
     void resetHudPreset(int p);
     void getSurveyBounds(float& x0, float& z0, float& x1, float& z1) const;
     Rect surveyMapRect() const;
@@ -402,7 +406,7 @@ private:
     std::vector<std::string> chatLog_;
     float chatTimer_ = 0.0f;
     double netClockSec_ = 0.0;
-    uint32_t charStreamId_ = 0; double lastCharSendSec_ = 0.0;
+    uint32_t charStreamId_ = 0; double lastCharSendSec_ = 0.0; uint32_t charAttachedSid_ = 0; float lastSentBobAnimTime_ = 0.0f; std::string lastSentBobAnim_;
     std::vector<rorai::Waypoint> waypoints_;
     bool recWaypoints_ = false;
     float lastWpX_ = 0.0f, lastWpZ_ = 0.0f;
@@ -475,6 +479,7 @@ private:
     int locTexPos_ = 0, locTexNorm_ = 0, locTexUV_ = 0, locTexVertCol_ = -1, locTexMvp_ = 0, locTexModel_ = 0, locTexSamp_ = 0;
     int locTexCol_ = 0, locTexAlpha_ = 0, locTexUseVertCol_ = -1, locTexDmgSamp_ = -1, locTexHasDmg_ = -1, locTexUVScroll_ = -1, locTexLightDir_ = -1, locTexLightCol_ = -1, locTexAmbCol_ = -1, locTexEmissive_ = 0;
     int locTexHeadPos_ = 0, locTexHeadDir_ = 0, locTexHeadRange_ = 0, locTexHeadPow_ = 0, locTexCamPos_ = -1, locTexFogCol_ = -1, locTexFogDist_ = -1;
+    int locTexSpecSamp_ = -1, locTexHasSpec_ = -1, locTexSpecParams_ = -1, locTexSkyTop_ = -1, locTexSkyHor_ = -1, locTexSunDir_ = -1, locTexReflEnable_ = -1;
     int locTerrPos_ = 0, locTerrNorm_ = 0, locTerrUV_ = 0, locTerrMvp_ = 0, locTerrWorld_ = 0;
     int locTerrSplat_ = 0, locTerrLayers_[5] = {0,0,0,0,0}, locTerrScales012_ = 0, locTerrScales34_ = 0;
     int locTerrHasSplat_ = 0, locTerrNumDet_ = 0, locTerrLightDir_ = -1, locTerrLightCol_ = -1, locTerrAmbCol_ = -1;
@@ -486,6 +491,9 @@ private:
     unsigned whiteTex_ = 0, renderdashTex_ = 0, glowTex_ = 0, menuBgTex_ = 0, dynVbo_ = 0, dynIbo_ = 0;
     int menuBgW_ = 1280, menuBgH_ = 720;
     bool menuBgTried_ = false;
+    std::vector<std::string> customWallpapers_;
+    bool customWallpapersScanned_ = false;
+    void scanCustomWallpapers();
     TtfFont font_;
     struct DashTexSet {
         bool tried = false;

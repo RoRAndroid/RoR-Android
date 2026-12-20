@@ -40,13 +40,13 @@ namespace tex {
 
 struct MaterialInfo
 {
-    std::string name, parentName, diffuseTex, diffuseTexOn, diffuseAlias, damagedTex;
+    std::string name, parentName, diffuseTex, diffuseTexOn, diffuseAlias, damagedTex, specTex;
     std::map<std::string, std::string> aliases;
-    float dr = 1, dg = 1, db = 1, da = 1, er = 0, eg = 0, eb = 0, scrollU = 0, scrollV = 0;
-    bool hasDiffuse = false, hasEmissive = false, hasShader = false;
+    float dr = 1, dg = 1, db = 1, da = 1, er = 0, eg = 0, eb = 0, sr = 0, sg = 0, sb = 0, shininess = 36.0f, scrollU = 0, scrollV = 0;
+    bool hasDiffuse = false, hasEmissive = false, hasSpecular = false, hasEnvMap = false, hasShader = false;
     bool transparent = false, alphaTest = false, doubleSided = false, vertexColor = false;
     bool depthWriteExplicit = false, depthWriteOn = true;
-    bool hasOwnDiffuseTex = false, hasOwnDiffuseCol = false, hasOwnBlend = false, hasOwnAlphaRej = false, hasOwnCull = false;
+    bool hasOwnDiffuseTex = false, hasOwnSpecTex = false, hasOwnDiffuseCol = false, hasOwnSpecCol = false, hasOwnBlend = false, hasOwnAlphaRej = false, hasOwnCull = false;
     int alphaRejVal = 0;
 };
 
@@ -408,7 +408,7 @@ inline void ParseOgreMaterialScript(const std::string& script, std::map<std::str
 {
     std::istringstream iss(script); std::string rawLine, curUnit, curAlias;
     int depth = 0, techIdx = -1, passIdx = -1, progDepth = -1;
-    bool inMat = false, pendingMat = false, inBlk = false, pTech = false, pPass = false, pProg = false, p0Tex = false, uEnv = false, uNonDiff = false;
+    bool inMat = false, pendingMat = false, inBlk = false, pTech = false, pPass = false, pProg = false, p0Tex = false, uEnv = false, uSpec = false, uNonDiff = false;
     MaterialInfo cur; std::unordered_set<std::string> seen;
     auto commit = [&]() { if (!cur.name.empty()) { std::string lk = LowerStr(cur.name); if (seen.insert(lk).second) out[lk] = cur; } };
 
@@ -431,7 +431,7 @@ inline void ParseOgreMaterialScript(const std::string& script, std::map<std::str
         if (isAbs || isReg)
         {
             size_t ni = isAbs ? 2 : 1;
-            cur = MaterialInfo(); curUnit.clear(); curAlias.clear(); uEnv = uNonDiff = false;
+            cur = MaterialInfo(); curUnit.clear(); curAlias.clear(); uEnv = uSpec = uNonDiff = false;
             techIdx = passIdx = progDepth = -1; pTech = pPass = pProg = p0Tex = false;
             cur.name = toks[ni];
             for (size_t ti = ni + 1; ti < toks.size(); ti++) if (toks[ti] == ":" && ti+1 < toks.size()) { cur.parentName = toks[ti+1]; break; }
@@ -447,29 +447,34 @@ inline void ParseOgreMaterialScript(const std::string& script, std::map<std::str
         if (inMat && depth == 3 && (kw == "vertex_program_ref" || kw == "fragment_program_ref" || kw == "shadow_caster_vertex_program_ref")) { cur.hasShader = true; pProg = true; }
         for (const auto& tk : toks) {
             if (tk == "{") { if (pendingMat) { inMat=true; pendingMat=false; } pTech=pPass=false; if (pProg) { progDepth=depth+1; pProg=false; } depth++; }
-            else if (tk == "}") { if (progDepth>0 && depth==progDepth) progDepth=-1; depth--; if (inMat && depth==2) { curUnit.clear(); curAlias.clear(); uEnv=uNonDiff=false; } if (inMat && depth<=0) { depth=0; commit(); inMat=false; } }
+            else if (tk == "}") { if (progDepth>0 && depth==progDepth) progDepth=-1; depth--; if (inMat && depth==2) { curUnit.clear(); curAlias.clear(); uEnv=uSpec=uNonDiff=false; } if (inMat && depth<=0) { depth=0; commit(); inMat=false; } }
         }
         if (!inMat || progDepth > 0) continue;
         if (kw == "set_texture_alias" && toks.size() >= 3) {
             std::string ak = LowerStr(toks[1]), av = toks[2]; cur.aliases[ak] = av;
             if ((!cur.diffuseAlias.empty() && ak == cur.diffuseAlias) || ((ak.find("diff")!=std::string::npos || ak.find("base")!=std::string::npos || ak.find("albedo")!=std::string::npos || ak.find("main")!=std::string::npos) && ak.find("spec")==std::string::npos && ak.find("norm")==std::string::npos && ak.find("bump")==std::string::npos && ak.find("ao")==std::string::npos))
             { cur.diffuseTex = av; cur.hasOwnDiffuseTex = true; }
+            if (ak.find("spec") != std::string::npos) { cur.specTex = av; cur.hasOwnSpecTex = true; }
             continue;
         }
         if (techIdx > 0 || (passIdx > 0 && (p0Tex || cur.hasOwnDiffuseTex))) continue;
         if (kw == "texture_unit") {
             curUnit = (toks.size()>=2 && toks[1]!="{") ? LowerStr(toks[1]) : ""; curAlias.clear();
             uEnv = (curUnit.find("env")!=std::string::npos || curUnit.find("cube")!=std::string::npos);
-            uNonDiff = uEnv || curUnit.find("spec")!=std::string::npos || curUnit.find("norm")!=std::string::npos || curUnit.find("bump")!=std::string::npos || curUnit.find("aomap")!=std::string::npos || curUnit=="ao";
+            uSpec = (curUnit.find("spec")!=std::string::npos);
+            uNonDiff = uEnv || uSpec || curUnit.find("norm")!=std::string::npos || curUnit.find("bump")!=std::string::npos || curUnit.find("aomap")!=std::string::npos || curUnit=="ao";
         } else if (kw == "texture_alias" && toks.size() >= 2) curAlias = LowerStr(toks[1]);
-        else if (kw == "cubic_texture" || kw == "env_map") uEnv = uNonDiff = true;
+        else if (kw == "cubic_texture" || kw == "env_map") { uEnv = uNonDiff = true; cur.hasEnvMap = true; }
         else if (kw == "scroll_anim" && toks.size() >= 3 && !uNonDiff) { cur.scrollU = (float)std::atof(toks[1].c_str()); cur.scrollV = (float)std::atof(toks[2].c_str()); }
         else if (kw == "texture" && toks.size() >= 2) {
             std::string tx = toks[1];
-            if (tx != "{" && !uEnv) {
+            if (tx != "{") {
                 auto ait = cur.aliases.find(LowerStr(tx)); if (ait != cur.aliases.end()) tx = ait->second;
-                bool isDU = !uNonDiff && (curUnit.empty() || curUnit.find("diff")!=std::string::npos || curUnit.find("base")!=std::string::npos || curUnit.find("albedo")!=std::string::npos || curUnit.find("col")!=std::string::npos);
-                if (cur.diffuseTex.empty() || isDU) { cur.diffuseTex = tx; cur.hasOwnDiffuseTex = true; if (!curAlias.empty()) cur.diffuseAlias = curAlias; if (passIdx==0) p0Tex = true; }
+                if (uSpec && cur.specTex.empty()) { cur.specTex = tx; cur.hasOwnSpecTex = true; }
+                if (!uEnv) {
+                    bool isDU = !uNonDiff && (curUnit.empty() || curUnit.find("diff")!=std::string::npos || curUnit.find("base")!=std::string::npos || curUnit.find("albedo")!=std::string::npos || curUnit.find("col")!=std::string::npos);
+                    if (cur.diffuseTex.empty() || isDU) { cur.diffuseTex = tx; cur.hasOwnDiffuseTex = true; if (!curAlias.empty()) cur.diffuseAlias = curAlias; if (passIdx==0) p0Tex = true; }
+                }
             }
         } else if (kw == "anim_texture" && toks.size() >= 3 && !uNonDiff) {
             bool nf = (toks.size()>=4 && !toks[2].empty() && std::isdigit((unsigned char)toks[2][0]) && toks[2].find('.')==std::string::npos);
@@ -487,6 +492,16 @@ inline void ParseOgreMaterialScript(const std::string& script, std::map<std::str
                     cur.da = (toks.size()>=5) ? std::max(0.0f, std::min(1.0f, (float)std::atof(toks[4].c_str()))) : 1.0f;
                     cur.hasDiffuse = cur.hasOwnDiffuseCol = true;
                 }
+            }
+        } else if (kw == "specular" && toks.size() >= 4) {
+            char* e1 = nullptr; float r = std::strtof(toks[1].c_str(), &e1);
+            if (e1 != toks[1].c_str()) {
+                cur.sr = std::max(0.0f, std::min(1.5f, r));
+                cur.sg = std::max(0.0f, std::min(1.5f, (float)std::atof(toks[2].c_str())));
+                cur.sb = std::max(0.0f, std::min(1.5f, (float)std::atof(toks[3].c_str())));
+                float sh = (toks.size() >= 6) ? (float)std::atof(toks[5].c_str()) : ((toks.size() >= 5) ? (float)std::atof(toks[4].c_str()) : 36.0f);
+                cur.shininess = std::max(4.0f, std::min(128.0f, sh > 1.0f ? sh : 36.0f));
+                cur.hasSpecular = cur.hasOwnSpecCol = ((cur.sr + cur.sg + cur.sb) > 0.05f);
             }
         } else if (kw == "emissive" && toks.size() >= 4 && LowerStr(toks[1]) != "vertexcolour" && LowerStr(toks[1]) != "vertexcolor") {
             char* e1 = nullptr; float r = std::strtof(toks[1].c_str(), &e1);
@@ -526,7 +541,10 @@ inline void ResolveMaterialNode(std::map<std::string, MaterialInfo>& mats, std::
             const MaterialInfo& p = pit->second;
             if (!m.hasOwnDiffuseTex && m.diffuseTex.empty()) { m.diffuseTex = p.diffuseTex; m.diffuseTexOn = p.diffuseTexOn; }
             if (m.diffuseAlias.empty()) m.diffuseAlias = p.diffuseAlias;
+            if (!m.hasOwnSpecTex && m.specTex.empty()) m.specTex = p.specTex;
             if (!m.hasOwnDiffuseCol && p.hasDiffuse) { m.dr = p.dr; m.dg = p.dg; m.db = p.db; m.da = p.da; m.hasDiffuse = true; }
+            if (!m.hasOwnSpecCol && p.hasSpecular) { m.sr = p.sr; m.sg = p.sg; m.sb = p.sb; m.shininess = p.shininess; m.hasSpecular = true; }
+            m.hasEnvMap = m.hasEnvMap || p.hasEnvMap;
             if (!m.hasEmissive && p.hasEmissive) { m.er = p.er; m.eg = p.eg; m.eb = p.eb; m.hasEmissive = true; }
             if (m.scrollU == 0 && m.scrollV == 0) { m.scrollU = p.scrollU; m.scrollV = p.scrollV; }
             if (!m.hasOwnBlend && !m.depthWriteExplicit) { m.transparent = p.transparent; m.depthWriteExplicit = p.depthWriteExplicit; m.depthWriteOn = p.depthWriteOn; }

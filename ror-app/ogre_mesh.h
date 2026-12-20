@@ -343,7 +343,8 @@ inline M3 EulerDegXYZ(float rxDeg, float ryDeg, float rzDeg)
 
 struct SubMatInfo
 {
-    unsigned texId = 0, texIdOn = 0, dmgTexId = 0;
+    unsigned texId = 0, texIdOn = 0, dmgTexId = 0, specTexId = 0;
+    float specStr = 0.0f, envStr = 0.0f, shininess = 36.0f;
     float cr = 1, cg = 1, cb = 1, ca = 1, scrollU = 0, scrollV = 0;
     bool hasEmissive = false, isRenderdash = false, alphaTest = false, transparent = false, doubleSided = false, vertexColor = false;
     int vcamIdx = -1, flareIdx = -1;
