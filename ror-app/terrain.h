@@ -1597,7 +1597,8 @@ inline bool PrepareTerrn2Map(const ModEntry& e, PreparedTerrain& out, std::strin
         {
             float rx = 0, ry = 0, rz = 0;
             ParseVec3Str(v, rx, ry, rz);
-            out.startYaw = (std::fabs(ry) > 1e-4f) ? ry : rx;
+            float sr = (std::fabs(ry) > 1e-4f) ? ry : rx;
+            out.startYaw = 180.0f - sr;
         }
         else if (k == "water") out.field.hasWater = (v == "1" || tex::LowerStr(v) == "true" || tex::LowerStr(v) == "yes");
         else if (k == "waterline") out.field.waterY = (float)std::atof(v.c_str());

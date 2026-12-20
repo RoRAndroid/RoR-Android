@@ -135,7 +135,7 @@ private:
         B_LIGHTS, B_BLINK, B_BEACON,
         B_DIFF_TOG, B_TCASE_4WD, B_TCASE_LO, B_LINK_HOOK, B_LINK_TIE, B_LINK_ROPE,
         B_MAP_TOG, B_MAP_ZOOM, B_CAM_CTR,
-        B_SET_INV_X, B_SET_INV_Y, B_SET_STEER, B_SET_SLOWMO, B_SET_CAM_MODE, B_SET_LANG, B_SET_MENUMUSIC, B_SET_DASH, B_SET_GFX, B_GFX_BACK, B_GFX_SCALE, B_GFX_DIST, B_GFX_SPLAT, B_GFX_LIGHTS, B_GFX_PART, B_GFX_MIRROR, B_GFX_REFL, B_SET_BGMODE, B_SET_AUTOUPD, B_SET_UPD_NOW, B_UPD_ACTION, B_SET_RADIAL, B_RAD_ACT, B_RAD_CAR, B_SET_HUD_EDIT, B_ELEV_UP, B_ELEV_DN, B_RUD_L, B_RUD_R, B_FLAPS, B_AIRBRAKE, B_REVERSER, B_AERO_IGN,
+        B_SET_INV_X, B_SET_INV_Y, B_SET_STEER, B_SET_SLOWMO, B_SET_CAM_MODE, B_SET_LANG, B_SET_MENUMUSIC, B_SET_DASH, B_SET_GFX, B_GFX_BACK, B_GFX_SCALE, B_GFX_DIST, B_GFX_SPLAT, B_GFX_LIGHTS, B_GFX_PART, B_GFX_MIRROR, B_GFX_REFL, B_GFX_SHADOW, B_SET_BGMODE, B_SET_AUTOUPD, B_SET_UPD_NOW, B_UPD_ACTION, B_SET_RADIAL, B_RAD_ACT, B_RAD_CAR, B_SET_HUD_EDIT, B_ELEV_UP, B_ELEV_DN, B_RUD_L, B_RUD_R, B_FLAPS, B_AIRBRAKE, B_REVERSER, B_AERO_IGN,
         B_HUD_PRESET, B_HUD_SZ_M, B_HUD_SZ_P, B_HUD_HIDE, B_HUD_RESET, B_HUD_DONE,
         B_MENU_TIME_TOG, B_TIME_M1H, B_TIME_P1H, B_TIME_DAY, B_TIME_DUSK, B_TIME_NIGHT, B_TIME_SPD, B_GFX_PRESET,
         B_HUD_COMPACT, B_DEL_CAR, B_PARK_TOG, B_CHAR_TOG, B_CHAR_JUMP,
@@ -158,6 +158,7 @@ private:
         HS_LEFT = 0, HS_RIGHT, HS_GAS, HS_BRAKE, HS_GEAR, HS_HAND, HS_HORN, HS_CLUTCH,
         HS_MENU, HS_RESET, HS_RESET_POS, HS_SLOWMO, HS_CAM, HS_CAM_CTR, HS_WIRE, HS_GRAB, HS_MAP, HS_CTRL, HS_CMD,
         HS_HUD_SPEEDO, HS_HUD_AERO_BAR, HS_HUD_AERO_PFD, HS_HUD_INFO, HS_HUD_CHAT,
+        HS_PARK,
         HS_COUNT
     };
     struct HudSlotCfg { bool custom = false; bool hidden = false; float cx = 0.5f, cy = 0.5f, scale = 1.0f; int colorIdx = 0; uint32_t hexColor = 0; };
@@ -192,12 +193,12 @@ private:
         int engineVolPct = 100;
         int impactVolPct = 100;
         bool langRu = false;
-        bool rorDashboard = true;
+        int dashMode = 2; // 0=COMPACT, 1=ANALOG, 2=COMBO
         bool radialHud = false;
         bool autoUpdate = true;
         int renderScalePct = 100;
         int gfxDistMode = 2; // 0=180m, 1=350m, 2=550m, 3=900m
-        bool gfxSplat = true, gfxLights = true, gfxParticles = true, gfxMirrors = true, gfxReflections = true;
+        bool gfxSplat = true, gfxLights = true, gfxParticles = true, gfxMirrors = true, gfxReflections = true, gfxShadows = true;
         bool spawnEngineOn = true;
         bool enableKeyboard = true;
         bool classicAutoGear = false;
@@ -295,6 +296,7 @@ private:
     void drawUiTexRot(unsigned texId, float cx, float cy, float w, float h, float angleDeg, float r = 1, float g = 1, float b = 1, float a = 1);
     void ensureDashAssets();
     void drawRorDashboard();
+    void drawComboDashboard();
     void updateRenderdashFBO(Actor& a);
     void updateVideoCamerasFBO(Actor& a);
     void stepAndDrawParticles(double dt);
@@ -335,6 +337,7 @@ private:
     void applyGfxPreset(int preset);
     void ensureSceneFbo(int w, int h);
     void drawSkyDome(const SkyState& sky, const float* P);
+    void renderVehicleShadowFBO(const SkyState& sky, const Actor& a, int restoreFbo, int restoreW, int restoreH);
     void drawWaterSurface(const SkyState& sky, float wx, float wz, float wy);
     void drawColoredTexBatch(const float* verts12, int vertCount, const uint16_t* idx, int idxCount, unsigned texId, bool emissive);
     void drawTexturedBatch(const float* verts, const uint16_t* idx, int idxCount, unsigned texId,
@@ -490,7 +493,10 @@ private:
     int locTerrSplat_ = 0, locTerrLayers_[5] = {0,0,0,0,0}, locTerrScales012_ = 0, locTerrScales34_ = 0;
     int locTerrHasSplat_ = 0, locTerrNumDet_ = 0, locTerrLightDir_ = -1, locTerrLightCol_ = -1, locTerrAmbCol_ = -1;
     int locTerrHeadPos_ = 0, locTerrHeadDir_ = 0, locTerrHeadRange_ = 0, locTerrHeadPow_ = 0, locTerrCamPos_ = -1, locTerrFogCol_ = -1, locTerrFogDist_ = -1;
-    int locSkyPos_ = 0, locSkyMvp_ = 0, locSkyTop_ = 0, locSkyHor_ = 0, locSkySunDir_ = 0, locSkySunCol_ = 0;
+    int locSkyPos_ = 0, locSkyMvp_ = 0, locSkyTop_ = 0, locSkyHor_ = 0, locSkySunDir_ = 0, locSkySunCol_ = 0, locSkyTime_ = -1;
+    unsigned progShadowCast_ = 0, progShadowRecv_ = 0, shadowFbo_ = 0, shadowTex_ = 0, shadowRbo_ = 0;
+    int locSCPos_ = 0, locSCMvp_ = 0, locSRPos_ = 0, locSRMvp_ = 0, locSRShMat_ = 0, locSRShTex_ = 0, locSRModel_ = 0;
+    float shadowMat_[16]{}; bool hasActiveShadow_ = false;
     int locWatPos_ = 0, locWatMvp_ = 0, locWatCam_ = 0, locWatTime_ = 0, locWatSunDir_ = 0, locWatSkyCol_ = 0, locWatLightCol_ = 0, locWatFogCol_ = 0, locWatFogDist_ = 0;
     std::vector<VisTerrSub> visOpaque_, visTransp_;
     std::vector<float> batchVerts_; std::vector<uint16_t> batchIdx_;
@@ -509,6 +515,8 @@ private:
         unsigned hlOff = 0, hlOn = 0, hbOff = 0, hbOn = 0, fogOff = 0, fogOn = 0;
         unsigned blLOff = 0, blLOn = 0, blROff = 0, blROn = 0;
         unsigned absOff = 0, absOn = 0, tcOff = 0, tcOn = 0, lockOff = 0, lockOn = 0;
+        unsigned digTacho4k = 0, digTacho8k = 0, autoGears = 0, turboGauge = 0;
+        unsigned sideOff = 0, sideOn = 0, cruiseOff = 0, cruiseOn = 0, clutchOff = 0, clutchOn = 0, lopressOff = 0, lopressOn = 0;
     } dash_;
     std::map<std::string, unsigned> localThumbs_;
     std::map<int, unsigned> repoThumbs_;

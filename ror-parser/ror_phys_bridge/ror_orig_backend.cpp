@@ -355,8 +355,8 @@ static void PlaceActorNodes(OrigActorHandle* h, const mini::TerrainField* tf,
 
     for (int i = 0; i < a->ar_num_nodes; i++) {
         Ogre::Vector3 p = h->restLocal[i];
-        float rx = p.x * cs - p.z * sn;
-        float rz = p.x * sn + p.z * cs;
+        float rx = p.x * cs + p.z * sn;
+        float rz = -p.x * sn + p.z * cs;
         a->ar_nodes[i].RelPosition = Ogre::Vector3(rx, p.y, rz);
         if (!a->ar_nodes[i].nd_no_ground_contact) {
             minY = std::min(minY, p.y);
@@ -808,7 +808,7 @@ void ResetActorInPlace(OrigActorHandle* h, mini::RigSim& sim) {
     RoR::Actor* a = h->actor.GetRef();
     mini::Stats st = sim.stats();
     float fx = -1.0f, fz = 0.0f; sim.forward(fx, fz);
-    float yawDeg = std::atan2(fx, fz) * 57.2957795f;
+    float yawDeg = std::atan2(fz, -fx) * 57.2957795f;
     for (int i = 0; i < a->ar_num_beams && i < (int)h->restL.size(); i++) {
         auto& b = a->ar_beams[i];
         b.L = h->restL[i]; b.strength = h->restStr[i];
