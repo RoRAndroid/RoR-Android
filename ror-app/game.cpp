@@ -5830,7 +5830,13 @@ void Game::schedulePhysicsAsync(double dt)
 
 void Game::syncActorsAfterPhysics()
 {
-    // SyncFromActor moved to syncActorsAfterPhysics() on main thread (thread-safe)
+    for (size_t ai = 0; ai < actors_.size(); ai++)
+    {
+        Actor& a = actors_[ai];
+        if (!a.unstable && !a.isRemote && !(isRepairActive() && (int)ai == activeActor_)) a.sim.syncFromOrig();
+        mini::Stats s = a.sim.stats();
+        if (!s.finite) a.unstable = true;
+    }
 }
 
 void Game::stepPhysics(double dt)
@@ -5871,13 +5877,6 @@ void Game::stepPhysics(double dt)
     }
     if (accum_ > (cfg_.autoSlowMo ? 0.05 : 0.15)) accum_ = 0;
     if (dt > 1e-4) rtFactor_ = rtFactor_ * 0.9 + 0.1 * (steps * mini::kPhysicsDt / dt);
-    for (size_t ai = 0; ai < actors_.size(); ai++)
-    {
-        Actor& a = actors_[ai];
-        if (!a.unstable && !a.isRemote && !(isRepairActive() && (int)ai == activeActor_)) a.sim.syncFromOrig();
-        mini::Stats s = a.sim.stats();
-        if (!s.finite) a.unstable = true;
-    }
 }
 
 void Game::drawButton(const Btn& b, bool pressed, bool active)
