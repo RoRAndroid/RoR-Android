@@ -413,6 +413,8 @@ public class NetHelper {
         if (base == null) base = act.getFilesDir();
         File d = new File(base, "saf_mods");
         if (!d.exists()) d.mkdirs();
+        File wpLocal = new File(d, "wallpapers");
+        if (!wpLocal.exists()) wpLocal.mkdirs();
         return d.getAbsolutePath();
     }
 
@@ -470,6 +472,16 @@ public class NetHelper {
     private static void syncTreeRecursive(Activity act, Uri treeUri, String docId, File dstDir, int depth, HashSet<String> seen) {
         if (depth > 2) return;
         if (!dstDir.exists()) dstDir.mkdirs();
+        if (depth == 0) {
+            try {
+                if (findSafChild(act, treeUri, docId, "wallpapers", true) == null) {
+                    Uri ru = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId);
+                    DocumentsContract.createDocument(act.getContentResolver(), ru, DocumentsContract.Document.MIME_TYPE_DIR, "wallpapers");
+                }
+            } catch (Throwable ignored) {}
+            File wpDst = new File(dstDir, "wallpapers");
+            if (!wpDst.exists()) wpDst.mkdirs();
+        }
         Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId);
         Cursor c = null;
         try {

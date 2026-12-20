@@ -1459,13 +1459,6 @@ void Game::drawTerrainSurface(const float* matMvp, const SkyState& sky, float he
         glUniform4f(locTexCol_,1,1,1,1); glUniform1f(locTexAlpha_,0); glUniform1f(locTexEmissive_,0);
         if (locTexUseVertCol_>=0) glUniform1f(locTexUseVertCol_,0); if (locTexUVScroll_>=0) glUniform2f(locTexUVScroll_,0,0);
         glUniform3fv(locTexLightDir_,1,sky.lightDir); glUniform3fv(locTexLightCol_,1,sky.lightCol); glUniform3fv(locTexAmbCol_,1,sky.ambCol);
-    if (cfg_.gfxReflections && progTexRefl_) {
-        glUseProgram(progTexRefl_);
-        glUniform3fv(locRLightDir_,1,sky.lightDir); glUniform3fv(locRLightCol_,1,sky.lightCol); glUniform3fv(locRAmbCol_,1,sky.ambCol);
-        glUniform3fv(locRCamPos_,1,camEye_); glUniform3fv(locRFogCol_,1,sky.fogCol); glUniform1f(locRFogDist_,sky.fogDist);
-        glUniform3fv(locRSkyTop_,1,sky.skyTop); glUniform3fv(locRSkyHor_,1,sky.skyHor); glUniform3fv(locRSunDir_,1,sky.sunDir);
-        glUseProgram(progTex_);
-    }
         glUniform3fv(locTexCamPos_,1,camEye_); glUniform3fv(locTexFogCol_,1,sky.fogCol); glUniform1f(locTexFogDist_,sky.fogDist);
         glUniform1f(locTexHeadPow_,headPow);
         glBindBuffer(GL_ARRAY_BUFFER, terrain_.vbo); glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, terrain_.ibo);
@@ -5747,16 +5740,29 @@ void Game::scanCustomWallpapers()
         for (const auto& e : wpDirs) if (e == p) return;
         wpDirs.push_back(p);
     };
+    auto endsWithStr = [](const std::string& s, const char* suf) {
+        size_t sl = std::strlen(suf);
+        return s.size() >= sl && s.compare(s.size() - sl, sl, suf) == 0;
+    };
     if (!writableModsDir_.empty()) {
         std::string p = writableModsDir_;
         size_t sl = p.find_last_of('/');
         std::string base = (sl != std::string::npos) ? p.substr(0, sl) : p;
+        mkdir((base + "/mods").c_str(), 0777);
+        std::string wdMods = base + "/mods/wallpapers";
+        mkdir(wdMods.c_str(), 0777);
+        addDir(wdMods);
         std::string wd = base + "/wallpapers";
         mkdir(wd.c_str(), 0777);
         addDir(wd);
     }
+    mkdir("/sdcard/RoR-Android/mods/wallpapers", 0777);
+    addDir("/sdcard/RoR-Android/mods/wallpapers");
     addDir("/sdcard/RoR-Android/wallpapers");
     for (const std::string& d : dirs_) {
+        if (endsWithStr(d, "/mods") || endsWithStr(d, "/saf_mods")) {
+            mkdir((d + "/wallpapers").c_str(), 0777);
+        }
         addDir(d + "/wallpapers");
         addDir(d + "/saf_mods/wallpapers");
     }
@@ -6515,14 +6521,15 @@ void Game::drawScene(double dt)
     if (cfg_.gfxLights) { cur.sim.computeHeadlightBeam(hPos,hDir,hRange,hPow); hPow*=sky.headBoost; }
     drawSkyDome(sky, P);
     glUseProgram(progTex_); glUniform3fv(locTexLightDir_,1,sky.lightDir); glUniform3fv(locTexLightCol_,1,sky.lightCol); glUniform3fv(locTexAmbCol_,1,sky.ambCol);
-    if (locTexSkyTop_>=0) glUniform3fv(locTexSkyTop_,1,sky.skyTop);
-    if (locTexSkyHor_>=0) glUniform3fv(locTexSkyHor_,1,sky.skyHor);
-    if (locTexSunDir_>=0) glUniform3fv(locTexSunDir_,1,sky.sunDir);
-    if (locTexReflEnable_>=0) glUniform1f(locTexReflEnable_, cfg_.gfxReflections ? 1.0f : 0.0f);
-    if (locTexHasSpec_>=0) glUniform1f(locTexHasSpec_, 0.0f);
-    if (locTexSpecParams_>=0) glUniform3f(locTexSpecParams_, 0.0f, 0.0f, 36.0f);
     glUniform3fv(locTexCamPos_,1,camEye_); glUniform3fv(locTexFogCol_,1,sky.fogCol); glUniform1f(locTexFogDist_,sky.fogDist); glUniform1f(locTexEmissive_,0);
     glUniform3fv(locTexHeadPos_,1,hPos); glUniform3fv(locTexHeadDir_,1,hDir); glUniform1f(locTexHeadRange_,hRange); glUniform1f(locTexHeadPow_,hPow);
+    if (cfg_.gfxReflections && progTexRefl_) {
+        glUseProgram(progTexRefl_);
+        glUniform3fv(locRLightDir_,1,sky.lightDir); glUniform3fv(locRLightCol_,1,sky.lightCol); glUniform3fv(locRAmbCol_,1,sky.ambCol);
+        glUniform3fv(locRCamPos_,1,camEye_); glUniform3fv(locRFogCol_,1,sky.fogCol); glUniform1f(locRFogDist_,sky.fogDist);
+        glUniform3fv(locRSkyTop_,1,sky.skyTop); glUniform3fv(locRSkyHor_,1,sky.skyHor); glUniform3fv(locRSunDir_,1,sky.sunDir);
+        glUseProgram(progTex_);
+    }
     glUseProgram(prog3d_); glUniform3fv(loc3AmbCol_,1,sky.ambCol); glUniform3fv(loc3CamPos_,1,camEye_); glUniform3fv(loc3FogCol_,1,sky.fogCol); glUniform1f(loc3FogDist_,sky.fogDist);
     glUniform3fv(loc3HeadPos_,1,hPos); glUniform3fv(loc3HeadDir_,1,hDir); glUniform1f(loc3HeadRange_,hRange); glUniform1f(loc3HeadPow_,hPow);
     glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LEQUAL);
