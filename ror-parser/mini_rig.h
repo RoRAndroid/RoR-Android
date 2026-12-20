@@ -231,6 +231,22 @@ struct TerrainField
         return sampleSurface(x, z, maxAboveTerrain);
     }
 
+    inline float sampleHeightOnly(float x, float z) const
+    {
+        if (!active || gridW < 2 || gridH < 2 || heights.empty()) return 0.0f;
+        float gx = x / worldX; if (gx < 0.0f) gx = 0.0f; else if (gx > 1.0f) gx = 1.0f;
+        float gz = z / worldZ; if (gz < 0.0f) gz = 0.0f; else if (gz > 1.0f) gz = 1.0f;
+        gx *= (float)(gridW - 1); gz *= (float)(gridH - 1);
+        int ix = (int)gx; if (ix > gridW - 2) ix = gridW - 2;
+        int iz = (int)gz; if (iz > gridH - 2) iz = gridH - 2;
+        float fx = gx - (float)ix, fz = gz - (float)iz;
+        const float* row0 = heights.data() + (size_t)iz * (size_t)gridW + (size_t)ix;
+        const float* row1 = row0 + gridW;
+        float h0 = row0[0] + (row0[1] - row0[0]) * fx;
+        float h1 = row1[0] + (row1[1] - row1[0]) * fx;
+        return h0 + (h1 - h0) * fz;
+    }
+
     void sample(float x, float z, float& outY, V3& outNorm) const
     {
         if (!active || gridW < 2 || gridH < 2 || heights.empty())

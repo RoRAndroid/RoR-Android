@@ -43,6 +43,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include <condition_variable>
 
 void PlatformLog(const char* msg);
 struct TextBarSpec
@@ -140,7 +141,7 @@ private:
         B_MENU_TIME_TOG, B_TIME_M1H, B_TIME_P1H, B_TIME_DAY, B_TIME_DUSK, B_TIME_NIGHT, B_TIME_SPD, B_GFX_PRESET,
         B_HUD_COMPACT, B_DEL_CAR, B_PARK_TOG, B_CHAR_TOG, B_CHAR_JUMP,
         B_SAVE_STATE, B_LOAD_STATE, B_OPEN_ORIG_GITHUB, B_TP_NEXT, B_MENU_BG_NEXT, B_OPEN_GITHUB,
-        B_SET_AUTOGEAR, B_SET_DBGHUD, B_SET_CHAR, B_SET_BGBTN, B_SET_REPODIR, B_PICK_SAF, B_SET_RACE_PENALTY, B_SET_IMPACT_VOL, B_SET_ENGINE_VOL,
+        B_SET_AUTOGEAR, B_SET_DBGHUD, B_SET_DBGBEAMS, B_SET_CHAR, B_SET_BGBTN, B_SET_REPODIR, B_PICK_SAF, B_SET_RACE_PENALTY, B_SET_IMPACT_VOL, B_SET_ENGINE_VOL,
         B_COL_BACK, B_COL_THEME, B_COL_TEXT, B_COL_TEXT_HEX, B_COL_RESET, B_HUD_COLOR, B_HUD_HEX,
         B_REP_FWD, B_REP_BACK, B_REP_LEFT, B_REP_RIGHT, B_REP_UP, B_REP_DN, B_REP_ROT_L, B_REP_ROT_R, B_REP_SNAP, B_REP_SPD, B_REP_SOFT, B_REP_LIVE, B_REP_DONE,
         B_COL_ST_BASE = 1450,
@@ -202,7 +203,8 @@ private:
         bool spawnEngineOn = true;
         bool enableKeyboard = true;
         bool classicAutoGear = false;
-        bool showHudDebug = true;
+        int hudFpsMode = 1; // 0=OFF, 1=FPS, 2=FPS+SLOW, 3=FPS+SLOW+P/G
+        bool showHudBeams = true;
         bool enableCharacter = true;
         bool showBgSwitchBtn = true;
         int menuBgMode = 0;
@@ -371,6 +373,11 @@ private:
     void line3(float x0, float y0, float z0, float x1, float y1, float z1, float r, float g, float b);
     void drawScene(double dt);
     void stepPhysics(double dt);
+    void startPhysThread();
+    void waitPhysics();
+    void stopPhysThread();
+    void schedulePhysicsAsync(double dt);
+    void syncActorsAfterPhysics();
     void deleteActiveActor();
     bool saveGameState();
     bool loadGameState();
@@ -568,6 +575,13 @@ private:
     double fpsAccum_ = 0.0;
     int fpsFrames_ = 0;
     float curFps_ = 0.0f;
+    double profPhysMs_ = 0.0, profSceneMs_ = 0.0;
+    std::thread physThread_;
+    std::mutex physMtx_;
+    std::condition_variable physCv_;
+    bool physThreadStarted_ = false, physHasJob_ = false, physBusy_ = false, physQuit_ = false;
+    bool physNeedsSync_ = false;
+    double physJobDt_ = 0.0, physJobMs_ = 0.0;
     float chaseYaw_ = 0, camYaw_ = 0, camPitch_ = 0.35f, camDist_ = 9.5f;
     bool manualSlowMo_ = false, camSmoothInit_ = false;
     float camSmoothPos_[3] = {0, 0, 0}, camSmoothLook_[3] = {0, 0, 0};

@@ -543,7 +543,9 @@ void Game::loadSettings()
             else if (k == "timeSpeed") cfg_.timeSpeed = std::max(0.f, std::min(3600.f, (float)std::atof(v.c_str())));
             else if (k == "gfxPreset") cfg_.gfxPreset = std::max(0, std::min(4, std::atoi(v.c_str())));
             else if (k == "classicAutoGear") cfg_.classicAutoGear = (v == "1");
-            else if (k == "showHudDebug") cfg_.showHudDebug = (v == "1");
+            else if (k == "showHudDebug") cfg_.hudFpsMode = (v == "1") ? 1 : 0;
+            else if (k == "hudFpsMode") cfg_.hudFpsMode = std::max(0, std::min(3, std::atoi(v.c_str())));
+            else if (k == "showHudBeams") cfg_.showHudBeams = (std::atoi(v.c_str()) != 0);
             else if (k == "enableCharacter") cfg_.enableCharacter = (v == "1");
             else if (k == "showBgBtn") cfg_.showBgSwitchBtn = (v == "1");
             else if (k == "repoUseModsDir") cfg_.repoUseModsDir = (v == "1");
@@ -635,7 +637,8 @@ void Game::saveSettings() const
           << "timeSpeed=" << cfg_.timeSpeed << "\n"
           << "gfxPreset=" << cfg_.gfxPreset << "\n"
           << "classicAutoGear=" << (cfg_.classicAutoGear ? 1 : 0) << "\n"
-          << "showHudDebug=" << (cfg_.showHudDebug ? 1 : 0) << "\n"
+          << "hudFpsMode=" << cfg_.hudFpsMode << "\n"
+          << "showHudBeams=" << (cfg_.showHudBeams ? 1 : 0) << "\n"
           << "enableCharacter=" << (cfg_.enableCharacter ? 1 : 0) << "\n"
           << "showBgBtn=" << (cfg_.showBgSwitchBtn ? 1 : 0) << "\n"
           << "repoUseModsDir=" << (cfg_.repoUseModsDir ? 1 : 0) << "\n"
@@ -815,11 +818,13 @@ void Game::gfxInit()
 
 Game::~Game()
 {
+    stopPhysThread();
     if (mapThread_.joinable()) mapThread_.join();
 }
 
 void Game::gfxLost()
 {
+    waitPhysics();
     gfxReady_ = false;
     whiteTex_ = 0; renderdashTex_ = 0; glowTex_ = 0; menuBgTex_ = 0; menuBgTried_ = false; bobTex_ = 0; bobVbo_ = 0; bobIbo_ = 0; font_.lostGL();
     dash_ = DashTexSet(); localThumbs_.clear(); repoThumbs_.clear();
@@ -3027,6 +3032,7 @@ void Game::rebuildPairCaches()
 
 void Game::startMapLoadAsync(int mapIdx)
 {
+    waitPhysics(); physNeedsSync_ = false;
     if (mapIdx < 0) { selectMap(-1); return; }
     if (mapLoading_.load() || mapUploading_) return;
     if (mapIdx >= (int)scan_.terrains.size()) return;
@@ -3451,6 +3457,7 @@ static const char* kGithubOrigUrl = "https://github.com/RigsOfRods/rigs-of-rods"
 
 void Game::performRepairReset(bool softOnly)
 {
+    waitPhysics(); physNeedsSync_ = false;
     if (actors_.empty()) return;
     Actor& act = actors_[activeActor_];
     if (!act.sim.stats().finite)
@@ -3595,6 +3602,7 @@ void Game::updateRepairMode(float dt)
 
 void Game::deleteActiveActor()
 {
+    waitPhysics(); physNeedsSync_ = false;
     if (actors_.empty()) return;
     int idx = std::max(0, std::min(activeActor_, (int)actors_.size() - 1));
     if (!actors_[idx].isRemote && actors_[idx].netStreamId) net_.unregisterStream(actors_[idx].netStreamId);
@@ -3658,6 +3666,7 @@ bool Game::saveGameState()
 
 bool Game::loadGameState()
 {
+    waitPhysics(); physNeedsSync_ = false;
     std::string dir = !writableTerrainsDir_.empty() ? writableTerrainsDir_ : (!writableModsDir_.empty() ? writableModsDir_ : (dirs_.empty() ? "." : dirs_[0]));
     std::ifstream f(dir + "/quicksave.rorsave");
     if (!f) { status_ = "No quicksave found"; return false; }
@@ -4443,7 +4452,7 @@ void Game::layout()
             }
             else
             {
-                float maxScroll = std::max(0.0f, (34 * rowH + 88 * sc_) - (listBottom - listTop));
+                float maxScroll = std::max(0.0f, (35 * rowH + 88 * sc_) - (listBottom - listTop));
                 scroll_ = std::min(std::max(scroll_, 0.0f), maxScroll);
                 float bw = 44 * sc_, bh2 = 25 * sc_, rx = W_ - m - bw * 2 - 12 * sc_;
                 auto addPair = [&](int idx, int idM, int idP) {
@@ -4473,30 +4482,32 @@ void Game::layout()
                 addToggle(11, B_SET_HUD_EDIT, ru ? "ИЗМЕНИТЬ" : "CUSTOMIZE");
                 addToggle(12, B_SET_BGBTN, cfg_.showBgSwitchBtn ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
                 { const char* bmL = (cfg_.menuBgMode==1) ? (ru?"СВОИ":"CUSTOM") : ((cfg_.menuBgMode==2) ? (ru?"ВСЕ":"ALL") : (ru?"ОФИЦ.":"ORIG")); addToggle(13, B_SET_BGMODE, bmL); }
-                addToggle(14, B_SET_DBGHUD, cfg_.showHudDebug ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
+                { static const char *fR[4] = {"ВЫКЛ", "FPS", "FPS+SLOW", "ВСЕ"}, *fE[4] = {"OFF", "FPS", "FPS+SLOW", "ALL"};
+                  addToggle(14, B_SET_DBGHUD, ru ? fR[cfg_.hudFpsMode & 3] : fE[cfg_.hudFpsMode & 3]); }
+                addToggle(15, B_SET_DBGBEAMS, cfg_.showHudBeams ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
                 // Controls
-                addToggle(15, B_SET_STEER, cfg_.steerMode == 0 ? (ru ? "ПЛАВН." : "DIRECT") : (cfg_.steerMode == 1 ? "ROR SPD" : "PHYS FFB"));
-                addToggle(16, B_SET_AUTOGEAR, cfg_.classicAutoGear ? (ru ? "1 КНОПКА" : "1-BTN") : "+ / -");
-                addToggle(17, B_SET_KBD, cfg_.enableKeyboard ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
-                addToggle(18, B_SET_BINDS, ru ? "НАСТРОИТЬ" : "VIEW / EDIT");
-                addToggle(19, B_SET_CHAR, cfg_.enableCharacter ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
+                addToggle(16, B_SET_STEER, cfg_.steerMode == 0 ? (ru ? "ПЛАВН." : "DIRECT") : (cfg_.steerMode == 1 ? "ROR SPD" : "PHYS FFB"));
+                addToggle(17, B_SET_AUTOGEAR, cfg_.classicAutoGear ? (ru ? "1 КНОПКА" : "1-BTN") : "+ / -");
+                addToggle(18, B_SET_KBD, cfg_.enableKeyboard ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
+                addToggle(19, B_SET_BINDS, ru ? "НАСТРОИТЬ" : "VIEW / EDIT");
+                addToggle(20, B_SET_CHAR, cfg_.enableCharacter ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
                 // Camera
-                addToggle(20, B_SET_CAM_MODE, cfg_.originalCam ? "ROR ORIG" : "CHASE");
-                addToggle(21, B_SET_INV_X, cfg_.camInvertX ? (ru ? "ИНВ." : "INVERT") : (ru ? "ОБЫЧН." : "NORMAL"));
-                addToggle(22, B_SET_INV_Y, cfg_.camInvertY ? (ru ? "ИНВ." : "INVERT") : (ru ? "ОБЫЧН." : "NORMAL"));
+                addToggle(21, B_SET_CAM_MODE, cfg_.originalCam ? "ROR ORIG" : "CHASE");
+                addToggle(22, B_SET_INV_X, cfg_.camInvertX ? (ru ? "ИНВ." : "INVERT") : (ru ? "ОБЫЧН." : "NORMAL"));
+                addToggle(23, B_SET_INV_Y, cfg_.camInvertY ? (ru ? "ИНВ." : "INVERT") : (ru ? "ОБЫЧН." : "NORMAL"));
                 // Physics & Gameplay
-                addToggle(23, B_SET_ENG_SPAWN, cfg_.spawnEngineOn ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
-                addToggle(24, B_SET_DRAG, cfg_.rorDrag ? "ROR" : "AREA");
-                addToggle(25, B_SET_SLOWMO, cfg_.autoSlowMo ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
-                addToggle(26, B_SET_OBS, cfg_.enableCourse ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
-                addToggle(27, B_SET_RACE_PENALTY, cfg_.raceResetPenalty ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
+                addToggle(24, B_SET_ENG_SPAWN, cfg_.spawnEngineOn ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
+                addToggle(25, B_SET_DRAG, cfg_.rorDrag ? "ROR" : "AREA");
+                addToggle(26, B_SET_SLOWMO, cfg_.autoSlowMo ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
+                addToggle(27, B_SET_OBS, cfg_.enableCourse ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
+                addToggle(28, B_SET_RACE_PENALTY, cfg_.raceResetPenalty ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
                 // Storage & Updates
-                addToggle(28, B_SET_REPODIR, cfg_.repoUseModsDir ? (ru ? "ПАПКА" : "MODS") : (ru ? "КЭШ" : "CACHE"));
-                addToggle(29, B_PICK_SAF, ru ? "ВЫБРАТЬ" : "SELECT");
-                addToggle(30, B_SET_AUTOUPD, cfg_.autoUpdate ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
-                addToggle(31, B_SET_UPD_NOW, updater_.state() == upd::AppUpdater::ST_READY ? (ru ? "УСТАН." : "INSTALL") : (updater_.state() == upd::AppUpdater::ST_AVAILABLE ? (ru ? "СКАЧАТЬ" : "DOWNLOAD") : ((updater_.state() == upd::AppUpdater::ST_CHECKING || updater_.state() == upd::AppUpdater::ST_DOWNLOADING) ? "..." : (ru ? "ПРОВЕРИТЬ" : "CHECK"))));
-                addToggle(32, B_OPEN_GITHUB, "PORT");
-                addToggle(33, B_OPEN_ORIG_GITHUB, "ORIG");
+                addToggle(29, B_SET_REPODIR, cfg_.repoUseModsDir ? (ru ? "ПАПКА" : "MODS") : (ru ? "КЭШ" : "CACHE"));
+                addToggle(30, B_PICK_SAF, ru ? "ВЫБРАТЬ" : "SELECT");
+                addToggle(31, B_SET_AUTOUPD, cfg_.autoUpdate ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
+                addToggle(32, B_SET_UPD_NOW, updater_.state() == upd::AppUpdater::ST_READY ? (ru ? "УСТАН." : "INSTALL") : (updater_.state() == upd::AppUpdater::ST_AVAILABLE ? (ru ? "СКАЧАТЬ" : "DOWNLOAD") : ((updater_.state() == upd::AppUpdater::ST_CHECKING || updater_.state() == upd::AppUpdater::ST_DOWNLOADING) ? "..." : (ru ? "ПРОВЕРИТЬ" : "CHECK"))));
+                addToggle(33, B_OPEN_GITHUB, "PORT");
+                addToggle(34, B_OPEN_ORIG_GITHUB, "ORIG");
             }
         }
     }
@@ -4504,6 +4515,8 @@ void Game::layout()
 
 void Game::buttonPressed(int id)
 {
+    waitPhysics();
+    if (physNeedsSync_) { syncActorsAfterPhysics(); physNeedsSync_ = false; }
     switch (id)
     {
     case B_GEAR:
@@ -4878,7 +4891,8 @@ void Game::buttonPressed(int id)
     case B_OPEN_GITHUB: PlatformOpenUrl(kGithubPortUrl); break;
     case B_OPEN_ORIG_GITHUB: PlatformOpenUrl(kGithubOrigUrl); break;
     case B_SET_AUTOGEAR: cfg_.classicAutoGear = !cfg_.classicAutoGear; saveSettings(); break;
-    case B_SET_DBGHUD: cfg_.showHudDebug = !cfg_.showHudDebug; saveSettings(); break;
+    case B_SET_DBGHUD: cfg_.hudFpsMode = (cfg_.hudFpsMode + 1) % 4; saveSettings(); break;
+    case B_SET_DBGBEAMS: cfg_.showHudBeams = !cfg_.showHudBeams; saveSettings(); break;
     case B_SET_CHAR: cfg_.enableCharacter = !cfg_.enableCharacter; if (!cfg_.enableCharacter) onFoot_ = false; saveSettings(); break;
     case B_SET_BGBTN: cfg_.showBgSwitchBtn = !cfg_.showBgSwitchBtn; saveSettings(); break;
     case B_SET_REPODIR: cfg_.repoUseModsDir = !cfg_.repoUseModsDir; saveSettings(); break;
@@ -5732,6 +5746,93 @@ void Game::updateControls()
     }
 }
 
+void Game::startPhysThread()
+{
+    if (physThreadStarted_) return;
+    physThreadStarted_ = true;
+    physQuit_ = false;
+    physThread_ = std::thread([this]() {
+        while (true) {
+            double dtJob = 0.0;
+            {
+                std::unique_lock<std::mutex> lk(physMtx_);
+                physCv_.wait(lk, [this]() { return physHasJob_ || physQuit_; });
+                if (physQuit_) return;
+                dtJob = physJobDt_;
+                physHasJob_ = false;
+                physBusy_ = true;
+            }
+            double t0 = nowSec();
+            stepPhysics(dtJob);
+            double ms = (nowSec() - t0) * 1000.0;
+            {
+                std::lock_guard<std::mutex> lk(physMtx_);
+                physJobMs_ = ms;
+                physBusy_ = false;
+            }
+            physCv_.notify_all();
+        }
+    });
+}
+
+void Game::waitPhysics()
+{
+    if (!physThreadStarted_) return;
+    {
+        std::unique_lock<std::mutex> lk(physMtx_);
+        physCv_.wait(lk, [this]() { return !physHasJob_ && !physBusy_; });
+        if (physJobMs_ > 0.0) {
+            profPhysMs_ = profPhysMs_ * 0.90 + physJobMs_ * 0.10;
+            physJobMs_ = 0.0;
+        }
+    }
+}
+
+void Game::stopPhysThread()
+{
+    if (!physThreadStarted_) return;
+    {
+        std::lock_guard<std::mutex> lk(physMtx_);
+        physQuit_ = true;
+        physHasJob_ = false;
+    }
+    physCv_.notify_all();
+    if (physThread_.joinable()) physThread_.join();
+    physThreadStarted_ = false;
+    physBusy_ = false;
+    physNeedsSync_ = false;
+}
+
+void Game::schedulePhysicsAsync(double dt)
+{
+    if (actors_.empty()) return;
+    bool allOrig = true;
+    for (const Actor& a : actors_) {
+        if (!a.isRemote && !a.unstable && !a.sim.usingOrig()) { allOrig = false; break; }
+    }
+    if (!allOrig) {
+        double tp0 = nowSec();
+        stepPhysics(dt);
+        syncActorsAfterPhysics();
+        profPhysMs_ = profPhysMs_ * 0.90 + ((nowSec() - tp0) * 1000.0) * 0.10;
+        physNeedsSync_ = false;
+        return;
+    }
+    startPhysThread();
+    {
+        std::lock_guard<std::mutex> lk(physMtx_);
+        physJobDt_ = dt;
+        physHasJob_ = true;
+        physNeedsSync_ = true;
+    }
+    physCv_.notify_one();
+}
+
+void Game::syncActorsAfterPhysics()
+{
+    // SyncFromActor moved to syncActorsAfterPhysics() on main thread (thread-safe)
+}
+
 void Game::stepPhysics(double dt)
 {
     if (actors_.empty()) return;
@@ -5766,7 +5867,7 @@ void Game::stepPhysics(double dt)
 
         accum_ -= mini::kPhysicsDt;
         steps++;
-        if ((steps & 7) == 0 && nowSec() - t0 > (cfg_.autoSlowMo ? 0.014 : 0.100)) break;
+        if (cfg_.autoSlowMo ? (nowSec() - t0 > 0.014 || steps >= 48) : (nowSec() - t0 > 0.100)) { if (cfg_.autoSlowMo) accum_ = 0.0; break; }
     }
     if (accum_ > (cfg_.autoSlowMo ? 0.05 : 0.15)) accum_ = 0;
     if (dt > 1e-4) rtFactor_ = rtFactor_ * 0.9 + 0.1 * (steps * mini::kPhysicsDt / dt);
@@ -5954,7 +6055,7 @@ void Game::drawSettingsTab(float listTop, float listBottom, float m)
         return;
     }
 
-    float contentH = 34.0f * rowH + 88 * sc_, viewH = std::max(1.0f, listBottom - listTop);
+    float contentH = 35.0f * rowH + 88 * sc_, viewH = std::max(1.0f, listBottom - listTop);
     float maxScroll = std::max(0.0f, contentH - viewH);
     scroll_ = std::min(std::max(scroll_, 0.0f), maxScroll);
 
@@ -5986,33 +6087,35 @@ void Game::drawSettingsTab(float listTop, float listBottom, float m)
         else std::snprintf(bmVal, sizeof(bmVal), "%s (23)", ru ? "Официальные" : "Official");
         drawRow(listTop, 13, ru ? "Обои меню (wallpapers/)" : "Menu Wallpapers", bmVal);
     }
-    drawRow(listTop, 14, ru ? "Дебаг HUD (FPS / бимы)" : "HUD Debug (FPS / Beams)", cfg_.showHudDebug ? (ru ? "Показать" : "Visible") : (ru ? "Скрыть" : "Hidden"));
+    { static const char *fR[4] = {"Выкл", "Только FPS", "FPS + Slow-Mo", "FPS + Slow-Mo + P/G"}, *fE[4] = {"Off", "FPS Only", "FPS + Slow-Mo", "FPS + Slow-Mo + P/G"};
+      drawRow(listTop, 14, ru ? "Инфо FPS / нагрузка" : "FPS & Perf Info", ru ? fR[cfg_.hudFpsMode & 3] : fE[cfg_.hudFpsMode & 3]); }
+    drawRow(listTop, 15, ru ? "Сломанные бимы" : "Broken Beams HUD", cfg_.showHudBeams ? (ru ? "Показать" : "Visible") : (ru ? "Скрыть" : "Hidden"));
     // Controls
-    drawRow(listTop, 15, ru ? "Режим руля" : "Steering Mode", cfg_.steerMode == 0 ? (ru ? "Плавный" : "Direct") : (cfg_.steerMode == 1 ? (ru ? "От скорости RoR" : "RoR Speed") : (ru ? "Физика FFB" : "Physics FFB")));
-    drawRow(listTop, 16, ru ? "Переключение автомата" : "Auto Gear Buttons", cfg_.classicAutoGear ? (ru ? "Классика (D/N/R)" : "Classic (1-Btn)") : (ru ? "Кнопки +/-" : "+/- Buttons"));
-    drawRow(listTop, 17, ru ? "Клавиатура" : "Keyboard Controls", cfg_.enableKeyboard ? (ru ? "Вкл" : "Enabled") : (ru ? "Выкл" : "Disabled"));
-    drawRow(listTop, 18, ru ? "Клавиши управления" : "Key Bindings", ru ? "Настроить" : "Customize");
-    drawRow(listTop, 19, ru ? "Персонаж (Боб)" : "Character (Bob)", cfg_.enableCharacter ? (ru ? "Вкл" : "Enabled") : (ru ? "Выкл" : "Disabled"));
+    drawRow(listTop, 16, ru ? "Режим руля" : "Steering Mode", cfg_.steerMode == 0 ? (ru ? "Плавный" : "Direct") : (cfg_.steerMode == 1 ? (ru ? "От скорости RoR" : "RoR Speed") : (ru ? "Физика FFB" : "Physics FFB")));
+    drawRow(listTop, 17, ru ? "Переключение автомата" : "Auto Gear Buttons", cfg_.classicAutoGear ? (ru ? "Классика (D/N/R)" : "Classic (1-Btn)") : (ru ? "Кнопки +/-" : "+/- Buttons"));
+    drawRow(listTop, 18, ru ? "Клавиатура" : "Keyboard Controls", cfg_.enableKeyboard ? (ru ? "Вкл" : "Enabled") : (ru ? "Выкл" : "Disabled"));
+    drawRow(listTop, 19, ru ? "Клавиши управления" : "Key Bindings", ru ? "Настроить" : "Customize");
+    drawRow(listTop, 20, ru ? "Персонаж (Боб)" : "Character (Bob)", cfg_.enableCharacter ? (ru ? "Вкл" : "Enabled") : (ru ? "Выкл" : "Disabled"));
     // Camera
-    drawRow(listTop, 20, ru ? "Режим камеры" : "Camera Style", cfg_.originalCam ? (ru ? "Оригинал RoR" : "Original RoR") : (ru ? "Порт Chase" : "Port Chase"));
-    drawRow(listTop, 21, ru ? "Инверсия камеры X" : "Camera Invert X", cfg_.camInvertX ? (ru ? "Да" : "Inverted") : (ru ? "Нет" : "Normal"));
-    drawRow(listTop, 22, ru ? "Инверсия камеры Y" : "Camera Invert Y", cfg_.camInvertY ? (ru ? "Да" : "Inverted") : (ru ? "Нет" : "Normal"));
+    drawRow(listTop, 21, ru ? "Режим камеры" : "Camera Style", cfg_.originalCam ? (ru ? "Оригинал RoR" : "Original RoR") : (ru ? "Порт Chase" : "Port Chase"));
+    drawRow(listTop, 22, ru ? "Инверсия камеры X" : "Camera Invert X", cfg_.camInvertX ? (ru ? "Да" : "Inverted") : (ru ? "Нет" : "Normal"));
+    drawRow(listTop, 23, ru ? "Инверсия камеры Y" : "Camera Invert Y", cfg_.camInvertY ? (ru ? "Да" : "Inverted") : (ru ? "Нет" : "Normal"));
     // Physics & Gameplay
-    drawRow(listTop, 23, ru ? "Мотор при спавне" : "Engine On Spawn", cfg_.spawnEngineOn ? (ru ? "Заведён" : "Running") : (ru ? "Заглушён" : "Off"));
-    drawRow(listTop, 24, ru ? "Аэродинамика" : "Air Drag Model", cfg_.rorDrag ? (ru ? "Классика RoR" : "RoR Classic") : (ru ? "Реалистичная" : "Realistic"));
-    drawRow(listTop, 25, ru ? "Авто Slow-Motion" : "Auto Slow-Motion", cfg_.autoSlowMo ? (ru ? "Вкл" : "On") : (ru ? "Выкл (1x)" : "Off (1x)"));
-    drawRow(listTop, 26, ru ? "Ящики и трамплин" : "Arena Crates & Ramp", cfg_.enableCourse ? (ru ? "Вкл" : "Enabled") : (ru ? "Выкл" : "Disabled"));
-    drawRow(listTop, 27, ru ? "Штраф за сброс (гонка)" : "Race Reset Penalty", cfg_.raceResetPenalty ? (ru ? "Отмена гонки" : "Cancel Race") : (ru ? "Выкл" : "Off"));
+    drawRow(listTop, 24, ru ? "Мотор при спавне" : "Engine On Spawn", cfg_.spawnEngineOn ? (ru ? "Заведён" : "Running") : (ru ? "Заглушён" : "Off"));
+    drawRow(listTop, 25, ru ? "Аэродинамика" : "Air Drag Model", cfg_.rorDrag ? (ru ? "Классика RoR" : "RoR Classic") : (ru ? "Реалистичная" : "Realistic"));
+    drawRow(listTop, 26, ru ? "Авто Slow-Motion" : "Auto Slow-Motion", cfg_.autoSlowMo ? (ru ? "Вкл" : "On") : (ru ? "Выкл (1x)" : "Off (1x)"));
+    drawRow(listTop, 27, ru ? "Ящики и трамплин" : "Arena Crates & Ramp", cfg_.enableCourse ? (ru ? "Вкл" : "Enabled") : (ru ? "Выкл" : "Disabled"));
+    drawRow(listTop, 28, ru ? "Штраф за сброс (гонка)" : "Race Reset Penalty", cfg_.raceResetPenalty ? (ru ? "Отмена гонки" : "Cancel Race") : (ru ? "Выкл" : "Off"));
     // Storage & Updates
-    drawRow(listTop, 28, ru ? "Папка загрузок репо" : "Repo Download Folder", cfg_.repoUseModsDir ? (ru ? "Папка модов/SAF" : "Mods / SAF Folder") : (ru ? "Кэш приложения" : "App Cache"));
-    drawRow(listTop, 29, ru ? "Выбрать SAF папку модов" : "Pick SAF Mods Folder", storageOk ? (ru ? "Выбрана" : "Active") : (ru ? "Выбрать" : "Pick"));
-    drawRow(listTop, 30, ru ? "Автопроверка обновлений" : "Auto-Check Updates", cfg_.autoUpdate ? (ru ? "При запуске" : "On Startup") : (ru ? "Откл" : "Off"));
+    drawRow(listTop, 29, ru ? "Папка загрузок репо" : "Repo Download Folder", cfg_.repoUseModsDir ? (ru ? "Папка модов/SAF" : "Mods / SAF Folder") : (ru ? "Кэш приложения" : "App Cache"));
+    drawRow(listTop, 30, ru ? "Выбрать SAF папку модов" : "Pick SAF Mods Folder", storageOk ? (ru ? "Выбрана" : "Active") : (ru ? "Выбрать" : "Pick"));
+    drawRow(listTop, 31, ru ? "Автопроверка обновлений" : "Auto-Check Updates", cfg_.autoUpdate ? (ru ? "При запуске" : "On Startup") : (ru ? "Откл" : "Off"));
     std::string uVal = updater_.msg().empty() ? (std::string("v") + APP_VER_NAME) : updater_.msg();
-    drawRow(listTop, 31, ru ? "Обновление (GitHub)" : "App Update (GitHub)", uVal.c_str());
-    drawRow(listTop, 32, ru ? "GitHub нашего порта (GPLv3)" : "Port GitHub (GPLv3)", "RoRAndroid/RoR-Android");
-    drawRow(listTop, 33, ru ? "GitHub оригинала RoR (GPLv3)" : "Original RoR GitHub (GPLv3)", "RigsOfRods/rigs-of-rods");
+    drawRow(listTop, 32, ru ? "Обновление (GitHub)" : "App Update (GitHub)", uVal.c_str());
+    drawRow(listTop, 33, ru ? "GitHub нашего порта (GPLv3)" : "Port GitHub (GPLv3)", "RoRAndroid/RoR-Android");
+    drawRow(listTop, 34, ru ? "GitHub оригинала RoR (GPLv3)" : "Original RoR GitHub (GPLv3)", "RigsOfRods/rigs-of-rods");
 
-    float py = listTop + 34 * rowH + 6 * sc_ - scroll_;
+    float py = listTop + 35 * rowH + 6 * sc_ - scroll_;
     if (py >= listTop && py + 50 * sc_ <= listBottom)
     {
         text(m, py, TrStr(ru, "Button Preview:", "Предпросмотр кнопки:"), 1.35f * sc_, 0.75f, 0.85f, 0.95f);
@@ -6595,6 +6698,7 @@ void Game::syncLocalNetStreams()
 
 void Game::pollNetwork()
 {
+    waitPhysics();
     net_.pollServerList();
     std::vector<rornet::NetEvent> evs;
     net_.popEvents(evs);
@@ -7459,7 +7563,7 @@ void Game::drawRadialMenu()
 
 void Game::drawDrive(double dt)
 {
-    if (actors_.empty()) { state_ = MENU; sound_.setDriveActive(false); return; }
+    if (actors_.empty()) { waitPhysics(); physNeedsSync_ = false; state_ = MENU; sound_.setDriveActive(false); return; }
     if (mapLoading_.load() || mapUploading_)
     {
         sound_.setDriveActive(false);
@@ -7469,10 +7573,15 @@ void Game::drawDrive(double dt)
         text((W_ - textWidth(lb, 2.0f * sc_)) * 0.5f, H_ * 0.45f, lb, 2.0f * sc_, 0.85f, 0.96f, 1.0f);
         return;
     }
+    waitPhysics();
+    if (physNeedsSync_) { syncActorsAfterPhysics(); physNeedsSync_ = false; }
     updateControls();
     updateRepairMode((float)dt);
-    stepPhysics(dt);
+    schedulePhysicsAsync(dt);
+    double tp1 = nowSec();
     drawScene(dt);
+    double tp2 = nowSec();
+    profSceneMs_ = profSceneMs_ * 0.90 + ((tp2 - tp1) * 1000.0) * 0.10;
     updateAudio(dt);
 
     const Actor& cur = actors_[activeActor_];
@@ -7512,17 +7621,22 @@ void Game::drawDrive(double dt)
     float rightEdge = W_ - m - 92 * sc_;
     {
         float rxOff = rightEdge;
-        if (cfg_.showHudDebug && camMode_ == CAM_CINE)
+        if (cfg_.hudFpsMode > 0 && camMode_ == CAM_CINE)
         {
             std::snprintf(b, sizeof(b), "FOV %.0f", cfg_.fov1stDeg);
             float fw = textWidth(b, 1.25f * sc_);
             rxOff -= fw + 8 * sc_;
             text(rxOff + 8 * sc_, m + 9 * sc_, b, 1.25f * sc_, 0.65f, 0.88f, 0.96f);
         }
-        if (cfg_.showHudDebug && curFps_ > 0.5f)
+        if (cfg_.hudFpsMode >= 1 && curFps_ > 0.5f)
         {
-            if (cfg_.fpsLimit > 0) std::snprintf(b, sizeof(b), "%.0f/%d FPS", curFps_, cfg_.fpsLimit);
-            else std::snprintf(b, sizeof(b), "%.0f FPS", curFps_);
+            if (cfg_.hudFpsMode >= 3) {
+                if (cfg_.fpsLimit > 0) std::snprintf(b, sizeof(b), "%.0f/%d FPS P:%.1f G:%.1f", curFps_, cfg_.fpsLimit, profPhysMs_, profSceneMs_);
+                else std::snprintf(b, sizeof(b), "%.0f FPS P:%.1f G:%.1f", curFps_, profPhysMs_, profSceneMs_);
+            } else {
+                if (cfg_.fpsLimit > 0) std::snprintf(b, sizeof(b), "%.0f/%d FPS", curFps_, cfg_.fpsLimit);
+                else std::snprintf(b, sizeof(b), "%.0f FPS", curFps_);
+            }
             float fpsW = textWidth(b, 1.20f * sc_);
             rxOff -= fpsW + 8 * sc_;
             text(rxOff + 8 * sc_, m + 9 * sc_, b, 1.20f * sc_, 0.72f, 0.86f, 0.95f);
@@ -7631,7 +7745,7 @@ void Game::drawDrive(double dt)
         text(hx + hs + 6*sc_*pk, hcy + 3*sc_*pk, lb, 1.0f*sc_*pk, vsiMs < -5.0f ? 1.0f : 0.72f, vsiMs < -5.0f ? 0.42f : 0.92f, 0.75f);
         }
     }
-    if (cfg_.showHudDebug && cur.sim.brokenBeams() > 0)
+    if (cfg_.showHudBeams && cur.sim.brokenBeams() > 0)
     {
         std::snprintf(b, sizeof(b), "damage: %d beams broken", cur.sim.brokenBeams());
         float dw = textWidth(b, 1.15f * sc_);
@@ -7670,7 +7784,7 @@ void Game::drawDrive(double dt)
         }
     }
 
-    if (cfg_.showHudDebug && rtFactor_ < 0.95)
+    if (cfg_.hudFpsMode >= 2 && rtFactor_ < 0.95)
     {
         std::snprintf(b, sizeof(b), "slow motion x%.2f", rtFactor_);
         text(std::max(W_ * 0.52f, (W_ - textWidth(b, 1.20f * sc_)) * 0.5f), m + 34 * sc_, b, 1.20f * sc_, 1, 0.8f, 0.3f);
@@ -8046,8 +8160,11 @@ void Game::frame(double dt)
             }
         }
     }
+    if (state_ != DRIVE || editHudMode_) { waitPhysics(); if (physNeedsSync_) { syncActorsAfterPhysics(); physNeedsSync_ = false; } }
     netClockSec_ += dt;
     pollNetwork();
+    if (pendingClearCars_ && !mapLoading_.load() && !mapUploading_)
+waitPhysics(); physNeedsSync_ = false;
     if (pendingClearCars_ && !mapLoading_.load() && !mapUploading_)
     {
         pendingClearCars_ = false;

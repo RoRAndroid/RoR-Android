@@ -837,34 +837,53 @@ struct FlexRuntime
 
     void update(const std::vector<mini::RigSim::N>& nodes, const std::vector<uint8_t>* nodeContacts = nullptr)
     {
+        const auto* nd = nodes.data();
+        const size_t ncSz = nodeContacts ? nodeContacts->size() : 0;
+        const uint8_t* ncPtr = ncSz ? nodeContacts->data() : nullptr;
         for (FlexSubRuntime& fs : subs)
         {
-            for (size_t i = 0; i < fs.locs.size(); i++)
+            const size_t cnt = fs.locs.size();
+            const auto* lp = fs.locs.data();
+            float* dp = fs.dynVerts.data();
+            const bool hasDmg = (fs.mat.dmgTexId != 0);
+            uint8_t* dmgP = nullptr;
+            if (hasDmg) {
+                if (fs.damaged.size() != cnt) fs.damaged.assign(cnt, 0);
+                dmgP = fs.damaged.data();
+            }
+            for (size_t i = 0; i < cnt; i++, dp += 12)
             {
-                const auto& l = fs.locs[i];
-                mini::V3 p, n;
+                const auto& l = lp[i];
+                const mini::V3& rp = nd[l.ref].pos;
                 if (!l.rigid)
                 {
-                    mini::V3 dx = nodes[l.nx].pos - nodes[l.ref].pos;
-                    mini::V3 dy = nodes[l.ny].pos - nodes[l.ref].pos;
-                    mini::V3 dz = mini::norm(mini::cross(dx, dy));
-                    p = nodes[l.ref].pos + dx * l.lc.x + dy * l.lc.y + dz * l.lc.z;
-                    n = mini::norm(dx * l.ln.x + dy * l.ln.y + dz * l.ln.z);
+                    const mini::V3& xp = nd[l.nx].pos;
+                    const mini::V3& yp = nd[l.ny].pos;
+                    float dx0 = xp.x - rp.x, dx1 = xp.y - rp.y, dx2 = xp.z - rp.z;
+                    float dy0 = yp.x - rp.x, dy1 = yp.y - rp.y, dy2 = yp.z - rp.z;
+                    float dz0 = dx1 * dy2 - dx2 * dy1, dz1 = dx2 * dy0 - dx0 * dy2, dz2 = dx0 * dy1 - dx1 * dy0;
+                    float zl2 = dz0 * dz0 + dz1 * dz1 + dz2 * dz2;
+                    float iz = (zl2 > 1e-12f) ? (1.0f / std::sqrt(zl2)) : 0.0f;
+                    dz0 *= iz; dz1 *= iz; dz2 *= iz;
+                    dp[0] = rp.x + dx0 * l.lc.x + dy0 * l.lc.y + dz0 * l.lc.z;
+                    dp[1] = rp.y + dx1 * l.lc.x + dy1 * l.lc.y + dz1 * l.lc.z;
+                    dp[2] = rp.z + dx2 * l.lc.x + dy2 * l.lc.y + dz2 * l.lc.z;
+                    float n0 = dx0 * l.ln.x + dy0 * l.ln.y + dz0 * l.ln.z;
+                    float n1 = dx1 * l.ln.x + dy1 * l.ln.y + dz1 * l.ln.z;
+                    float n2 = dx2 * l.ln.x + dy2 * l.ln.y + dz2 * l.ln.z;
+                    float nl2 = n0 * n0 + n1 * n1 + n2 * n2;
+                    float inl = (nl2 > 1e-12f) ? (1.0f / std::sqrt(nl2)) : 0.0f;
+                    dp[3] = n0 * inl; dp[4] = n1 * inl; dp[5] = n2 * inl;
                 }
                 else
                 {
-                    p = nodes[l.ref].pos + l.lc;
-                    n = l.ln;
+                    dp[0] = rp.x + l.lc.x; dp[1] = rp.y + l.lc.y; dp[2] = rp.z + l.lc.z;
+                    dp[3] = l.ln.x; dp[4] = l.ln.y; dp[5] = l.ln.z;
                 }
-                float* d = &fs.dynVerts[i * 12];
-                d[0] = p.x; d[1] = p.y; d[2] = p.z;
-                d[3] = n.x; d[4] = n.y; d[5] = n.z;
-                if (fs.mat.dmgTexId)
+                if (hasDmg)
                 {
-                    if (fs.damaged.size() != fs.locs.size()) fs.damaged.assign(fs.locs.size(), 0);
-                    if (nodeContacts && (size_t)l.ref < nodeContacts->size() && !fs.damaged[i] && (*nodeContacts)[l.ref])
-                        fs.damaged[i] = 1;
-                    d[11] = fs.damaged[i] ? 1.0f : 0.0f;
+                    if (ncPtr && (size_t)l.ref < ncSz && !dmgP[i] && ncPtr[l.ref]) dmgP[i] = 1;
+                    dp[11] = dmgP[i] ? 1.0f : 0.0f;
                 }
             }
         }

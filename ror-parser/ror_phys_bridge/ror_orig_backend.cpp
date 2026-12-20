@@ -342,6 +342,9 @@ struct OrigActorHandle {
     bool prevStarter = false;
     bool valid = false;
     bool hasWarnedMismatch = false;
+    float lastGrabForce = 0.0f;
+    std::vector<uint8_t> contacted;
+    std::vector<float> wingCtrl;
 };
 
 static void PlaceActorNodes(OrigActorHandle* h, const mini::TerrainField* tf,
@@ -533,8 +536,9 @@ void SyncFromActor(OrigActorHandle* h, mini::RigSim& sim) {
         sn[i].pos = {wp.x, wp.y, wp.z};
         sn[i].vel = {nd.Velocity.x, nd.Velocity.y, nd.Velocity.z};
         sn[i].force = {nd.Forces.x, nd.Forces.y, nd.Forces.z};
-        if (nd.nd_has_ground_contact || nd.nd_has_mesh_contact) sim.markNodeContact(i);
+        if (nd.nd_has_ground_contact || nd.nd_has_mesh_contact || (i < h->contacted.size() && h->contacted[i])) sim.markNodeContact(i);
     }
+    sim.setLastGrabForce(h->lastGrabForce);
 
     auto& sb = sim.beamsMut();
     size_t bc = std::min((size_t)a->ar_num_beams, sb.size());
@@ -587,6 +591,10 @@ void SyncFromActor(OrigActorHandle* h, mini::RigSim& sim) {
             if (!fa) continue;
             ws[i].aoa = fa->aoa;
             ws[i].broken = fa->broken;
+            if (i < h->wingCtrl.size()) {
+                float c = h->wingCtrl[i];
+                ws[i].deflection = (c < 0.0f) ? (-c * ws[i].def.min_def) : (c * ws[i].def.max_def);
+            }
         }
     }
     if (a->ar_num_aeroengines > 0) {
@@ -643,9 +651,13 @@ void SyncFromActor(OrigActorHandle* h, mini::RigSim& sim) {
     {
         float aeroRpm = 0.0f;
         if (a->ar_num_aeroengines > 0 && a->ar_aeroengines[0]) aeroRpm = a->ar_aeroengines[0]->getRPM();
-        g_meta_actor = a;
-        g_step_mgr.UpdatePhysicsSimulation();
-        g_meta_actor = nullptr;
+        if (h->netAnimKeyCount > 0) {
+            g_meta_actor = a;
+            g_step_mgr.UpdatePhysicsSimulation();
+            g_meta_actor = nullptr;
+        } else {
+            g_meta_anim_bits.clear();
+        }
         sim.syncNetMetaFromOrig(h->netFirstWheelNode, h->netAnimKeyCount, g_meta_anim_bits, aeroRpm);
     }
     sim.updateBounds();
@@ -708,9 +720,8 @@ bool StepActor(OrigActorHandle* h, mini::RigSim& sim) {
             }
             if (hasCtrl) fa->setControlDeflection(ctrl);
             fa->updateVerticesPhysics();
-            if ((size_t)i < ws.size()) {
-                ws[i].deflection = (ctrl < 0.0f) ? (-ctrl * ws[i].def.min_def) : (ctrl * ws[i].def.max_def);
-            }
+            if (h->wingCtrl.size() < (size_t)a->ar_num_wings) h->wingCtrl.assign((size_t)a->ar_num_wings, 0.0f);
+            h->wingCtrl[(size_t)i] = ctrl;
         }
     }
     {
@@ -757,7 +768,7 @@ bool StepActor(OrigActorHandle* h, mini::RigSim& sim) {
         return fl;
     };
     for (const auto& pg : sim.pinned_grabs) applyGrabOrig(pg);
-    sim.setLastGrabForce(applyGrabOrig(sim.active_grab));
+    h->lastGrabForce = applyGrabOrig(sim.active_grab);
 
     bool doUpdate = (h->stepCount % 33) == 0;
     try {
@@ -770,10 +781,10 @@ bool StepActor(OrigActorHandle* h, mini::RigSim& sim) {
         return false;
     }
     if (doUpdate) {
-        size_t nc = std::min((size_t)a->ar_num_nodes, sim.nodeCount());
-        for (size_t i = 0; i < nc; i++) {
+        if (h->contacted.size() < (size_t)a->ar_num_nodes) h->contacted.assign((size_t)a->ar_num_nodes, 0);
+        for (int i = 0; i < a->ar_num_nodes; i++) {
             const auto& nd = a->ar_nodes[i];
-            if (nd.nd_has_ground_contact || nd.nd_has_mesh_contact) sim.markNodeContact(i);
+            if (nd.nd_has_ground_contact || nd.nd_has_mesh_contact) h->contacted[(size_t)i] = 1;
         }
     }
     if (!std::isfinite(a->ar_nodes[0].AbsPosition.y) || !std::isfinite(a->ar_nodes[0].RelPosition.x)) {
@@ -841,6 +852,8 @@ void ResetActorInPlace(OrigActorHandle* h, mini::RigSim& sim) {
         if (a->ar_wings[i].fa) a->ar_wings[i].fa->broken = false;
     }
     h->prevBroken = 0;
+    std::fill(h->contacted.begin(), h->contacted.end(), 0);
+    h->lastGrabForce = 0.0f;
     sim.clearNodeContacts();
     PlaceActorNodes(h, sim.terrain, st.com_x, st.max_y + 1.0f, st.com_z, yawDeg);
     h->valid = true;
@@ -1045,9 +1058,7 @@ TerrainPtr GameContext::GetTerrain() {
 }
 float Terrain::getHeightAt(float x, float z) {
     if (!ror_orig::g_tf || !ror_orig::g_tf->active) return 0.0f;
-    float y = 0.0f; mini::V3 n{0, 1, 0};
-    ror_orig::g_tf->sample(x, z, y, n);
-    return y;
+    return ror_orig::g_tf->sampleHeightOnly(x, z);
 }
 Ogre::Vector3 Terrain::GetNormalAt(float x, float, float z) {
     if (!ror_orig::g_tf || !ror_orig::g_tf->active) return Ogre::Vector3::UNIT_Y;

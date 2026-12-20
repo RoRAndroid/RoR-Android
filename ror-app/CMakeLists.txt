@@ -32,9 +32,12 @@ string(FIND "${_COL_H}" "static const int CELL_SIZE = 2.0;" _COL_POS)
 if(_COL_POS EQUAL -1)
   message(FATAL_ERROR "CELL_SIZE = 2.0 not found in Collisions.h")
 endif()
-string(REPLACE "static const int CELL_SIZE = 2.0;" "static const int CELL_SIZE = 8;" _COL_H "${_COL_H}")
+string(REPLACE "static const int CELL_SIZE = 2.0;" "static const int CELL_SIZE = 4;" _COL_H "${_COL_H}")
+string(REPLACE "static const int HASH_POWER = 20;" "static const int HASH_POWER = 18;" _COL_H "${_COL_H}")
 file(WRITE ${CMAKE_BINARY_DIR}/gen_col/Collisions.h "${_COL_H}")
-configure_file(${ROR_MAIN}/physics/collision/Collisions.cpp ${CMAKE_BINARY_DIR}/gen_col/Collisions.cpp COPYONLY)
+file(READ ${ROR_MAIN}/physics/collision/Collisions.cpp _COL_CPP)
+string(REPLACE "bool Collisions::nodeCollision(node_t *node, float dt)\n{\n    // find the correct cell" "bool Collisions::nodeCollision(node_t *node, float dt)\n{\n    if (m_collision_tris.empty() && m_collision_boxes.empty()) return false;\n    // find the correct cell" _COL_CPP "${_COL_CPP}")
+file(WRITE ${CMAKE_BINARY_DIR}/gen_col/Collisions.cpp "${_COL_CPP}")
 
 
 # Build-local ActorSpawner.h: zero-initialize uninitialized airplane/wing/material flags
@@ -53,6 +56,10 @@ file(WRITE ${CMAKE_BINARY_DIR}/gen_col/ActorSpawner.h "${_AS_H}")
 file(READ ${ROR_MAIN}/physics/ActorSpawner.cpp _AS_CPP)
 string(REPLACE "RoR::VideoCamera vcam;" "return; // headless GLES2\n        RoR::VideoCamera vcam;" _AS_CPP "${_AS_CPP}")
 file(WRITE ${CMAKE_BINARY_DIR}/gen_col/ActorSpawner.cpp "${_AS_CPP}")
+file(READ ${ROR_MAIN}/physics/ActorForcesEuler.cpp _AFE_CPP)
+string(REPLACE "    this->UpdateBoundingBoxes();\n    this->CalcEventBoxes();\n    this->CalcReplay();" "    if (doUpdate) this->UpdateBoundingBoxes();" _AFE_CPP "${_AFE_CPP}")
+string(REPLACE "    this->CalcForceFeedback(doUpdate);" "    // skipped on mobile (no FFB wheel)" _AFE_CPP "${_AFE_CPP}")
+file(WRITE ${CMAKE_BINARY_DIR}/gen_col/ActorForcesEuler.cpp "${_AFE_CPP}")
 
 set(ROR_ORIG_PHYSICS_SRCS
   ${ROR_MAIN}/physics/SimData.cpp
@@ -70,7 +77,7 @@ set(ROR_ORIG_PHYSICS_SRCS
   ${ROR_MAIN}/physics/water/ScrewProp.cpp
   ${ROR_MAIN}/physics/water/Wavefield.cpp
   ${ROR_MAIN}/physics/ActorSlideNode.cpp
-  ${ROR_MAIN}/physics/ActorForcesEuler.cpp
+  ${CMAKE_BINARY_DIR}/gen_col/ActorForcesEuler.cpp
   ${ROR_MAIN}/physics/Actor.cpp
   ${CMAKE_BINARY_DIR}/gen_col/ActorSpawner.cpp
   ${ROR_MAIN}/physics/ActorSpawnerFlow.cpp
@@ -116,6 +123,6 @@ target_include_directories(ror_drive PRIVATE
 set(APP_VER_CODE 1001 CACHE STRING "Version code")
 set(APP_VER_NAME "0.1001" CACHE STRING "Version name")
 target_compile_definitions(ror_drive PRIVATE FMT_HEADER_ONLY=1 ROR_USE_ORIG_PHYSICS=1 APP_VER_CODE=${APP_VER_CODE} APP_VER_NAME="${APP_VER_NAME}")
-target_compile_options(ror_drive PRIVATE -w -O3 -include "${PARSER_DIR}/ror_phys_shim/as_stub.h")
-set_target_properties(ror_drive PROPERTIES LINK_FLAGS "-u ANativeActivity_onCreate")
+target_compile_options(ror_drive PRIVATE -w -O3 -flto=thin -fno-math-errno -fno-trapping-math -include "${PARSER_DIR}/ror_phys_shim/as_stub.h")
+set_target_properties(ror_drive PROPERTIES LINK_FLAGS "-u ANativeActivity_onCreate -flto=thin")
 target_link_libraries(ror_drive native_app_glue miniz android log EGL GLESv2 OpenSLES)
