@@ -24,6 +24,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.net.Uri;
+import android.webkit.MimeTypeMap;
 import android.os.Build;
 import android.provider.DocumentsContract;
 import android.provider.Settings;
@@ -457,8 +458,41 @@ public class NetHelper {
         }).start();
     }
 
-    private static boolean isSupportedSafFile(String name) {
+    private static String stripAccidentalBin(String name) {
+        if (name == null) return "";
         String l = name.toLowerCase();
+        if (l.endsWith(".zip.bin") || l.endsWith(".skinzip.bin") || l.endsWith(".truck.bin") ||
+            l.endsWith(".car.bin") || l.endsWith(".terrn2.bin") || l.endsWith(".skin.bin")) {
+            return name.substring(0, name.length() - 4);
+        }
+        return name;
+    }
+
+    private static String safMimeForName(String name) {
+        String l = name.toLowerCase();
+        if (l.endsWith(".zip") || l.endsWith(".skinzip")) return "application/zip";
+        if (l.endsWith(".png")) return "image/png";
+        if (l.endsWith(".jpg") || l.endsWith(".jpeg")) return "image/jpeg";
+        if (l.endsWith(".wav")) return "audio/wav";
+        if (l.endsWith(".ogg")) return "audio/ogg";
+        if (l.endsWith(".truck") || l.endsWith(".car") || l.endsWith(".boat") ||
+            l.endsWith(".airplane") || l.endsWith(".trailer") || l.endsWith(".load") ||
+            l.endsWith(".train") || l.endsWith(".terrn2") || l.endsWith(".skin") ||
+            l.endsWith(".addonpart") || l.endsWith(".tuneup") || l.endsWith(".material") ||
+            l.endsWith(".soundscript") || l.endsWith(".otc") || l.endsWith(".tobj") ||
+            l.endsWith(".odef") || l.endsWith(".cfg") || l.endsWith(".afl")) {
+            return "text/plain";
+        }
+        int dot = l.lastIndexOf('.');
+        if (dot >= 0 && dot + 1 < l.length()) {
+            String mt = MimeTypeMap.getSingleton().getMimeTypeFromExtension(l.substring(dot + 1));
+            if (mt != null && !mt.isEmpty()) return mt;
+        }
+        return "application/octet-stream";
+    }
+
+    private static boolean isSupportedSafFile(String name) {
+        String l = stripAccidentalBin(name).toLowerCase();
         return l.endsWith(".zip") || l.endsWith(".skinzip") || l.endsWith(".truck") || l.endsWith(".car") ||
                l.endsWith(".boat") || l.endsWith(".airplane") || l.endsWith(".trailer") ||
                l.endsWith(".load") || l.endsWith(".train") || l.endsWith(".terrn2") ||
@@ -503,7 +537,7 @@ public class NetHelper {
                 if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
                     syncTreeRecursive(act, treeUri, cId, new File(dstDir, name), depth + 1, seen);
                 } else if (isSupportedSafFile(name)) {
-                    File dst = new File(dstDir, name);
+                    File dst = new File(dstDir, stripAccidentalBin(name));
                     seen.add(dst.getAbsolutePath());
                     if (dst.exists() && size > 0 && dst.length() == size && dst.lastModified() >= mtime) continue;
                     Uri docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, cId);
@@ -608,8 +642,28 @@ public class NetHelper {
             if (oldId != null) {
                 try { DocumentsContract.deleteDocument(act.getContentResolver(), DocumentsContract.buildDocumentUriUsingTree(treeUri, oldId)); } catch (Throwable ignored) {}
             }
+            String oldBinId = findSafChild(act, treeUri, targetDocId, name + ".bin", false);
+            if (oldBinId != null) {
+                try { DocumentsContract.deleteDocument(act.getContentResolver(), DocumentsContract.buildDocumentUriUsingTree(treeUri, oldBinId)); } catch (Throwable ignored) {}
+            }
             Uri parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, targetDocId);
-            Uri dstUri = DocumentsContract.createDocument(act.getContentResolver(), parentUri, "application/octet-stream", name);
+            Uri dstUri = DocumentsContract.createDocument(act.getContentResolver(), parentUri, safMimeForName(name), name);
+            if (dstUri != null) {
+                Cursor dc = null;
+                try {
+                    dc = act.getContentResolver().query(dstUri, new String[]{DocumentsContract.Document.COLUMN_DISPLAY_NAME}, null, null, null);
+                    if (dc != null && dc.moveToFirst()) {
+                        String actualName = dc.getString(0);
+                        if (actualName != null && !actualName.equals(name)) {
+                            Uri renamed = DocumentsContract.renameDocument(act.getContentResolver(), dstUri, name);
+                            if (renamed != null) dstUri = renamed;
+                        }
+                    }
+                } catch (Throwable ignored) {
+                } finally {
+                    if (dc != null) dc.close();
+                }
+            }
             if (dstUri != null) {
                 OutputStream os = act.getContentResolver().openOutputStream(dstUri);
                 FileInputStream fis = new FileInputStream(src);
