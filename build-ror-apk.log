@@ -1,69 +1,10 @@
-run: 50810938755  commit: 5b413705dd8b53c7dcad684d358dc5c03923a0f3  status: success
--- Detecting C compiler ABI info - done
--- Check for working C compiler: /usr/local/lib/android/sdk/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/bin/clang - skipped
--- Detecting C compile features
--- Detecting C compile features - done
--- Detecting CXX compiler ABI info
--- Detecting CXX compiler ABI info - done
--- Check for working CXX compiler: /usr/local/lib/android/sdk/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++ - skipped
--- Detecting CXX compile features
--- Detecting CXX compile features - done
--- Configuring done (5.1s)
--- Generating done (0.0s)
--- Build files have been written to: /home/runner/work/RoR-Android/RoR-Android/apk-work/build-arm64-v8a
-[1/53] Building C object CMakeFiles/native_app_glue.dir/usr/local/lib/android/sdk/ndk/30.0.16248370/sources/android/native_app_glue/android_native_app_glue.c.o
-[2/53] Linking C static library libnative_app_glue.a
-[3/53] Building C object CMakeFiles/miniz.dir/third_party/miniz.c.o
-[4/53] Linking C static library libminiz.a
-[5/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/apk-work/keyword_str.cpp.o
-[6/53] Building CXX object CMakeFiles/ror_drive.dir/mods.cpp.o
-[7/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rig_loader.cpp.o
-[8/53] Building CXX object CMakeFiles/ror_drive.dir/android_main.cpp.o
-[9/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/resources/rig_def_fileformat/RigDef_Node.cpp.o
-[10/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/resources/rig_def_fileformat/RigDef_File.cpp.o
-[11/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/mini_spawner.cpp.o
-[12/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/resources/rig_def_fileformat/RigDef_SequentialImporter.cpp.o
-[13/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/resources/rig_def_fileformat/RigDef_Validator.cpp.o
-[14/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/SimData.cpp.o
-[15/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/Differentials.cpp.o
-[16/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/CmdKeyInertia.cpp.o
-[17/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/SlideNode.cpp.o
-[18/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/collision/PointColDetector.cpp.o
-[19/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/collision/DynamicCollisions.cpp.o
-[20/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/resources/rig_def_fileformat/RigDef_Parser.cpp.o
-[21/53] Building CXX object CMakeFiles/ror_drive.dir/gen_col/Collisions.cpp.o
-[22/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/air/Airfoil.cpp.o
-[23/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/air/AirBrake.cpp.o
-[24/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/water/Buoyance.cpp.o
-[25/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/air/TurboProp.cpp.o
-[26/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/air/TurboJet.cpp.o
-[27/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/water/Wavefield.cpp.o
-[28/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/water/ScrewProp.cpp.o
-[29/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/ActorSlideNode.cpp.o
-[30/53] Building CXX object CMakeFiles/ror_drive.dir/game.cpp.o
-[31/53] Building CXX object CMakeFiles/ror_drive.dir/gen_col/ActorForcesEuler.cpp.o
-[32/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/flex/FlexObj.cpp.o
-[33/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/ActorSpawnerFlow.cpp.o
-[34/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/flex/FlexMeshWheel.cpp.o
-[35/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/flex/FlexMesh.cpp.o
-[36/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/Actor.cpp.o
-[37/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/flex/FlexAirfoil.cpp.o
-[38/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/ror_phys_shim/FlexFactory_stub.cpp.o
-[39/53] Building CXX object CMakeFiles/ror_drive.dir/gen_col/ActorSpawner.cpp.o
-[40/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/gameplay/TorqueCurve.cpp.o
-[41/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/gameplay/AutoPilot.cpp.o
-[42/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/flex/FlexBody.cpp.o
-[43/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/gameplay/CruiseControl.cpp.o
-[44/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/gameplay/Engine.cpp.o
-[45/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/gfx/GfxData.cpp.o
-[46/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/gameplay/Landusemap.cpp.o
-[47/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/resources/tuneup_fileformat/TuneupFileFormat.cpp.o
-[48/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/ror_phys_shim/stubs_orig.cpp.o
-[49/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/utils/GenericFileFormat.cpp.o
-[50/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/ror_phys_shim/ogre_phys_min.cpp.o
-[51/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/resources/addonpart_fileformat/AddonPartFileFormat.cpp.o
-[52/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/ror_phys_bridge/ror_orig_backend.cpp.o
-[53/53] Linking CXX shared library libror_drive.so
+run: 50816666448  commit: 5c9cd06218003f8710c23e0c5e761b0c18ea5e18  status: failure
+CI Signing: using persistent ROR_KEYSTORE_B64
+	 SHA256: 8F:18:01:A8:5F:CA:97:F8:64:75:33:0A:C6:F4:C8:A4:B3:5F:A7:D0:17:15:6B:8A:3B:9F:CB:65:84:40:40:AD
+Cloning into '/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods'...
+drwxr-xr-x 13 root root 20480 Dec 21 13:59 /usr/include/OGRE
+lrwxrwxrwx 1 root root 3 Dec 17  2025 /usr/include/OIS -> ois
+drwxr-xr-x 2 root root 4096 Dec 21 13:59 /usr/include/fmt
 -- android-25 is an alias for android-24. Adjusting ANDROID_PLATFORM to match.
 -- The C compiler identification is Clang 21.0.0
 -- The CXX compiler identification is Clang 21.0.0
@@ -77,75 +18,78 @@ run: 50810938755  commit: 5b413705dd8b53c7dcad684d358dc5c03923a0f3  status: succ
 -- Check for working CXX compiler: /usr/local/lib/android/sdk/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++ - skipped
 -- Detecting CXX compile features
 -- Detecting CXX compile features - done
--- Configuring done (0.8s)
+-- Configuring done (9.4s)
 -- Generating done (0.0s)
--- Build files have been written to: /home/runner/work/RoR-Android/RoR-Android/apk-work/build-x86_64
+-- Build files have been written to: /home/runner/work/RoR-Android/RoR-Android/apk-work/build-arm64-v8a
 [1/53] Building C object CMakeFiles/native_app_glue.dir/usr/local/lib/android/sdk/ndk/30.0.16248370/sources/android/native_app_glue/android_native_app_glue.c.o
 [2/53] Linking C static library libnative_app_glue.a
 [3/53] Building C object CMakeFiles/miniz.dir/third_party/miniz.c.o
 [4/53] Linking C static library libminiz.a
-[5/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/apk-work/keyword_str.cpp.o
-[6/53] Building CXX object CMakeFiles/ror_drive.dir/android_main.cpp.o
+[5/53] Building CXX object CMakeFiles/ror_drive.dir/game.cpp.o
+FAILED: [code=1] CMakeFiles/ror_drive.dir/game.cpp.o 
+/usr/local/lib/android/sdk/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++ --target=aarch64-none-linux-android24 --sysroot=/usr/local/lib/android/sdk/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/sysroot -DAPP_VER_CODE=1080 -DAPP_VER_NAME=\"0.1080\" -DFMT_HEADER_ONLY=1 -DROR_USE_ORIG_PHYSICS=1 -Dror_drive_EXPORTS -I/home/runner/work/RoR-Android/RoR-Android/apk-work/build-arm64-v8a/gen_col -I/home/runner/work/RoR-Android/RoR-Android/ror-app/../ror-parser/ror_phys_shim -I/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main -I/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/audio -I/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/gameplay -I/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/gfx -I/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/gfx/camera -I/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/gfx/hydrax -I/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/gfx/particle -I/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/gfx/skyx -I/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/gfx/skyx/VClouds -I/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/gui -I/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/gui/panels -I/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/network -I/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics -I/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/air -I/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/collision -I/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/flex -I/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/water -I/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/resources -I/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/resources/addonpart_fileformat -I/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/resources/odef_fileformat -I/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/resources/otc_fileformat -I/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/resources/rig_def_fileformat -I/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/resources/skin_fileformat -I/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/resources/terrn2_fileformat -I/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/resources/tobj_fileformat -I/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/resources/tuneup_fileformat -I/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/scripting -I/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/scripting/autowrapper -I/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/scripting/bindings -I/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/scripting/bindings/common -I/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/scripting/bindings/generic -I/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/scripting/bindings/native -I/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/scripting/bindings/wrappers -I/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/scripting/server -I/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/system -I/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/terrain -I/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/terrain/paged -I/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/threadpool -I/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/utils -I/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/utils/bbcode -I/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/utils/memory -I/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/external/header_only -I/home/runner/work/RoR-Android/RoR-Android/apk-work/inc -I/home/runner/work/RoR-Android/RoR-Android/apk-work/inc/OGRE -I/home/runner/work/RoR-Android/RoR-Android/apk-work/inc/OIS -I/home/runner/work/RoR-Android/RoR-Android/ror-app/../ror-parser -I/home/runner/work/RoR-Android/RoR-Android/ror-app -I/usr/local/lib/android/sdk/ndk/30.0.16248370/sources/android/native_app_glue -g -DANDROID -fdata-sections -ffunction-sections -funwind-tables -fstack-protector-strong -no-canonical-prefixes -D_FORTIFY_SOURCE=2 -Wformat -Werror=format-security   -O3 -DNDEBUG  -std=gnu++17 -fPIC -w -O3 -flto=thin -fno-math-errno -fno-trapping-math -include /home/runner/work/RoR-Android/RoR-Android/ror-app/../ror-parser/ror_phys_shim/as_stub.h -MD -MT CMakeFiles/ror_drive.dir/game.cpp.o -MF CMakeFiles/ror_drive.dir/game.cpp.o.d -o CMakeFiles/ror_drive.dir/game.cpp.o -c /home/runner/work/RoR-Android/RoR-Android/ror-app/game.cpp
+/home/runner/work/RoR-Android/RoR-Android/ror-app/game.cpp:2373:20: error: no member named 'skid_active' in 'mini::RigSim::W'
+ 2373 |             if (!w.skid_active) { if (ws.offFrames < 4) ws.offFrames++; else ws.hasLast = false; continue; }
+      |                  ~ ^
+/home/runner/work/RoR-Android/RoR-Android/ror-app/game.cpp:2375:29: error: no member named 'skid_kind' in 'mini::RigSim::W'
+ 2375 |             int bucket = (w.skid_kind == 1) ? ((w.skid_slip < 0.1f) ? 3 : ((w.skid_slip < 3.3f) ? 4 : 5))
+      |                           ~ ^
+/home/runner/work/RoR-Android/RoR-Android/ror-app/game.cpp:2375:51: error: no member named 'skid_slip' in 'mini::RigSim::W'
+ 2375 |             int bucket = (w.skid_kind == 1) ? ((w.skid_slip < 0.1f) ? 3 : ((w.skid_slip < 3.3f) ? 4 : 5))
+      |                                                 ~ ^
+/home/runner/work/RoR-Android/RoR-Android/ror-app/game.cpp:2375:79: error: no member named 'skid_slip' in 'mini::RigSim::W'
+ 2375 |             int bucket = (w.skid_kind == 1) ? ((w.skid_slip < 0.1f) ? 3 : ((w.skid_slip < 3.3f) ? 4 : 5))
+      |                                                                             ~ ^
+/home/runner/work/RoR-Android/RoR-Android/ror-app/game.cpp:2376:51: error: no member named 'skid_slip' in 'mini::RigSim::W'
+ 2376 |                                             : ((w.skid_slip < 0.1f) ? 0 : ((w.skid_slip < 3.5f) ? 1 : 2));
+      |                                                 ~ ^
+/home/runner/work/RoR-Android/RoR-Android/ror-app/game.cpp:2376:79: error: no member named 'skid_slip' in 'mini::RigSim::W'
+ 2376 |                                             : ((w.skid_slip < 0.1f) ? 0 : ((w.skid_slip < 3.5f) ? 1 : 2));
+      |                                                                             ~ ^
+/home/runner/work/RoR-Android/RoR-Android/ror-app/game.cpp:2377:32: error: no member named 'skid_node_parity' in 'mini::RigSim::W'
+ 2377 |             mini::V3 axis = (w.skid_node_parity & 1) ? (w.skid_axis * -1.0f) : w.skid_axis;
+      |                              ~ ^
+/home/runner/work/RoR-Android/RoR-Android/ror-app/game.cpp:2377:59: error: no member named 'skid_axis' in 'mini::RigSim::W'
+ 2377 |             mini::V3 axis = (w.skid_node_parity & 1) ? (w.skid_axis * -1.0f) : w.skid_axis;
+      |                                                         ~ ^
+/home/runner/work/RoR-Android/RoR-Android/ror-app/game.cpp:2377:82: error: no member named 'skid_axis' in 'mini::RigSim::W'
+ 2377 |             mini::V3 axis = (w.skid_node_parity & 1) ? (w.skid_axis * -1.0f) : w.skid_axis;
+      |                                                                                ~ ^
+/home/runner/work/RoR-Android/RoR-Android/ror-app/game.cpp:2378:29: error: no member named 'skid_pos' in 'mini::RigSim::W'
+ 2378 |             mini::V3 av = w.skid_pos + axis * 0.5f;
+      |                           ~ ^
+/home/runner/work/RoR-Android/RoR-Android/ror-app/game.cpp:2379:29: error: no member named 'skid_pos' in 'mini::RigSim::W'
+ 2379 |             mini::V3 pL = w.skid_pos - axis * 0.2f; pL.y += 0.018f;
+      |                           ~ ^
+/home/runner/work/RoR-Android/RoR-Android/ror-app/game.cpp:2380:29: error: no member named 'skid_pos' in 'mini::RigSim::W'
+ 2380 |             mini::V3 pR = w.skid_pos + axis * 1.2f; pR.y += 0.018f;
+      |                           ~ ^
+/home/runner/work/RoR-Android/RoR-Android/ror-app/game.cpp:2385:51: error: no member named 'skid_width' in 'mini::RigSim::W'
+ 2385 |                 float maxDist = std::max(0.65f, w.skid_width * 1.5f);
+      |                                                 ~ ^
+/home/runner/work/RoR-Android/RoR-Android/ror-app/game.cpp:2389:91: error: no member named 'skid_slip' in 'mini::RigSim::W'
+ 2389 |                 float du = dist / 0.25f, alpha = std::min(0.90f, 0.42f + std::max(0.0f, w.skid_slip - 3.5f) * 0.035f);
+      |                                                                                         ~ ^
+/home/runner/work/RoR-Android/RoR-Android/ror-app/game.cpp:2391:23: error: no member named 'skid_kind' in 'mini::RigSim::W'
+ 2391 |                 if (w.skid_kind == 2) { r = 0.78f; g = 0.72f; b = 0.62f; alpha *= 0.85f; }
+      |                     ~ ^
+/home/runner/work/RoR-Android/RoR-Android/ror-app/game.cpp:2392:28: error: no member named 'skid_kind' in 'mini::RigSim::W'
+ 2392 |                 else if (w.skid_kind == 3) { r = 0.84f; g = 0.90f; b = 0.96f; alpha *= 0.85f; }
+      |                          ~ ^
+/home/runner/work/RoR-Android/RoR-Android/ror-app/game.cpp:2488:20: error: no member named 'skid_active' in 'mini::RigSim::W'
+ 2488 |             if (!w.skid_active || w.detached || particles_.size() >= 180 || rnd() > std::min(0.65f, fdt * 26.0f)) continue;
+      |                  ~ ^
+/home/runner/work/RoR-Android/RoR-Android/ror-app/game.cpp:2490:19: error: no member named 'skid_kind' in 'mini::RigSim::W'
+ 2490 |             if (w.skid_kind == 2) { cr=0.68f; cg=0.60f; cb=0.45f; ca=0.26f; }
+      |                 ~ ^
+/home/runner/work/RoR-Android/RoR-Android/ror-app/game.cpp:2491:24: error: no member named 'skid_kind' in 'mini::RigSim::W'
+ 2491 |             else if (w.skid_kind == 3) { cr=0.90f; cg=0.94f; cb=0.98f; ca=0.28f; }
+      |                      ~ ^
+fatal error: too many errors emitted, stopping now [-ferror-limit=]
+20 errors generated.
+[6/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/apk-work/keyword_str.cpp.o
 [7/53] Building CXX object CMakeFiles/ror_drive.dir/mods.cpp.o
-[8/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rig_loader.cpp.o
-[9/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/resources/rig_def_fileformat/RigDef_Node.cpp.o
-[10/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/resources/rig_def_fileformat/RigDef_SequentialImporter.cpp.o
-[11/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/resources/rig_def_fileformat/RigDef_File.cpp.o
-[12/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/mini_spawner.cpp.o
-[13/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/SimData.cpp.o
-[14/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/resources/rig_def_fileformat/RigDef_Validator.cpp.o
-[15/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/Differentials.cpp.o
-[16/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/CmdKeyInertia.cpp.o
-[17/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/resources/rig_def_fileformat/RigDef_Parser.cpp.o
-[18/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/collision/DynamicCollisions.cpp.o
-[19/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/collision/PointColDetector.cpp.o
-[20/53] Building CXX object CMakeFiles/ror_drive.dir/gen_col/Collisions.cpp.o
-[21/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/SlideNode.cpp.o
-[22/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/air/Airfoil.cpp.o
-[23/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/air/AirBrake.cpp.o
-[24/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/air/TurboJet.cpp.o
-[25/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/water/Buoyance.cpp.o
-[26/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/air/TurboProp.cpp.o
-[27/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/water/ScrewProp.cpp.o
-[28/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/water/Wavefield.cpp.o
-[29/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/ActorSlideNode.cpp.o
-[30/53] Building CXX object CMakeFiles/ror_drive.dir/gen_col/ActorForcesEuler.cpp.o
-[31/53] Building CXX object CMakeFiles/ror_drive.dir/game.cpp.o
-[32/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/ActorSpawnerFlow.cpp.o
-[33/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/flex/FlexObj.cpp.o
-[34/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/flex/FlexMesh.cpp.o
-[35/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/flex/FlexAirfoil.cpp.o
-[36/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/flex/FlexMeshWheel.cpp.o
-[37/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/Actor.cpp.o
-[38/53] Building CXX object CMakeFiles/ror_drive.dir/gen_col/ActorSpawner.cpp.o
-[39/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/flex/FlexBody.cpp.o
-[40/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/ror_phys_shim/FlexFactory_stub.cpp.o
-[41/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/gameplay/TorqueCurve.cpp.o
-[42/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/gameplay/AutoPilot.cpp.o
-[43/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/gameplay/CruiseControl.cpp.o
-[44/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/gfx/GfxData.cpp.o
-[45/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/gameplay/Landusemap.cpp.o
-[46/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/gameplay/Engine.cpp.o
-[47/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/ror_phys_shim/ogre_phys_min.cpp.o
-[48/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/resources/tuneup_fileformat/TuneupFileFormat.cpp.o
-[49/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/utils/GenericFileFormat.cpp.o
-[50/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/ror_phys_shim/stubs_orig.cpp.o
-[51/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/ror_phys_bridge/ror_orig_backend.cpp.o
-[52/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/resources/addonpart_fileformat/AddonPartFileFormat.cpp.o
-[53/53] Linking CXX shared library libror_drive.so
-Note: Some input files use or override a deprecated API.
-Note: Recompile with -Xlint:deprecation for details.
-Icon PNG from: /home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/resources/icons/ror.png
-WARNING: A restricted method in java.lang.System has been called
-WARNING: java.lang.System::loadLibrary has been called by org.conscrypt.NativeLibraryUtil in an unnamed module (file:/usr/local/lib/android/sdk/build-tools/37.0.0/lib/apksigner.jar)
-WARNING: Use --enable-native-access=ALL-UNNAMED to avoid a warning for callers in this module
-WARNING: Restricted methods will be blocked in a future release unless native access is enabled
-
-WARNING: A restricted method in java.lang.System has been called
-WARNING: java.lang.System::loadLibrary has been called by org.conscrypt.NativeLibraryUtil in an unnamed module (file:/usr/local/lib/android/sdk/build-tools/37.0.0/lib/apksigner.jar)
-WARNING: Use --enable-native-access=ALL-UNNAMED to avoid a warning for callers in this module
-WARNING: Restricted methods will be blocked in a future release unless native access is enabled
-
-Готово: /home/runner/work/RoR-Android/RoR-Android/ror-android.apk v0.1079 (code=1079, 103M)
-V3.0 Signer: certificate DN: CN=RoR Android, O=RoRAndroid, C=US
-V3.0 Signer: certificate SHA-256 digest: 8f1801a85fca97f86475330ac6f4c8a4b35fa7d017156b8a3b9fcb65844040ad
+[8/53] Building CXX object CMakeFiles/ror_drive.dir/android_main.cpp.o
+[9/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rig_loader.cpp.o
+[10/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/mini_spawner.cpp.o
+ninja: build stopped: subcommand failed.
