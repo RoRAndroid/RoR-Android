@@ -43,14 +43,14 @@
 #endif
 
 
-static RoR::Actor* g_step_actor = nullptr;
-static bool g_step_do_update = false;
+static thread_local RoR::Actor* g_step_actor = nullptr;
+static thread_local bool g_step_do_update = false;
 static RoR::Actor* g_pp_actor = nullptr;
 static std::string g_pp_submesh_gm;
 static int g_pp_first_wheel = 0;
 static int g_pp_anim_cnt = 0;
-static RoR::Actor* g_meta_actor = nullptr;
-static std::vector<uint8_t> g_meta_anim_bits;
+static thread_local RoR::Actor* g_meta_actor = nullptr;
+static thread_local std::vector<uint8_t> g_meta_anim_bits;
 namespace RoR {
 ActorManager::ActorManager() {}
 ActorManager::~ActorManager() {}
@@ -699,7 +699,6 @@ bool StepActor(OrigActorHandle* h, mini::RigSim& sim) {
     }
     if (a->ar_num_wings > 0) {
         float flapAng = FLAP_ANGLES[a->ar_aerial_flap];
-        auto& ws = sim.wingsMut();
         for (int i = 0; i < a->ar_num_wings; i++) {
             auto* fa = a->ar_wings[i].fa;
             if (!fa) continue;
@@ -735,7 +734,6 @@ bool StepActor(OrigActorHandle* h, mini::RigSim& sim) {
             }
         }
     }
-    if (g_wave && g_tf && g_tf->hasWater) g_wave->FrameStepWaveField(PHYSICS_DT);
     for (int i = 0; i < a->ar_num_aeroengines; i++) {
         if (a->ar_aeroengines[i]) {
             a->ar_aeroengines[i]->setThrottle(sim.controls.aero_throttle);
@@ -1060,6 +1058,20 @@ void SetAeroIgnition(OrigActorHandle* h, bool on) {
 
 void StepInterActorPhysics() {
     g_step_mgr.SyncWithSimThread();
+}
+
+void StepWave(int steps) {
+    if (g_wave && g_tf && g_tf->hasWater && steps > 0) {
+        g_wave->FrameStepWaveField(PHYSICS_DT * (float)steps);
+    }
+}
+
+bool HasInterActorLinks() {
+    for (const auto& a : g_step_mgr.GetActors()) {
+        if (!a) continue;
+        if (a->isLocked() || a->isTied() || !a->ar_ropes.empty()) return true;
+    }
+    return false;
 }
 
 void ToggleCruiseControl(OrigActorHandle* h) {

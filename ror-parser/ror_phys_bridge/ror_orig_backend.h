@@ -25,6 +25,8 @@ OrigActorHandle* CreateActor(const std::string& name, const std::string& truckTe
 void DestroyActor(OrigActorHandle* h);
 bool StepActor(OrigActorHandle* h, mini::RigSim& sim);
 void StepInterActorPhysics();
+void StepWave(int steps = 1);
+bool HasInterActorLinks();
 
 void TranslateActor(OrigActorHandle* h, float dx, float dy, float dz);
 void RotateActorYaw(OrigActorHandle* h, float rad, float cx, float cy, float cz);

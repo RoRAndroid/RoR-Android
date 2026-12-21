@@ -4,6 +4,7 @@
 #include "Language.h"
 #include "GameContext.h"
 #include <cstdint>
+#include <mutex>
 #include <unordered_map>
 namespace RoR {
 enum SoundTriggers {
@@ -124,9 +125,11 @@ struct ActorSoundCapture {
 };
 class SoundScriptManager {
 public:
+    std::mutex m_mtx;
     std::unordered_map<int, ActorSoundCapture> m_cap;
     void recordTrig(int id, int trig) {
         if (id <= 0) return;
+        std::lock_guard<std::mutex> lk(m_mtx);
         auto& c = m_cap[id];
         if (trig == SS_TRIG_SHIFT) c.onceMask |= (1u << 0);
         else if (trig == SS_TRIG_GEARSLIDE) c.onceMask |= (1u << 1);
@@ -144,13 +147,14 @@ public:
             recordTrig(id, t);
     }
     void trigStop(ActorPtr, int, int = 0) {}
-    void trigStop(int id, int t, int = 0) { if (id > 0 && t == SS_TRIG_PUMP) m_cap[id].pumpWork = 0.0f; }
+    void trigStop(int id, int t, int = 0) { if (id > 0 && t == SS_TRIG_PUMP) { std::lock_guard<std::mutex> lk(m_mtx); m_cap[id].pumpWork = 0.0f; } }
     void trigToggle(ActorPtr, int, int = 0) {}
     void trigKill(int, int, int = 0) {}
     void trigKill(ActorPtr, int, int = 0) {}
     void modulate(ActorPtr, int, float, int = 0) {}
     void modulate(int id, int m, float v, int = 0) {
         if (id <= 0) return;
+        std::lock_guard<std::mutex> lk(m_mtx);
         auto& c = m_cap[id];
         if (m == SS_MOD_PUMP) c.pumpWork = std::max(c.pumpWork, v);
         else if (m == SS_MOD_CREAK) c.creakVal = std::max(c.creakVal, v);
@@ -162,13 +166,14 @@ public:
     void setEnabled(bool) {}
     void removeInstance(SoundScriptInstancePtr) {}
     ActorSoundCapture consume(int id) {
+        std::lock_guard<std::mutex> lk(m_mtx);
         auto it = m_cap.find(id);
         if (it == m_cap.end()) return ActorSoundCapture{};
         ActorSoundCapture res = it->second;
         it->second = ActorSoundCapture{};
         return res;
     }
-    void eraseActor(int id) { m_cap.erase(id); }
+    void eraseActor(int id) { std::lock_guard<std::mutex> lk(m_mtx); m_cap.erase(id); }
 };
 }
 #define SOUND_PLAY_ONCE(a, s) do { if (RoR::App::GetSoundScriptManager()) RoR::App::GetSoundScriptManager()->trigOnce((a), (s)); } while(0)

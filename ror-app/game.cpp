@@ -902,7 +902,7 @@ void Game::gfxLost()
         a.texCache.clear();
         a.assetsDirty = true;
     }
-    shadowFbo_ = 0; shadowTex_ = 0; shadowRbo_ = 0; progShadowCast_ = 0; progShadowRecv_ = 0;
+    shadowFbo_ = 0; shadowTex_ = 0; shadowRbo_ = 0; shadowRes_ = 0; progShadowCast_ = 0; progShadowRecv_ = 0;
     terrain_.vbo = 0; terrain_.ibo = 0; terrain_.groundTex = 0; terrain_.splatTex = 0;
     for (int i = 0; i < 4; i++) terrain_.detailTex[i] = 0; terrain_.useSplat = false; terrain_.surveyTex = 0;
     terrain_.texIds.clear(); terrain_.protos.clear(); terrain_.loaded = false;
@@ -1434,7 +1434,11 @@ void Game::renderVehicleShadowFBO(const SkyState& sky, const Actor& a, int resto
 {
     hasActiveShadow_ = false;
     if (!gfxReady_ || !cfg_.gfxShadows || !progShadowCast_) return;
-    const int S = 1024;
+    const int S = (cfg_.gfxPreset <= 1) ? 512 : 1024;
+    if (shadowFbo_ && shadowRes_ != S) {
+        glDeleteFramebuffers(1, &shadowFbo_); glDeleteTextures(1, &shadowTex_); glDeleteRenderbuffers(1, &shadowRbo_);
+        shadowFbo_ = shadowTex_ = shadowRbo_ = 0; shadowRes_ = 0;
+    }
     if (!shadowFbo_) {
         glGenTextures(1, &shadowTex_); glBindTexture(GL_TEXTURE_2D, shadowTex_);
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, S, S, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
@@ -1450,10 +1454,11 @@ void Game::renderVehicleShadowFBO(const SkyState& sky, const Actor& a, int resto
         glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, shadowRbo_);
         if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
             glDeleteFramebuffers(1, &shadowFbo_); glDeleteTextures(1, &shadowTex_); glDeleteRenderbuffers(1, &shadowRbo_);
-            shadowFbo_ = shadowTex_ = shadowRbo_ = 0;
+            shadowFbo_ = shadowTex_ = shadowRbo_ = 0; shadowRes_ = 0;
             glBindFramebuffer(GL_FRAMEBUFFER, restoreFbo); glViewport(0, 0, restoreW, restoreH);
             return;
         }
+        shadowRes_ = S;
     }
     mini::Stats st = a.sim.stats();
     if (!st.finite) return;
@@ -5970,6 +5975,96 @@ void Game::stopPhysThread()
     physThreadStarted_ = false;
     physBusy_ = false;
     physNeedsSync_ = false;
+    stopPhysWorkers();
+}
+
+void Game::ensurePhysWorkers(size_t need)
+{
+    unsigned hw = std::thread::hardware_concurrency();
+    size_t cap = (hw > 1) ? std::min<size_t>(3, hw - 1) : 1;
+    size_t target = std::min(need, cap);
+    while (physWorkers_.size() < target)
+    {
+        physWorkers_.emplace_back([this]() {
+            int myEpoch = 0;
+            while (true)
+            {
+                int nSteps = 0;
+                {
+                    std::unique_lock<std::mutex> lk(wpMtx_);
+                    wpCv_.wait(lk, [&]() { return wpQuit_ || wpEpoch_ != myEpoch; });
+                    if (wpQuit_) return;
+                    myEpoch = wpEpoch_;
+                    nSteps = wpBatchSteps_;
+                }
+                while (true)
+                {
+                    size_t k = wpNext_.fetch_add(1, std::memory_order_relaxed);
+                    if (k >= wpList_.size()) break;
+                    size_t ai = wpList_[k];
+                    if (ai < actors_.size() && !actors_[ai].unstable && !actors_[ai].isRemote)
+                    {
+                        auto& sim = actors_[ai].sim;
+                        for (int s = 0; s < nSteps; s++)
+                            if (!sim.stepOrig()) break;
+                    }
+                }
+                {
+                    std::lock_guard<std::mutex> lk(wpMtx_);
+                    if (--wpActive_ == 0) wpDoneCv_.notify_one();
+                }
+            }
+        });
+    }
+}
+
+void Game::stopPhysWorkers()
+{
+    if (physWorkers_.empty()) return;
+    {
+        std::lock_guard<std::mutex> lk(wpMtx_);
+        wpQuit_ = true;
+    }
+    wpCv_.notify_all();
+    for (auto& w : physWorkers_) if (w.joinable()) w.join();
+    physWorkers_.clear();
+    wpQuit_ = false;
+    wpActive_ = 0;
+}
+
+void Game::runParallelOrigBatch(const std::vector<size_t>& idxs, int nSteps)
+{
+    if (idxs.empty() || nSteps <= 0) return;
+    ensurePhysWorkers(idxs.size() - 1);
+    {
+        std::lock_guard<std::mutex> lk(wpMtx_);
+        wpList_ = idxs;
+        wpBatchSteps_ = nSteps;
+        wpNext_.store(0, std::memory_order_relaxed);
+        wpActive_ = (int)physWorkers_.size();
+        wpEpoch_++;
+    }
+    wpCv_.notify_all();
+#ifdef ROR_USE_ORIG_PHYSICS
+    ror_orig::StepWave(nSteps);
+#endif
+    while (true)
+    {
+        size_t k = wpNext_.fetch_add(1, std::memory_order_relaxed);
+        if (k >= wpList_.size()) break;
+        size_t ai = wpList_[k];
+        if (ai < actors_.size() && !actors_[ai].unstable && !actors_[ai].isRemote)
+        {
+            auto& sim = actors_[ai].sim;
+            for (int s = 0; s < nSteps; s++)
+                if (!sim.stepOrig()) break;
+        }
+    }
+    if (!physWorkers_.empty())
+    {
+        std::unique_lock<std::mutex> lk(wpMtx_);
+        wpDoneCv_.wait(lk, [&]() { return wpActive_ == 0; });
+    }
 }
 
 void Game::schedulePhysicsAsync(double dt)
@@ -6017,6 +6112,54 @@ void Game::stepPhysics(double dt)
     for (Actor& a : actors_) if (!a.isRemote) sims.push_back(&a.sim);
     double t0 = nowSec();
     long steps = 0;
+#ifdef ROR_USE_ORIG_PHYSICS
+    {
+        std::vector<size_t> parIdx;
+        bool hasNonOrig = false;
+        for (size_t ai = 0; ai < actors_.size(); ai++)
+        {
+            const Actor& a = actors_[ai];
+            if (a.unstable || a.isRemote) continue;
+            if (isRepairActive() && (int)ai == activeActor_) continue;
+            if (!a.sim.usingOrig()) { hasNonOrig = true; break; }
+            parIdx.push_back(ai);
+        }
+        bool canPar = (!hasNonOrig && parIdx.size() >= 2 && !ror_orig::HasInterActorLinks());
+        if (canPar)
+        {
+            std::vector<mini::Stats> sts(parIdx.size());
+            for (size_t k = 0; k < parIdx.size(); k++) sts[k] = actors_[parIdx[k]].sim.stats();
+            for (size_t i = 0; i < parIdx.size() && canPar; i++)
+                for (size_t j = i + 1; j < parIdx.size(); j++)
+                {
+                    if (!sts[i].finite || !sts[j].finite) { canPar = false; break; }
+                    float dx = sts[i].com_x - sts[j].com_x, dz = sts[i].com_z - sts[j].com_z;
+                    float sep = 22.0f + actors_[parIdx[i]].spawnCamRad + actors_[parIdx[j]].spawnCamRad;
+                    if (dx * dx + dz * dz < sep * sep) { canPar = false; break; }
+                }
+        }
+        if (canPar)
+        {
+            while (accum_ >= mini::kPhysicsDt)
+            {
+                int total = (int)(accum_ / mini::kPhysicsDt);
+                int ch = std::min(total, cfg_.autoSlowMo ? (int)std::max<long>(0, 48 - steps) : 64);
+                if (ch <= 0) break;
+                runParallelOrigBatch(parIdx, ch);
+                accum_ -= (double)ch * mini::kPhysicsDt;
+                steps += ch;
+                physicsTicks_ += (uint64_t)ch;
+                if (cfg_.autoSlowMo ? (nowSec() - t0 > 0.014 || steps >= 48) : (nowSec() - t0 > 0.100))
+                {
+                    if (cfg_.autoSlowMo) accum_ = 0.0;
+                    break;
+                }
+            }
+            if (accum_ > (cfg_.autoSlowMo ? 0.05 : 0.15)) accum_ = 0;
+            return;
+        }
+    }
+#endif
     while (accum_ >= mini::kPhysicsDt)
     {
         physicsTicks_++;
@@ -6031,6 +6174,9 @@ void Game::stepPhysics(double dt)
                     mini::CollideVehicles(actors_[i].sim, actors_[j].sim, pairCaches_[pi], rebuildPairs);
             }
 
+        #ifdef ROR_USE_ORIG_PHYSICS
+        ror_orig::StepWave(1);
+#endif
         if (sims.size() > 1) mini::StepActorLinks(sims, mini::kPhysicsDt);
 
         for (size_t ai = 0; ai < actors_.size(); ai++)
@@ -7283,72 +7429,102 @@ void Game::drawScene(double dt)
                 syncDynMeshGPU(wm.tireVerts, wm.tireIndices, wm.tireVbo, wm.tireIbo, wm.tireGpuInited);
         }
 
+        unsigned curProg = 0, curTex1 = whiteTex_, curTex2 = whiteTex_;
+        int curEm = -1, curHasDmg = -1, curRHasDmg = -1, curRHasSpec = -1, curCull = -1;
+        bool texDmgSampSet = false, rSampSet = false;
+        auto finishActorGL = [&]() {
+            if (curTex1 != whiteTex_) { glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, whiteTex_); curTex1 = whiteTex_; }
+            if (curTex2 != whiteTex_) { glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, whiteTex_); curTex2 = whiteTex_; }
+            glActiveTexture(GL_TEXTURE0);
+            if (curProg != progTex_) { glUseProgram(progTex_); curProg = progTex_; }
+            if (curEm == 1) { glUniform1f(locTexEmissive_, 0.0f); curEm = 0; }
+            if (curHasDmg == 1 && locTexHasDmg_ >= 0) { glUniform1f(locTexHasDmg_, 0.0f); curHasDmg = 0; }
+        };
         auto drawSubWithRefl = [&](unsigned vbo, unsigned ibo, int ic, const ogremesh::SubMatInfo& m, unsigned tid, const float* matMvp, const float* modM, float aUse, bool hasVC, bool hasDmg) {
                 bool useR = cfg_.gfxReflections && progTexRefl_ && (m.specStr > 0.02f || m.envStr > 0.02f);
                 if (!useR) {
-                    glUseProgram(progTex_); glUniform1f(locTexEmissive_, 0.0f);
-                    if (locTexDmgSamp_ >= 0) glUniform1i(locTexDmgSamp_, 1);
-                    if (locTexHasDmg_ >= 0) glUniform1f(locTexHasDmg_, hasDmg ? 1.0f : 0.0f);
-                    if (hasDmg) { glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, m.dmgTexId); glActiveTexture(GL_TEXTURE0); }
+                    if (curProg != progTex_) { glUseProgram(progTex_); curProg = progTex_; }
+                    if (curEm != 0) { glUniform1f(locTexEmissive_, 0.0f); curEm = 0; }
+                    if (!texDmgSampSet && locTexDmgSamp_ >= 0) { glUniform1i(locTexDmgSamp_, 1); texDmgSampSet = true; }
+                    int hd = hasDmg ? 1 : 0;
+                    if (locTexHasDmg_ >= 0 && curHasDmg != hd) { glUniform1f(locTexHasDmg_, hasDmg ? 1.0f : 0.0f); curHasDmg = hd; }
+                    unsigned wt1 = hasDmg ? m.dmgTexId : whiteTex_;
+                    if (curTex1 != wt1) { glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, wt1); curTex1 = wt1; glActiveTexture(GL_TEXTURE0); }
                     drawStaticSub(vbo, ibo, ic, tid, matMvp, m.cr, m.cg, m.cb, aUse, m.alphaTest, modM, hasVC, m.vertexColor, m.scrollU, m.scrollV);
-                    if (hasDmg) { glUniform1f(locTexHasDmg_, 0.0f); glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, whiteTex_); glActiveTexture(GL_TEXTURE0); }
                     return;
                 }
-                glUseProgram(progTexRefl_);
-                glUniformMatrix4fv(locRMvp_,1,GL_FALSE,matMvp); glUniformMatrix4fv(locRModel_,1,GL_FALSE,modM?modM:kIdentMat4);
-                glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, tid?tid:whiteTex_); glUniform1i(locRSamp_,0);
-                if (locRDmgSamp_>=0) glUniform1i(locRDmgSamp_,1); if (locRHasDmg_>=0) glUniform1f(locRHasDmg_,hasDmg?1.f:0.f);
-                if (hasDmg) { glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, m.dmgTexId); }
-                bool hs = (m.specTexId != 0) && (locRSpecSamp_>=0) && (locRHasSpec_>=0);
-                if (locRSpecSamp_>=0) glUniform1i(locRSpecSamp_,2); if (locRHasSpec_>=0) glUniform1f(locRHasSpec_,hs?1.f:0.f);
-                if (hs) { glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, m.specTexId); }
-                glActiveTexture(GL_TEXTURE0);
+                if (curProg != progTexRefl_) { glUseProgram(progTexRefl_); curProg = progTexRefl_; }
+                if (!rSampSet) {
+                    glUniform1i(locRSamp_, 0);
+                    if (locRDmgSamp_ >= 0) glUniform1i(locRDmgSamp_, 1);
+                    if (locRSpecSamp_ >= 0) glUniform1i(locRSpecSamp_, 2);
+                    rSampSet = true;
+                }
+                glUniformMatrix4fv(locRMvp_, 1, GL_FALSE, matMvp);
+                glUniformMatrix4fv(locRModel_, 1, GL_FALSE, modM ? modM : kIdentMat4);
+                int hd = hasDmg ? 1 : 0;
+                if (locRHasDmg_ >= 0 && curRHasDmg != hd) { glUniform1f(locRHasDmg_, hasDmg ? 1.f : 0.f); curRHasDmg = hd; }
+                unsigned wt1 = hasDmg ? m.dmgTexId : whiteTex_;
+                if (curTex1 != wt1) { glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, wt1); curTex1 = wt1; }
+                bool hs = (m.specTexId != 0) && (locRSpecSamp_ >= 0) && (locRHasSpec_ >= 0);
+                int hsi = hs ? 1 : 0;
+                if (locRHasSpec_ >= 0 && curRHasSpec != hsi) { glUniform1f(locRHasSpec_, hs ? 1.f : 0.f); curRHasSpec = hsi; }
+                unsigned wt2 = hs ? m.specTexId : whiteTex_;
+                if (curTex2 != wt2) { glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, wt2); curTex2 = wt2; }
+                glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, tid ? tid : whiteTex_);
                 glUniform3f(locRSpecParams_, m.specStr, m.envStr, m.shininess);
-                glUniform4f(locRCol_,m.cr,m.cg,m.cb,aUse); glUniform1f(locRAlpha_,m.alphaTest?1.f:0.f);
-                if (locRUseVC_>=0) glUniform1f(locRUseVC_, (hasVC && m.vertexColor)?1.f:0.f);
-                if (locRUVScroll_>=0) glUniform2f(locRUVScroll_, std::fmod((float)lightAnimSec_*m.scrollU,1.f), std::fmod((float)lightAnimSec_*m.scrollV,1.f));
+                glUniform4f(locRCol_, m.cr, m.cg, m.cb, aUse);
+                glUniform1f(locRAlpha_, m.alphaTest ? 1.f : 0.f);
+                if (locRUseVC_ >= 0) glUniform1f(locRUseVC_, (hasVC && m.vertexColor) ? 1.f : 0.f);
+                if (locRUVScroll_ >= 0) glUniform2f(locRUVScroll_, std::fmod((float)lightAnimSec_ * m.scrollU, 1.f), std::fmod((float)lightAnimSec_ * m.scrollV, 1.f));
                 glBindBuffer(GL_ARRAY_BUFFER, vbo); glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo);
-                const int st = (hasVC?12:8)*4;
+                const int st = (hasVC ? 12 : 8) * 4;
                 glEnableVertexAttribArray(locRPos_); glEnableVertexAttribArray(locRNorm_); glEnableVertexAttribArray(locRUV_);
-                glVertexAttribPointer(locRPos_,3,GL_FLOAT,GL_FALSE,st,(void*)0); glVertexAttribPointer(locRNorm_,3,GL_FLOAT,GL_FALSE,st,(void*)12); glVertexAttribPointer(locRUV_,2,GL_FLOAT,GL_FALSE,st,(void*)24);
-                if (locRVertCol_>=0) { if (hasVC) { glEnableVertexAttribArray(locRVertCol_); glVertexAttribPointer(locRVertCol_,4,GL_FLOAT,GL_FALSE,st,(void*)32); }
-                    else { glDisableVertexAttribArray(locRVertCol_); glVertexAttrib4f(locRVertCol_,1,1,1,1); } }
+                glVertexAttribPointer(locRPos_, 3, GL_FLOAT, GL_FALSE, st, (void*)0);
+                glVertexAttribPointer(locRNorm_, 3, GL_FLOAT, GL_FALSE, st, (void*)12);
+                glVertexAttribPointer(locRUV_, 2, GL_FLOAT, GL_FALSE, st, (void*)24);
+                if (locRVertCol_ >= 0) {
+                    if (hasVC) { glEnableVertexAttribArray(locRVertCol_); glVertexAttribPointer(locRVertCol_, 4, GL_FLOAT, GL_FALSE, st, (void*)32); }
+                    else { glDisableVertexAttribArray(locRVertCol_); glVertexAttrib4f(locRVertCol_, 1, 1, 1, 1); }
+                }
                 glDrawElements(GL_TRIANGLES, ic, GL_UNSIGNED_SHORT, (void*)0);
                 glDisableVertexAttribArray(locRPos_); glDisableVertexAttribArray(locRNorm_); glDisableVertexAttribArray(locRUV_);
-                if (locRVertCol_>=0 && hasVC) glDisableVertexAttribArray(locRVertCol_);
-                glBindBuffer(GL_ARRAY_BUFFER,0); glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,0);
-                if (hasDmg) { glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, whiteTex_); }
-                if (hs) { glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, whiteTex_); }
-                glActiveTexture(GL_TEXTURE0);
-                glUseProgram(progTex_);
+                if (locRVertCol_ >= 0 && hasVC) glDisableVertexAttribArray(locRVertCol_);
+                glBindBuffer(GL_ARRAY_BUFFER, 0); glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
             };
         auto drawMatSub = [&](unsigned vbo, unsigned ibo, int ic, const ogremesh::SubMatInfo& m, const float* matMvp, const float* modM, float aOv, bool hasVC) {
             if (m.ca <= 0.01f) return;
-            if (m.doubleSided) glDisable(GL_CULL_FACE); else { glEnable(GL_CULL_FACE); glCullFace(GL_BACK); }
+            int wc = m.doubleSided ? 0 : 1;
+            if (wc != curCull) { if (wc) { glEnable(GL_CULL_FACE); glCullFace(GL_BACK); } else glDisable(GL_CULL_FACE); curCull = wc; }
             bool flOn = (m.flareIdx >= 0) && isFlareActive(a.sim, m.flareIdx);
             unsigned tid = m.isRenderdash ? (a.renderdashFboTex ? a.renderdashFboTex : renderdashTex_) : ((m.vcamIdx >= 0 && (size_t)m.vcamIdx < a.vcamTex.size() && a.vcamTex[m.vcamIdx]) ? a.vcamTex[m.vcamIdx] : ((flOn && m.texIdOn) ? m.texIdOn : m.texId));
             bool em = flOn || (m.flareIdx < 0 && m.hasEmissive);
             bool hasDmg = (m.dmgTexId != 0) && hasVC && (locTexDmgSamp_ >= 0) && (locTexHasDmg_ >= 0);
             if (em) {
-                glUseProgram(progTex_); glUniform1f(locTexEmissive_, 1.0f);
-                if (locTexDmgSamp_ >= 0) glUniform1i(locTexDmgSamp_, 1);
-                if (locTexHasDmg_ >= 0) glUniform1f(locTexHasDmg_, hasDmg ? 1.0f : 0.0f);
-                if (hasDmg) { glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, m.dmgTexId); glActiveTexture(GL_TEXTURE0); }
+                if (curProg != progTex_) { glUseProgram(progTex_); curProg = progTex_; }
+                if (curEm != 1) { glUniform1f(locTexEmissive_, 1.0f); curEm = 1; }
+                if (!texDmgSampSet && locTexDmgSamp_ >= 0) { glUniform1i(locTexDmgSamp_, 1); texDmgSampSet = true; }
+                int hd = hasDmg ? 1 : 0;
+                if (locTexHasDmg_ >= 0 && curHasDmg != hd) { glUniform1f(locTexHasDmg_, hasDmg ? 1.0f : 0.0f); curHasDmg = hd; }
+                unsigned wt1 = hasDmg ? m.dmgTexId : whiteTex_;
+                if (curTex1 != wt1) { glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, wt1); curTex1 = wt1; glActiveTexture(GL_TEXTURE0); }
                 drawStaticSub(vbo, ibo, ic, tid, matMvp, m.cr, m.cg, m.cb, aOv<1.f?std::min(m.ca,aOv):m.ca, m.alphaTest, modM, hasVC, m.vertexColor, m.scrollU, m.scrollV);
-                if (hasDmg) { glUniform1f(locTexHasDmg_, 0.0f); glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, whiteTex_); glActiveTexture(GL_TEXTURE0); }
-                glUniform1f(locTexEmissive_, 0.0f);
             } else {
                 drawSubWithRefl(vbo, ibo, ic, m, tid, matMvp, modM, aOv<1.f?std::min(m.ca,aOv):m.ca, hasVC, hasDmg);
             }
         };
-        glDisable(GL_CULL_FACE); drawSubmesh3D(a);
+        glDisable(GL_CULL_FACE); drawSubmesh3D(a); curProg = 0; curEm = -1; curHasDmg = -1; curCull = -1;
         for (const auto& wg : a.wingMeshes) if (!wg.mat.transparent && wg.vbo && wg.ibo && !wg.indices.empty()) drawMatSub(wg.vbo,wg.ibo,(int)wg.indices.size(),wg.mat,mvp_,nullptr,1.f,false);
         for (const auto& ab : a.airbrakeMeshes) if (ab.vbo && ab.ibo && !ab.indices.empty()) drawMatSub(ab.vbo,ab.ibo,(int)ab.indices.size(),ab.mat,mvp_,nullptr,1.f,false);
         for (size_t wi=0; wi<a.wheelMeshes.size(); wi++) if (a.wheelHasMesh[wi]) {
             const auto& wm = a.wheelMeshes[wi]; float rMvp[16]; mul4(mvp_, wm.rimModelMat, rMvp);
             for (const auto& rs : wm.rimSubs) if (!rs.mat.transparent) drawMatSub(rs.vbo,rs.ibo,rs.idxCount,rs.mat,rMvp,wm.rimModelMat,1.f,true);
-            if (wm.hasProcTire && !wm.tireIndices.empty() && !wm.tireMat.transparent && wm.tireMat.ca>0.01f)
+            if (wm.hasProcTire && !wm.tireIndices.empty() && !wm.tireMat.transparent && wm.tireMat.ca>0.01f) {
+                if (curProg != progTex_) { glUseProgram(progTex_); curProg = progTex_; }
+                if (curEm == 1) { glUniform1f(locTexEmissive_, 0.0f); curEm = 0; }
+                if (curHasDmg == 1 && locTexHasDmg_ >= 0) { glUniform1f(locTexHasDmg_, 0.0f); curHasDmg = 0; }
                 drawStaticSub(wm.tireVbo,wm.tireIbo,(int)wm.tireIndices.size(),wm.tireMat.texId,mvp_,wm.tireMat.cr,wm.tireMat.cg,wm.tireMat.cb,wm.tireMat.ca,wm.tireMat.alphaTest);
+            }
         }
         auto isVis = [&](int cm) { return cm==-3 ? false : (cm==-1 ? (camMode_!=CAM_CINE) : (cm>=0 ? (camMode_==CAM_CINE && (int)cineIdx_==cm) : true)); };
         for (const auto& fl : a.flexes) if (isVis(fl.camMode)) for (const auto& fs : fl.subs) if (!fs.mat.transparent) drawMatSub(fs.vbo,fs.ibo,(int)fs.indices.size(),fs.mat,mvp_,nullptr,1.f,true);
@@ -7357,65 +7533,92 @@ void Game::drawScene(double dt)
             for (const auto& ps : pr.subs) if (!ps.mat.transparent) drawMatSub(ps.vbo,ps.ibo,ps.idxCount,ps.mat,pMvp,pr.modelMat,1.f,true);
             if (pr.isWheel) { float wMvp[16]; mul4(mvp_, pr.wheelModelMat, wMvp); for (const auto& ws : pr.wheelSubs) if (!ws.mat.transparent) drawMatSub(ws.vbo,ws.ibo,ws.idxCount,ws.mat,wMvp,pr.wheelModelMat,1.f,true); }
         }
+        finishActorGL();
     }
     glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA); glDepthMask(GL_FALSE);
     for (size_t ai = 0; ai < actors_.size(); ai++) {
         const Actor& a = actors_[ai];
         if (!visActors[ai] || a.unstable) continue;
+        unsigned curProg = 0, curTex1 = whiteTex_, curTex2 = whiteTex_;
+        int curEm = -1, curHasDmg = -1, curRHasDmg = -1, curRHasSpec = -1, curCull = -1;
+        bool texDmgSampSet = false, rSampSet = false;
+        auto finishActorGL = [&]() {
+            if (curTex1 != whiteTex_) { glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, whiteTex_); curTex1 = whiteTex_; }
+            if (curTex2 != whiteTex_) { glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, whiteTex_); curTex2 = whiteTex_; }
+            glActiveTexture(GL_TEXTURE0);
+            if (curProg != progTex_) { glUseProgram(progTex_); curProg = progTex_; }
+            if (curEm == 1) { glUniform1f(locTexEmissive_, 0.0f); curEm = 0; }
+            if (curHasDmg == 1 && locTexHasDmg_ >= 0) { glUniform1f(locTexHasDmg_, 0.0f); curHasDmg = 0; }
+        };
         auto drawSubWithRefl = [&](unsigned vbo, unsigned ibo, int ic, const ogremesh::SubMatInfo& m, unsigned tid, const float* matMvp, const float* modM, float aUse, bool hasVC, bool hasDmg) {
                 bool useR = cfg_.gfxReflections && progTexRefl_ && (m.specStr > 0.02f || m.envStr > 0.02f);
                 if (!useR) {
-                    glUseProgram(progTex_); glUniform1f(locTexEmissive_, 0.0f);
-                    if (locTexDmgSamp_ >= 0) glUniform1i(locTexDmgSamp_, 1);
-                    if (locTexHasDmg_ >= 0) glUniform1f(locTexHasDmg_, hasDmg ? 1.0f : 0.0f);
-                    if (hasDmg) { glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, m.dmgTexId); glActiveTexture(GL_TEXTURE0); }
+                    if (curProg != progTex_) { glUseProgram(progTex_); curProg = progTex_; }
+                    if (curEm != 0) { glUniform1f(locTexEmissive_, 0.0f); curEm = 0; }
+                    if (!texDmgSampSet && locTexDmgSamp_ >= 0) { glUniform1i(locTexDmgSamp_, 1); texDmgSampSet = true; }
+                    int hd = hasDmg ? 1 : 0;
+                    if (locTexHasDmg_ >= 0 && curHasDmg != hd) { glUniform1f(locTexHasDmg_, hasDmg ? 1.0f : 0.0f); curHasDmg = hd; }
+                    unsigned wt1 = hasDmg ? m.dmgTexId : whiteTex_;
+                    if (curTex1 != wt1) { glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, wt1); curTex1 = wt1; glActiveTexture(GL_TEXTURE0); }
                     drawStaticSub(vbo, ibo, ic, tid, matMvp, m.cr, m.cg, m.cb, aUse, m.alphaTest, modM, hasVC, m.vertexColor, m.scrollU, m.scrollV);
-                    if (hasDmg) { glUniform1f(locTexHasDmg_, 0.0f); glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, whiteTex_); glActiveTexture(GL_TEXTURE0); }
                     return;
                 }
-                glUseProgram(progTexRefl_);
-                glUniformMatrix4fv(locRMvp_,1,GL_FALSE,matMvp); glUniformMatrix4fv(locRModel_,1,GL_FALSE,modM?modM:kIdentMat4);
-                glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, tid?tid:whiteTex_); glUniform1i(locRSamp_,0);
-                if (locRDmgSamp_>=0) glUniform1i(locRDmgSamp_,1); if (locRHasDmg_>=0) glUniform1f(locRHasDmg_,hasDmg?1.f:0.f);
-                if (hasDmg) { glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, m.dmgTexId); }
-                bool hs = (m.specTexId != 0) && (locRSpecSamp_>=0) && (locRHasSpec_>=0);
-                if (locRSpecSamp_>=0) glUniform1i(locRSpecSamp_,2); if (locRHasSpec_>=0) glUniform1f(locRHasSpec_,hs?1.f:0.f);
-                if (hs) { glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, m.specTexId); }
-                glActiveTexture(GL_TEXTURE0);
+                if (curProg != progTexRefl_) { glUseProgram(progTexRefl_); curProg = progTexRefl_; }
+                if (!rSampSet) {
+                    glUniform1i(locRSamp_, 0);
+                    if (locRDmgSamp_ >= 0) glUniform1i(locRDmgSamp_, 1);
+                    if (locRSpecSamp_ >= 0) glUniform1i(locRSpecSamp_, 2);
+                    rSampSet = true;
+                }
+                glUniformMatrix4fv(locRMvp_, 1, GL_FALSE, matMvp);
+                glUniformMatrix4fv(locRModel_, 1, GL_FALSE, modM ? modM : kIdentMat4);
+                int hd = hasDmg ? 1 : 0;
+                if (locRHasDmg_ >= 0 && curRHasDmg != hd) { glUniform1f(locRHasDmg_, hasDmg ? 1.f : 0.f); curRHasDmg = hd; }
+                unsigned wt1 = hasDmg ? m.dmgTexId : whiteTex_;
+                if (curTex1 != wt1) { glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, wt1); curTex1 = wt1; }
+                bool hs = (m.specTexId != 0) && (locRSpecSamp_ >= 0) && (locRHasSpec_ >= 0);
+                int hsi = hs ? 1 : 0;
+                if (locRHasSpec_ >= 0 && curRHasSpec != hsi) { glUniform1f(locRHasSpec_, hs ? 1.f : 0.f); curRHasSpec = hsi; }
+                unsigned wt2 = hs ? m.specTexId : whiteTex_;
+                if (curTex2 != wt2) { glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, wt2); curTex2 = wt2; }
+                glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, tid ? tid : whiteTex_);
                 glUniform3f(locRSpecParams_, m.specStr, m.envStr, m.shininess);
-                glUniform4f(locRCol_,m.cr,m.cg,m.cb,aUse); glUniform1f(locRAlpha_,m.alphaTest?1.f:0.f);
-                if (locRUseVC_>=0) glUniform1f(locRUseVC_, (hasVC && m.vertexColor)?1.f:0.f);
-                if (locRUVScroll_>=0) glUniform2f(locRUVScroll_, std::fmod((float)lightAnimSec_*m.scrollU,1.f), std::fmod((float)lightAnimSec_*m.scrollV,1.f));
+                glUniform4f(locRCol_, m.cr, m.cg, m.cb, aUse);
+                glUniform1f(locRAlpha_, m.alphaTest ? 1.f : 0.f);
+                if (locRUseVC_ >= 0) glUniform1f(locRUseVC_, (hasVC && m.vertexColor) ? 1.f : 0.f);
+                if (locRUVScroll_ >= 0) glUniform2f(locRUVScroll_, std::fmod((float)lightAnimSec_ * m.scrollU, 1.f), std::fmod((float)lightAnimSec_ * m.scrollV, 1.f));
                 glBindBuffer(GL_ARRAY_BUFFER, vbo); glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo);
-                const int st = (hasVC?12:8)*4;
+                const int st = (hasVC ? 12 : 8) * 4;
                 glEnableVertexAttribArray(locRPos_); glEnableVertexAttribArray(locRNorm_); glEnableVertexAttribArray(locRUV_);
-                glVertexAttribPointer(locRPos_,3,GL_FLOAT,GL_FALSE,st,(void*)0); glVertexAttribPointer(locRNorm_,3,GL_FLOAT,GL_FALSE,st,(void*)12); glVertexAttribPointer(locRUV_,2,GL_FLOAT,GL_FALSE,st,(void*)24);
-                if (locRVertCol_>=0) { if (hasVC) { glEnableVertexAttribArray(locRVertCol_); glVertexAttribPointer(locRVertCol_,4,GL_FLOAT,GL_FALSE,st,(void*)32); }
-                    else { glDisableVertexAttribArray(locRVertCol_); glVertexAttrib4f(locRVertCol_,1,1,1,1); } }
+                glVertexAttribPointer(locRPos_, 3, GL_FLOAT, GL_FALSE, st, (void*)0);
+                glVertexAttribPointer(locRNorm_, 3, GL_FLOAT, GL_FALSE, st, (void*)12);
+                glVertexAttribPointer(locRUV_, 2, GL_FLOAT, GL_FALSE, st, (void*)24);
+                if (locRVertCol_ >= 0) {
+                    if (hasVC) { glEnableVertexAttribArray(locRVertCol_); glVertexAttribPointer(locRVertCol_, 4, GL_FLOAT, GL_FALSE, st, (void*)32); }
+                    else { glDisableVertexAttribArray(locRVertCol_); glVertexAttrib4f(locRVertCol_, 1, 1, 1, 1); }
+                }
                 glDrawElements(GL_TRIANGLES, ic, GL_UNSIGNED_SHORT, (void*)0);
                 glDisableVertexAttribArray(locRPos_); glDisableVertexAttribArray(locRNorm_); glDisableVertexAttribArray(locRUV_);
-                if (locRVertCol_>=0 && hasVC) glDisableVertexAttribArray(locRVertCol_);
-                glBindBuffer(GL_ARRAY_BUFFER,0); glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,0);
-                if (hasDmg) { glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, whiteTex_); }
-                if (hs) { glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, whiteTex_); }
-                glActiveTexture(GL_TEXTURE0);
-                glUseProgram(progTex_);
+                if (locRVertCol_ >= 0 && hasVC) glDisableVertexAttribArray(locRVertCol_);
+                glBindBuffer(GL_ARRAY_BUFFER, 0); glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
             };
         auto drawMatSubT = [&](unsigned vbo, unsigned ibo, int ic, const ogremesh::SubMatInfo& m, const float* matMvp, const float* modM, bool hasVC) {
             if (m.ca <= 0.01f) return;
-            if (m.doubleSided) glDisable(GL_CULL_FACE); else { glEnable(GL_CULL_FACE); glCullFace(GL_BACK); }
+            int wc = m.doubleSided ? 0 : 1;
+            if (wc != curCull) { if (wc) { glEnable(GL_CULL_FACE); glCullFace(GL_BACK); } else glDisable(GL_CULL_FACE); curCull = wc; }
             bool flOn = (m.flareIdx >= 0) && isFlareActive(a.sim, m.flareIdx);
             unsigned tid = m.isRenderdash ? (a.renderdashFboTex ? a.renderdashFboTex : renderdashTex_) : ((m.vcamIdx >= 0 && (size_t)m.vcamIdx < a.vcamTex.size() && a.vcamTex[m.vcamIdx]) ? a.vcamTex[m.vcamIdx] : ((flOn && m.texIdOn) ? m.texIdOn : m.texId));
             bool em = flOn || (m.flareIdx < 0 && m.hasEmissive);
             bool hasDmg = (m.dmgTexId != 0) && hasVC && (locTexDmgSamp_ >= 0) && (locTexHasDmg_ >= 0);
             if (em) {
-                glUseProgram(progTex_); glUniform1f(locTexEmissive_, 1.0f);
-                if (locTexDmgSamp_ >= 0) glUniform1i(locTexDmgSamp_, 1);
-                if (locTexHasDmg_ >= 0) glUniform1f(locTexHasDmg_, hasDmg ? 1.0f : 0.0f);
-                if (hasDmg) { glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, m.dmgTexId); glActiveTexture(GL_TEXTURE0); }
+                if (curProg != progTex_) { glUseProgram(progTex_); curProg = progTex_; }
+                if (curEm != 1) { glUniform1f(locTexEmissive_, 1.0f); curEm = 1; }
+                if (!texDmgSampSet && locTexDmgSamp_ >= 0) { glUniform1i(locTexDmgSamp_, 1); texDmgSampSet = true; }
+                int hd = hasDmg ? 1 : 0;
+                if (locTexHasDmg_ >= 0 && curHasDmg != hd) { glUniform1f(locTexHasDmg_, hasDmg ? 1.0f : 0.0f); curHasDmg = hd; }
+                unsigned wt1 = hasDmg ? m.dmgTexId : whiteTex_;
+                if (curTex1 != wt1) { glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, wt1); curTex1 = wt1; glActiveTexture(GL_TEXTURE0); }
                 drawStaticSub(vbo, ibo, ic, tid, matMvp, m.cr, m.cg, m.cb, std::min(m.ca,0.94f), m.alphaTest, modM, hasVC, m.vertexColor, m.scrollU, m.scrollV);
-                if (hasDmg) { glUniform1f(locTexHasDmg_, 0.0f); glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, whiteTex_); glActiveTexture(GL_TEXTURE0); }
-                glUniform1f(locTexEmissive_, 0.0f);
             } else {
                 drawSubWithRefl(vbo, ibo, ic, m, tid, matMvp, modM, std::min(m.ca,0.94f), hasVC, hasDmg);
             }
@@ -7423,8 +7626,12 @@ void Game::drawScene(double dt)
         for (const auto& wm : a.wheelMeshes) {
             float rMvp[16]; mul4(mvp_, wm.rimModelMat, rMvp);
             for (const auto& rs : wm.rimSubs) if (rs.mat.transparent) drawMatSubT(rs.vbo,rs.ibo,rs.idxCount,rs.mat,rMvp,wm.rimModelMat,true);
-            if (wm.hasProcTire && !wm.tireIndices.empty() && wm.tireMat.transparent && wm.tireMat.ca>0.01f)
+            if (wm.hasProcTire && !wm.tireIndices.empty() && wm.tireMat.transparent && wm.tireMat.ca>0.01f) {
+                if (curProg != progTex_) { glUseProgram(progTex_); curProg = progTex_; }
+                if (curEm == 1) { glUniform1f(locTexEmissive_, 0.0f); curEm = 0; }
+                if (curHasDmg == 1 && locTexHasDmg_ >= 0) { glUniform1f(locTexHasDmg_, 0.0f); curHasDmg = 0; }
                 drawStaticSub(wm.tireVbo,wm.tireIbo,(int)wm.tireIndices.size(),wm.tireMat.texId,mvp_,wm.tireMat.cr,wm.tireMat.cg,wm.tireMat.cb,std::min(wm.tireMat.ca,0.94f),wm.tireMat.alphaTest);
+            }
         }
         auto isVis = [&](int cm) { return cm==-3 ? false : (cm==-1 ? (camMode_!=CAM_CINE) : (cm>=0 ? (camMode_==CAM_CINE && (int)cineIdx_==cm) : true)); };
         for (const auto& fl : a.flexes) if (isVis(fl.camMode)) for (const auto& fs : fl.subs) if (fs.mat.transparent) drawMatSubT(fs.vbo,fs.ibo,(int)fs.indices.size(),fs.mat,mvp_,nullptr,true);
@@ -7434,8 +7641,9 @@ void Game::drawScene(double dt)
             for (const auto& ps : pr.subs) if (ps.mat.transparent) drawMatSubT(ps.vbo,ps.ibo,ps.idxCount,ps.mat,pMvp,pr.modelMat,true);
             if (pr.isWheel) { float wMvp[16]; mul4(mvp_, pr.wheelModelMat, wMvp); for (const auto& ws : pr.wheelSubs) if (ws.mat.transparent) drawMatSubT(ws.vbo,ws.ibo,ws.idxCount,ws.mat,wMvp,pr.wheelModelMat,true); }
         }
+        finishActorGL();
     }
-    glDisable(GL_CULL_FACE); if (cfg_.gfxLights) for (const Actor& a : actors_) if (!a.unstable) drawFlares3D(a);
+    glDisable(GL_CULL_FACE); if (cfg_.gfxLights) for (size_t ai = 0; ai < actors_.size(); ai++) if (visActors[ai] && !actors_[ai].unstable) drawFlares3D(actors_[ai]);
     glDepthMask(GL_TRUE); glDisable(GL_BLEND); stepAndDrawParticles(dt);
     if (showWire_ || grabMode_)
     {

@@ -1813,6 +1813,14 @@ public:
 #endif
     }
 
+    bool stepOrig()
+    {
+#ifdef ROR_USE_ORIG_PHYSICS
+        return orig_ && ror_orig::StepActor(orig_.get(), *this);
+#else
+        return false;
+#endif
+    }
     void step()
     {
 #ifdef ROR_USE_ORIG_PHYSICS

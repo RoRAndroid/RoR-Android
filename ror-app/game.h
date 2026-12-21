@@ -513,6 +513,7 @@ private:
     int locTerrHeadPos_ = 0, locTerrHeadDir_ = 0, locTerrHeadRange_ = 0, locTerrHeadPow_ = 0, locTerrCamPos_ = -1, locTerrFogCol_ = -1, locTerrFogDist_ = -1;
     int locSkyPos_ = 0, locSkyMvp_ = 0, locSkyTop_ = 0, locSkyHor_ = 0, locSkySunDir_ = 0, locSkySunCol_ = 0, locSkyTime_ = -1;
     unsigned progShadowCast_ = 0, progShadowRecv_ = 0, shadowFbo_ = 0, shadowTex_ = 0, shadowRbo_ = 0;
+    int shadowRes_ = 0;
     int locSCPos_ = 0, locSCMvp_ = 0, locSRPos_ = 0, locSRMvp_ = 0, locSRShMat_ = 0, locSRShTex_ = 0, locSRModel_ = 0;
     float shadowMat_[16]{}; bool hasActiveShadow_ = false;
     int locWatPos_ = 0, locWatMvp_ = 0, locWatCam_ = 0, locWatTime_ = 0, locWatSunDir_ = 0, locWatSkyCol_ = 0, locWatLightCol_ = 0, locWatFogCol_ = 0, locWatFogDist_ = 0;
@@ -591,6 +592,16 @@ private:
     std::mutex physMtx_;
     std::condition_variable physCv_;
     bool physThreadStarted_ = false, physHasJob_ = false, physBusy_ = false, physQuit_ = false;
+    std::vector<std::thread> physWorkers_;
+    std::mutex wpMtx_;
+    std::condition_variable wpCv_, wpDoneCv_;
+    std::atomic<size_t> wpNext_{0};
+    int wpBatchSteps_ = 0, wpEpoch_ = 0, wpActive_ = 0;
+    bool wpQuit_ = false;
+    std::vector<size_t> wpList_;
+    void ensurePhysWorkers(size_t need);
+    void stopPhysWorkers();
+    void runParallelOrigBatch(const std::vector<size_t>& idxs, int nSteps);
     bool physNeedsSync_ = false;
     double physJobDt_ = 0.0, physJobMs_ = 0.0;
     float chaseYaw_ = 0, camYaw_ = 0, camPitch_ = 0.35f, camDist_ = 9.5f;
