@@ -357,7 +357,7 @@ private:
     void uploadDynVBO(const void* data, size_t bytes);
     void uploadDynIBO(const void* data, size_t bytes);
     void drawTerrainSurface(const float* matMvp, const SkyState& sky, float headPow);
-    void drawTerrain(const SkyState& sky);
+    void drawTerrain(const SkyState& sky, const float* skyProjP = nullptr);
     void renderSurveyMapFBO();
     void drawSurveyMap();
     int btnIdToHudSlot(int id) const;

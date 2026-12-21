@@ -851,20 +851,25 @@ struct FlexRuntime
                 if (fs.damaged.size() != cnt) fs.damaged.assign(cnt, 0);
                 dmgP = fs.damaged.data();
             }
+            int pRef = -1, pNx = -1, pNy = -1;
+            float dx0 = 0, dx1 = 0, dx2 = 0, dy0 = 0, dy1 = 0, dy2 = 0, dz0 = 0, dz1 = 0, dz2 = 0;
             for (size_t i = 0; i < cnt; i++, dp += 12)
             {
                 const auto& l = lp[i];
                 const mini::V3& rp = nd[l.ref].pos;
                 if (!l.rigid)
                 {
-                    const mini::V3& xp = nd[l.nx].pos;
-                    const mini::V3& yp = nd[l.ny].pos;
-                    float dx0 = xp.x - rp.x, dx1 = xp.y - rp.y, dx2 = xp.z - rp.z;
-                    float dy0 = yp.x - rp.x, dy1 = yp.y - rp.y, dy2 = yp.z - rp.z;
-                    float dz0 = dx1 * dy2 - dx2 * dy1, dz1 = dx2 * dy0 - dx0 * dy2, dz2 = dx0 * dy1 - dx1 * dy0;
-                    float zl2 = dz0 * dz0 + dz1 * dz1 + dz2 * dz2;
-                    float iz = (zl2 > 1e-12f) ? (1.0f / std::sqrt(zl2)) : 0.0f;
-                    dz0 *= iz; dz1 *= iz; dz2 *= iz;
+                    if (l.ref != pRef || l.nx != pNx || l.ny != pNy) {
+                        pRef = l.ref; pNx = l.nx; pNy = l.ny;
+                        const mini::V3& xp = nd[l.nx].pos;
+                        const mini::V3& yp = nd[l.ny].pos;
+                        dx0 = xp.x - rp.x; dx1 = xp.y - rp.y; dx2 = xp.z - rp.z;
+                        dy0 = yp.x - rp.x; dy1 = yp.y - rp.y; dy2 = yp.z - rp.z;
+                        dz0 = dx1 * dy2 - dx2 * dy1; dz1 = dx2 * dy0 - dx0 * dy2; dz2 = dx0 * dy1 - dx1 * dy0;
+                        float zl2 = dz0 * dz0 + dz1 * dz1 + dz2 * dz2;
+                        float iz = (zl2 > 1e-12f) ? (1.0f / std::sqrt(zl2)) : 0.0f;
+                        dz0 *= iz; dz1 *= iz; dz2 *= iz;
+                    }
                     dp[0] = rp.x + dx0 * l.lc.x + dy0 * l.lc.y + dz0 * l.lc.z;
                     dp[1] = rp.y + dx1 * l.lc.x + dy1 * l.lc.y + dz1 * l.lc.z;
                     dp[2] = rp.z + dx2 * l.lc.x + dy2 * l.lc.y + dz2 * l.lc.z;
