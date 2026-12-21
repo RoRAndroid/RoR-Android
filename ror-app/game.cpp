@@ -600,7 +600,7 @@ void Game::loadSettings()
             else if (k == "lang") cfg_.langRu = (v == "ru" || v == "1");
             else if (k == "rorDash") cfg_.dashMode = std::max(0, std::min(2, std::atoi(v.c_str())));
             else if (k == "radialHud") cfg_.radialHud = (std::atoi(v.c_str()) != 0);
-            else if (k == "renderScale") { int rs = std::atoi(v.c_str()); cfg_.renderScalePct = (rs<=42)?35:((rs<=57)?50:((rs<=70)?65:((rs<=80)?75:((rs<=92)?85:100)))); }
+            else if (k == "renderScale") { int rs = std::atoi(v.c_str()); cfg_.renderScalePct = (rs<=20)?15:((rs<=30)?25:((rs<=42)?35:((rs<=57)?50:((rs<=70)?65:((rs<=80)?75:((rs<=92)?85:100)))))); }
             else if (k == "gfxDist") cfg_.gfxDistMode = std::max(0, std::min(4, std::atoi(v.c_str())));
             else if (k == "gfxSplat") cfg_.gfxSplat = (std::atoi(v.c_str()) != 0);
             else if (k == "gfxLights") cfg_.gfxLights = (std::atoi(v.c_str()) != 0);
@@ -5148,7 +5148,7 @@ void Game::buttonPressed(int id)
     case B_SET_GFX: showGfxMenu_ = true; showBindsMenu_ = false; showColorMenu_ = false; showSlowMoMenu_ = false; scroll_ = 0; break;
     case B_GFX_BACK: showGfxMenu_ = false; scroll_ = 0; break;
     case B_GFX_PRESET: applyGfxPreset((cfg_.gfxPreset + 1) % 4); enforceSkidLimit(); break;
-    case B_GFX_SCALE: { cfg_.gfxPreset=4; static const int kSc[6]={100,85,75,65,50,35}; int nx=100; for(int i=0;i<6;i++) if(cfg_.renderScalePct==kSc[i]){nx=kSc[(i+1)%6];break;} cfg_.renderScalePct=nx; saveSettings(); } break;
+    case B_GFX_SCALE: { cfg_.gfxPreset=4; static const int kSc[8]={100,85,75,65,50,35,25,15}; int nx=100; for(int i=0;i<8;i++) if(cfg_.renderScalePct==kSc[i]){nx=kSc[(i+1)%8];break;} cfg_.renderScalePct=nx; saveSettings(); } break;
     case B_GFX_DIST: cfg_.gfxPreset=4; cfg_.gfxDistMode=(cfg_.gfxDistMode+1)%5; saveSettings(); break;
     case B_GFX_SPLAT: cfg_.gfxPreset=4; cfg_.gfxSplat=!cfg_.gfxSplat; saveSettings(); break;
     case B_GFX_LIGHTS: cfg_.gfxPreset=4; cfg_.gfxLights=!cfg_.gfxLights; saveSettings(); break;
