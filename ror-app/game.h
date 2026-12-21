@@ -527,6 +527,7 @@ private:
     static constexpr size_t kMaxSkidQuads = 1800;
     std::vector<SkidQuad> skidQuads_;
     size_t skidHead_ = 0;
+    uint8_t skidBucketMask_ = 0;
     void clearSkidmarks(bool keepGeometry = false);
     void updateSkidmarks();
     void drawSkidmarks();

@@ -560,45 +560,40 @@ void SyncFromActor(OrigActorHandle* h, mini::RigSim& sim) {
 
     auto& sw = sim.wheelsMut();
     size_t wc = std::min((size_t)a->ar_num_wheels, sw.size());
-    for (size_t i = 0; i < wc; i++) {
-        const auto& wl = a->ar_wheels[i];
-        sw[i].speed = wl.wh_speed;
-        sw[i].avg_speed = wl.wh_avg_speed;
-        sw[i].detached = wl.wh_is_detached;
-        sw[i].net_rp = wl.wh_net_rp;
-        sw[i].skid_active = false;
-        if (!wl.wh_is_detached && wl.wh_axis_node_0 && wl.wh_axis_node_1) {
-            Ogre::Vector3 ax = wl.wh_axis_node_1->RelPosition - wl.wh_axis_node_0->RelPosition;
-            for (int j = 0; j < wl.wh_num_nodes; j++) {
-                const auto* wn = wl.wh_nodes[j];
-                if (!wn || (!wn->nd_has_ground_contact && !wn->nd_has_mesh_contact) || !wn->nd_last_collision_gm) continue;
-                if (wn->nd_avg_collision_slip > 3.5f && wn->nd_last_collision_slip.squaredLength() > 6.25f) {
-                    uint8_t k = 0;
-                    if (wn->nd_last_collision_gm->fx_type == RoR::Collisions::FX_HARD) k = 1;
-                    else if (wn->nd_last_collision_gm->fx_type == RoR::Collisions::FX_DUSTY) k = 2;
-                    else if (wn->nd_last_collision_gm->fx_type == RoR::Collisions::FX_CLUMPY) k = 3;
-                    if (!k) continue;
-                    Ogre::Vector3 wp = a->ar_origin + wn->RelPosition;
-                    sw[i].skid_active = true;
-                    sw[i].skid_kind = k;
-                    sw[i].skid_node_parity = (uint8_t)(j & 1);
-                    sw[i].skid_slip = wn->nd_avg_collision_slip;
-                    sw[i].skid_width = std::max(0.20f, wl.wh_width);
-                    sw[i].skid_pos = {wp.x, wp.y, wp.z};
-                    sw[i].skid_axis = {ax.x, ax.y, ax.z};
-                    break;
-                }
-            }
-        }
-    }
-
     float maxTyreSlip = 0.0f;
     for (int i = 0; i < a->ar_num_wheels; i++) {
-        if (a->ar_wheels[i].wh_is_detached) continue;
-        for (int j = 0; j < a->ar_wheels[i].wh_num_nodes; j++) {
-            const auto* wn = a->ar_wheels[i].wh_nodes[j];
-            if (wn && (wn->nd_has_ground_contact || wn->nd_has_mesh_contact))
-                maxTyreSlip = std::max(maxTyreSlip, wn->nd_avg_collision_slip);
+        const auto& wl = a->ar_wheels[i];
+        bool hasW = ((size_t)i < wc);
+        if (hasW) {
+            sw[i].speed = wl.wh_speed;
+            sw[i].avg_speed = wl.wh_avg_speed;
+            sw[i].detached = wl.wh_is_detached;
+            sw[i].net_rp = wl.wh_net_rp;
+            sw[i].skid_active = false;
+        }
+        if (wl.wh_is_detached) continue;
+        bool needSkid = hasW && wl.wh_axis_node_0 && wl.wh_axis_node_1;
+        for (int j = 0; j < wl.wh_num_nodes; j++) {
+            const auto* wn = wl.wh_nodes[j];
+            if (!wn || (!wn->nd_has_ground_contact && !wn->nd_has_mesh_contact)) continue;
+            if (wn->nd_avg_collision_slip > maxTyreSlip) maxTyreSlip = wn->nd_avg_collision_slip;
+            if (needSkid && !sw[i].skid_active && wn->nd_last_collision_gm &&
+                wn->nd_avg_collision_slip > 3.5f && wn->nd_last_collision_slip.squaredLength() > 6.25f) {
+                uint8_t k = 0;
+                if (wn->nd_last_collision_gm->fx_type == RoR::Collisions::FX_HARD) k = 1;
+                else if (wn->nd_last_collision_gm->fx_type == RoR::Collisions::FX_DUSTY) k = 2;
+                else if (wn->nd_last_collision_gm->fx_type == RoR::Collisions::FX_CLUMPY) k = 3;
+                if (!k) continue;
+                Ogre::Vector3 ax = wl.wh_axis_node_1->RelPosition - wl.wh_axis_node_0->RelPosition;
+                Ogre::Vector3 wp = a->ar_origin + wn->RelPosition;
+                sw[i].skid_active = true;
+                sw[i].skid_kind = k;
+                sw[i].skid_node_parity = (uint8_t)(j & 1);
+                sw[i].skid_slip = wn->nd_avg_collision_slip;
+                sw[i].skid_width = std::max(0.20f, wl.wh_width);
+                sw[i].skid_pos = {wp.x, wp.y, wp.z};
+                sw[i].skid_axis = {ax.x, ax.y, ax.z};
+            }
         }
     }
     sim.syncTelemetryFromOrig(a->ar_hydro_dir_state, a->ar_wheel_speed,

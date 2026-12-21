@@ -2363,7 +2363,7 @@ void Game::updateVideoCamerasFBO(Actor& a)
 
 void Game::clearSkidmarks(bool keepGeometry)
 {
-    if (!keepGeometry) { skidQuads_.clear(); skidHead_ = 0; }
+    if (!keepGeometry) { skidQuads_.clear(); skidHead_ = 0; skidBucketMask_ = 0; }
     for (Actor& a : actors_) for (auto& ws : a.wheelSkids) ws.hasLast = false;
 }
 
@@ -2399,6 +2399,7 @@ void Game::updateSkidmarks()
                 SkidQuad q{(uint8_t)bucket, ws.pL, ws.pR, pL, pR, ws.u, ws.u + du, r, g, b, alpha};
                 if (skidQuads_.size() < kMaxSkidQuads) skidQuads_.push_back(q);
                 else { skidQuads_[skidHead_] = q; skidHead_ = (skidHead_ + 1) % kMaxSkidQuads; }
+                skidBucketMask_ |= (uint8_t)(1u << bucket);
                 ws.u = std::fmod(ws.u + du, 64.0f); ws.lastAv = av; ws.pL = pL; ws.pR = pR;
             } else {
                 ws.hasLast = true; ws.lastAv = av; ws.pL = pL; ws.pR = pR; ws.lastBucket = bucket; ws.u = 0.0f;
@@ -2415,6 +2416,7 @@ void Game::drawSkidmarks()
     glEnable(GL_POLYGON_OFFSET_FILL); glPolygonOffset(-2.0f, -2.0f);
     const float maxD2 = 220.0f * 220.0f;
     for (int bi = 0; bi < 6; bi++) {
+        if (!(skidBucketMask_ & (1u << bi))) continue;
         unsigned tid = skidTex_[bi]; if (!tid) continue;
         batchVerts_.clear(); batchIdx_.clear();
         for (const SkidQuad& q : skidQuads_) {
@@ -7695,7 +7697,14 @@ void Game::drawScene(double dt)
             }
         }
         auto isVis = [&](int cm) { return cm==-3 ? false : (cm==-1 ? (camMode_!=CAM_CINE) : (cm>=0 ? (camMode_==CAM_CINE && (int)cineIdx_==cm) : true)); };
-        for (const auto& fl : a.flexes) if (isVis(fl.camMode)) for (const auto& fs : fl.subs) if (!fs.mat.transparent) drawMatSub(fs.vbo,fs.ibo,(int)fs.indices.size(),fs.mat,mvp_,nullptr,1.f,true);
+        auto wantRefl = [&](const ogremesh::SubMatInfo& m) {
+            bool em = ((m.flareIdx >= 0) && isFlareActive(a.sim, m.flareIdx)) || (m.flareIdx < 0 && m.hasEmissive);
+            return !em && cfg_.gfxReflections && progTexRefl_ && (m.specStr > 0.02f || m.envStr > 0.02f) && (isActiveAct || actors_.size() < 3 || ad2 < 18.0f * 18.0f);
+        };
+        for (int pass = 0; pass < 2; pass++)
+            for (const auto& fl : a.flexes) if (isVis(fl.camMode))
+                for (const auto& fs : fl.subs) if (!fs.mat.transparent && (wantRefl(fs.mat) ? 1 : 0) == pass)
+                    drawMatSub(fs.vbo,fs.ibo,(int)fs.indices.size(),fs.mat,mvp_,nullptr,1.f,true);
         for (const auto& pr : a.props) if (pr.visible && isVis(pr.def.cam_mode)) {
             float pMvp[16]; mul4(mvp_, pr.modelMat, pMvp);
             for (const auto& ps : pr.subs) if (!ps.mat.transparent) drawMatSub(ps.vbo,ps.ibo,ps.idxCount,ps.mat,pMvp,pr.modelMat,1.f,true);
