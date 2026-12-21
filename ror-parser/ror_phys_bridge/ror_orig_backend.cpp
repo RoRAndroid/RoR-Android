@@ -917,7 +917,6 @@ void ResetActorInPlace(OrigActorHandle* h, mini::RigSim& sim) {
     a->ar_state = RoR::ActorState::LOCAL_SIMULATED;
     a->ar_physics_paused = false;
     a->m_ongoing_reset = false;
-    g_step_mgr.WakeUpAllActors();
     h->valid = true;
     SyncFromActor(h, sim);
 }

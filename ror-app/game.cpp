@@ -6267,11 +6267,16 @@ void Game::stepPhysics(double dt)
             for (size_t k = 0; k < parIdx.size(); k++) sts[k] = actors_[parIdx[k]].sim.stats();
             for (size_t i = 0; i < parIdx.size() && canPar; i++) {
                 if (!sts[i].finite) { canPar = false; break; }
-                float vi = std::hypot(sts[i].vel_x, sts[i].vel_z);
+                auto speed3 = [&](size_t idx) -> float {
+                    const auto& ns = actors_[parIdx[idx]].sim.nodes();
+                    if (!ns.empty()) { const auto& v = ns[0].vel; return std::sqrt(v.x*v.x + v.y*v.y + v.z*v.z); }
+                    return std::hypot(sts[idx].vel_x, sts[idx].vel_z);
+                };
+                float vi = speed3(i);
                 for (size_t j = i + 1; j < parIdx.size(); j++) {
                     if (!sts[j].finite) { canPar = false; break; }
-                    float vj = std::hypot(sts[j].vel_x, sts[j].vel_z);
-                    float margin = std::min(3.5f, 0.8f + (vi + vj) * 0.025f);
+                    float vj = speed3(j);
+                    float margin = std::min(25.0f, 0.8f + (vi + vj) * 0.045f);
                     if (sts[i].max_x + margin >= sts[j].min_x && sts[j].max_x + margin >= sts[i].min_x &&
                         sts[i].max_z + margin >= sts[j].min_z && sts[j].max_z + margin >= sts[i].min_z &&
                         sts[i].max_y + margin >= sts[j].min_y && sts[j].max_y + margin >= sts[i].min_y) {
@@ -6298,6 +6303,7 @@ void Game::stepPhysics(double dt)
                 }
             }
             if (accum_ > (cfg_.autoSlowMo ? 0.05 : 0.15)) accum_ = 0;
+            if (dt > 1e-4) rtFactor_ = rtFactor_ * 0.9 + 0.1 * (steps * mini::kPhysicsDt / dt);
             return;
         }
     }
