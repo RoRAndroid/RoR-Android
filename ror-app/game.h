@@ -262,6 +262,8 @@ private:
         std::vector<uint16_t> submeshIndices;
         bool assetsDirty = false;
         std::vector<mini::RigSim::N> restNodes;
+        struct WheelSkid { bool hasLast = false; uint8_t offFrames = 0; int lastBucket = -1; mini::V3 lastAv{0,0,0}, pL{0,0,0}, pR{0,0,0}; float u = 0.0f; };
+        std::vector<WheelSkid> wheelSkids;
         int gearMode = 1;
         bool unstable = false;
         float spawnCamRad = 4.5f;
@@ -520,6 +522,14 @@ private:
     std::vector<VisTerrSub> visOpaque_, visTransp_;
     std::vector<float> batchVerts_; std::vector<uint16_t> batchIdx_;
     unsigned whiteTex_ = 0, renderdashTex_ = 0, glowTex_ = 0, menuBgTex_ = 0, dynVbo_ = 0, dynIbo_ = 0;
+    unsigned skidTex_[6] = {0, 0, 0, 0, 0, 0};
+    struct SkidQuad { uint8_t bucket = 0; mini::V3 a0, a1, b0, b1; float u0 = 0, u1 = 1; float r = 1, g = 1, b = 1, a = 0.85f; };
+    static constexpr size_t kMaxSkidQuads = 1800;
+    std::vector<SkidQuad> skidQuads_;
+    size_t skidHead_ = 0;
+    void clearSkidmarks(bool keepGeometry = false);
+    void updateSkidmarks();
+    void drawSkidmarks();
     int menuBgW_ = 1280, menuBgH_ = 720;
     bool menuBgTried_ = false;
     std::vector<std::string> customWallpapers_;

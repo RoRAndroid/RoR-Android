@@ -226,11 +226,12 @@ static void EnsureRoRDefaults() {
     RoR::App::sim_realistic_commands->setVal(0);
 }
 
-static void AddGM(RoR::Collisions& col, const char* name, float va, float ms, float mc,
+static void AddGM(RoR::Collisions& col, const char* name, int fxType, float va, float ms, float mc,
                   float t2, float vs, float alpha, float strength, float solidLvl,
                   float fluidDens = 0.0f, float flowK = 0.0f, float flowN = 1.0f) {
     RoR::ground_model_t gm;
     std::memset(&gm, 0, sizeof(gm));
+    gm.fx_type = fxType;
     gm.fx_colour = Ogre::ColourValue::White;
     gm.va = va; gm.ms = ms; gm.mc = mc; gm.t2 = t2; gm.vs = vs; gm.alpha = alpha;
     gm.strength = strength; gm.solid_ground_level = solidLvl;
@@ -243,17 +244,17 @@ static void AddGM(RoR::Collisions& col, const char* name, float va, float ms, fl
 }
 
 static void PopulateGroundModels(RoR::Collisions& col) {
-    AddGM(col, "concrete", 3.0f, 1.20f, 0.75f, 0.010f, 6.0f, 2.0f, 1.0f, 0.00f);
-    AddGM(col, "asphalt",  3.0f, 1.25f, 0.80f, 0.010f, 6.0f, 2.0f, 1.0f, 0.00f);
-    AddGM(col, "gravel",   2.0f, 0.75f, 0.55f, 0.015f, 4.0f, 2.0f, 0.9f, 0.00f);
-    AddGM(col, "grass",    2.0f, 0.65f, 0.45f, 0.020f, 3.5f, 2.0f, 0.8f, 0.02f);
-    AddGM(col, "mud",      1.0f, 0.50f, 0.35f, 0.100f, 2.5f, 2.0f, 0.4f, 0.25f);
-    AddGM(col, "sand",     1.0f, 0.60f, 0.45f, 0.050f, 3.0f, 2.0f, 0.5f, 0.15f);
-    AddGM(col, "ice",      0.2f, 0.15f, 0.10f, 0.005f, 1.0f, 2.0f, 1.0f, 0.00f);
-    AddGM(col, "snow",     0.5f, 0.35f, 0.25f, 0.020f, 2.0f, 2.0f, 0.6f, 0.10f);
-    AddGM(col, "rock",     3.0f, 1.10f, 0.70f, 0.010f, 5.0f, 2.0f, 1.0f, 0.00f);
-    AddGM(col, "metal",    3.0f, 0.90f, 0.60f, 0.010f, 5.0f, 2.0f, 1.0f, 0.00f);
-    AddGM(col, "water",    0.1f, 0.10f, 0.10f, 0.000f, 1.0f, 1.0f, 0.1f, 0.00f, 1000.0f, 100.0f, 1.0f);
+    AddGM(col, "concrete", RoR::Collisions::FX_HARD,   3.0f, 1.20f, 0.75f, 0.010f, 6.0f, 2.0f, 1.0f, 0.00f);
+    AddGM(col, "asphalt",  RoR::Collisions::FX_HARD,   3.0f, 1.25f, 0.80f, 0.010f, 6.0f, 2.0f, 1.0f, 0.00f);
+    AddGM(col, "gravel",   RoR::Collisions::FX_DUSTY,  2.0f, 0.75f, 0.55f, 0.015f, 4.0f, 2.0f, 0.9f, 0.00f);
+    AddGM(col, "grass",    RoR::Collisions::FX_DUSTY,  2.0f, 0.65f, 0.45f, 0.020f, 3.5f, 2.0f, 0.8f, 0.02f);
+    AddGM(col, "mud",      RoR::Collisions::FX_DUSTY,  1.0f, 0.50f, 0.35f, 0.100f, 2.5f, 2.0f, 0.4f, 0.25f);
+    AddGM(col, "sand",     RoR::Collisions::FX_DUSTY,  1.0f, 0.60f, 0.45f, 0.050f, 3.0f, 2.0f, 0.5f, 0.15f);
+    AddGM(col, "ice",      RoR::Collisions::FX_NONE,   0.2f, 0.15f, 0.10f, 0.005f, 1.0f, 2.0f, 1.0f, 0.00f);
+    AddGM(col, "snow",     RoR::Collisions::FX_CLUMPY, 0.5f, 0.35f, 0.25f, 0.020f, 2.0f, 2.0f, 0.6f, 0.10f);
+    AddGM(col, "rock",     RoR::Collisions::FX_HARD,   3.0f, 1.10f, 0.70f, 0.010f, 5.0f, 2.0f, 1.0f, 0.00f);
+    AddGM(col, "metal",    RoR::Collisions::FX_HARD,   3.0f, 0.90f, 0.60f, 0.010f, 5.0f, 2.0f, 1.0f, 0.00f);
+    AddGM(col, "water",    RoR::Collisions::FX_NONE,   0.1f, 0.10f, 0.10f, 0.000f, 1.0f, 1.0f, 0.1f, 0.00f, 1000.0f, 100.0f, 1.0f);
     auto& gms = *col.getGroundModels();
     if (gms.count("concrete")) col.defaultgm = &gms["concrete"];
     if (gms.count("gravel"))   col.defaultgroundgm = &gms["gravel"];
@@ -565,6 +566,30 @@ void SyncFromActor(OrigActorHandle* h, mini::RigSim& sim) {
         sw[i].avg_speed = wl.wh_avg_speed;
         sw[i].detached = wl.wh_is_detached;
         sw[i].net_rp = wl.wh_net_rp;
+        sw[i].skid_active = false;
+        if (!wl.wh_is_detached && wl.wh_axis_node_0 && wl.wh_axis_node_1) {
+            Ogre::Vector3 ax = wl.wh_axis_node_1->RelPosition - wl.wh_axis_node_0->RelPosition;
+            for (int j = 0; j < wl.wh_num_nodes; j++) {
+                const auto* wn = wl.wh_nodes[j];
+                if (!wn || (!wn->nd_has_ground_contact && !wn->nd_has_mesh_contact) || !wn->nd_last_collision_gm) continue;
+                if (wn->nd_avg_collision_slip > 3.5f && wn->nd_last_collision_slip.squaredLength() > 6.25f) {
+                    uint8_t k = 0;
+                    if (wn->nd_last_collision_gm->fx_type == RoR::Collisions::FX_HARD) k = 1;
+                    else if (wn->nd_last_collision_gm->fx_type == RoR::Collisions::FX_DUSTY) k = 2;
+                    else if (wn->nd_last_collision_gm->fx_type == RoR::Collisions::FX_CLUMPY) k = 3;
+                    if (!k) continue;
+                    Ogre::Vector3 wp = a->ar_origin + wn->RelPosition;
+                    sw[i].skid_active = true;
+                    sw[i].skid_kind = k;
+                    sw[i].skid_node_parity = (uint8_t)(j & 1);
+                    sw[i].skid_slip = wn->nd_avg_collision_slip;
+                    sw[i].skid_width = std::max(0.20f, wl.wh_width);
+                    sw[i].skid_pos = {wp.x, wp.y, wp.z};
+                    sw[i].skid_axis = {ax.x, ax.y, ax.z};
+                    break;
+                }
+            }
+        }
     }
 
     float maxTyreSlip = 0.0f;

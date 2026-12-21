@@ -777,6 +777,14 @@ void Game::gfxInit()
 
     std::vector<uint8_t> white = {255, 255, 255, 255};
     whiteTex_ = tex::UploadTextureGL(1, 1, white);
+    {
+        static const char* kSkid[6] = {"ror_res/textures/Box1.png","ror_res/textures/Box2.png","ror_res/textures/Box3.png","ror_res/textures/BoxA1.png","ror_res/textures/BoxA2.png","ror_res/textures/BoxA3.png"};
+        for (int i = 0; i < 6; i++) {
+            skidTex_[i] = 0; std::string raw; int w = 0, h = 0; bool a = false; std::vector<uint8_t> rgba;
+            if (ReadBuiltinAsset(kSkid[i], raw) && tex::DecodeImage(raw.data(), raw.size(), w, h, a, rgba))
+                skidTex_[i] = tex::UploadTextureGL(w, h, rgba);
+        }
+    }
     std::vector<uint8_t> dash(128 * 128 * 4);
     for (int y = 0; y < 128; y++) for (int x = 0; x < 128; x++) {
         size_t i = (size_t)(y * 128 + x) * 4;
@@ -879,6 +887,7 @@ void Game::gfxLost()
     }
     gfxReady_ = false;
     whiteTex_ = 0; renderdashTex_ = 0; glowTex_ = 0; menuBgTex_ = 0; menuBgTried_ = false; bobTex_ = 0; bobVbo_ = 0; bobIbo_ = 0; font_.lostGL();
+    for (int i = 0; i < 6; i++) skidTex_[i] = 0;
     dash_ = DashTexSet(); localThumbs_.clear(); repoThumbs_.clear();
     progSky_ = 0; progWater_ = 0; sceneFbo_ = 0; sceneTex_ = 0; sceneRbo_ = 0; sceneFboW_ = 0; sceneFboH_ = 0;
     dynVbo_ = 0; dynIbo_ = 0; dynVboCap_ = 0; dynIboCap_ = 0;
@@ -2346,6 +2355,81 @@ void Game::updateVideoCamerasFBO(Actor& a)
     glViewport(prevVp[0], prevVp[1], prevVp[2], prevVp[3]);
 }
 
+void Game::clearSkidmarks(bool keepGeometry)
+{
+    if (!keepGeometry) { skidQuads_.clear(); skidHead_ = 0; }
+    for (Actor& a : actors_) for (auto& ws : a.wheelSkids) ws.hasLast = false;
+}
+
+void Game::updateSkidmarks()
+{
+    for (Actor& a : actors_) {
+        if (a.unstable) continue;
+        const auto& whs = a.sim.wheels();
+        if (a.wheelSkids.size() != whs.size()) a.wheelSkids.assign(whs.size(), Actor::WheelSkid{});
+        for (size_t wi = 0; wi < whs.size(); wi++) {
+            const auto& w = whs[wi]; auto& ws = a.wheelSkids[wi];
+            if (w.detached) { ws.hasLast = false; continue; }
+            if (!w.skid_active) { if (ws.offFrames < 4) ws.offFrames++; else ws.hasLast = false; continue; }
+            ws.offFrames = 0;
+            int bucket = (w.skid_kind == 1) ? ((w.skid_slip < 0.1f) ? 3 : ((w.skid_slip < 3.3f) ? 4 : 5))
+                                            : ((w.skid_slip < 0.1f) ? 0 : ((w.skid_slip < 3.5f) ? 1 : 2));
+            mini::V3 axis = (w.skid_node_parity & 1) ? (w.skid_axis * -1.0f) : w.skid_axis;
+            mini::V3 av = w.skid_pos + axis * 0.5f;
+            mini::V3 pL = w.skid_pos - axis * 0.2f; pL.y += 0.018f;
+            mini::V3 pR = w.skid_pos + axis * 1.2f; pR.y += 0.018f;
+            if (ws.hasLast) {
+                float dx = av.x - ws.lastAv.x, dy = av.y - ws.lastAv.y, dz = av.z - ws.lastAv.z;
+                float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+                if (dist < 0.25f) continue;
+                float maxDist = std::max(0.65f, w.skid_width * 1.5f);
+                if (dist > maxDist || ws.lastBucket != bucket) {
+                    ws.lastAv = av; ws.pL = pL; ws.pR = pR; ws.lastBucket = bucket; ws.u = 0.0f; continue;
+                }
+                float du = dist / 0.25f, alpha = std::min(0.90f, 0.42f + std::max(0.0f, w.skid_slip - 3.5f) * 0.035f);
+                float r = 0.95f, g = 0.95f, b = 0.95f;
+                if (w.skid_kind == 2) { r = 0.78f; g = 0.72f; b = 0.62f; alpha *= 0.85f; }
+                else if (w.skid_kind == 3) { r = 0.84f; g = 0.90f; b = 0.96f; alpha *= 0.85f; }
+                SkidQuad q{(uint8_t)bucket, ws.pL, ws.pR, pL, pR, ws.u, ws.u + du, r, g, b, alpha};
+                if (skidQuads_.size() < kMaxSkidQuads) skidQuads_.push_back(q);
+                else { skidQuads_[skidHead_] = q; skidHead_ = (skidHead_ + 1) % kMaxSkidQuads; }
+                ws.u = std::fmod(ws.u + du, 64.0f); ws.lastAv = av; ws.pL = pL; ws.pR = pR;
+            } else {
+                ws.hasLast = true; ws.lastAv = av; ws.pL = pL; ws.pR = pR; ws.lastBucket = bucket; ws.u = 0.0f;
+            }
+        }
+    }
+}
+
+void Game::drawSkidmarks()
+{
+    if (!gfxReady_ || skidQuads_.empty()) return;
+    glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glDepthMask(GL_FALSE); glDisable(GL_CULL_FACE);
+    glEnable(GL_POLYGON_OFFSET_FILL); glPolygonOffset(-2.0f, -2.0f);
+    const float maxD2 = 220.0f * 220.0f;
+    for (int bi = 0; bi < 6; bi++) {
+        unsigned tid = skidTex_[bi]; if (!tid) continue;
+        batchVerts_.clear(); batchIdx_.clear();
+        for (const SkidQuad& q : skidQuads_) {
+            if (q.bucket != bi) continue;
+            float dx = q.a0.x - camEye_[0], dy = q.a0.y - camEye_[1], dz = q.a0.z - camEye_[2];
+            if (dx * dx + dy * dy + dz * dz > maxD2) continue;
+            uint16_t bv = (uint16_t)(batchVerts_.size() / 12); if (bv + 4 > 65000) break;
+            auto pV = [&](const mini::V3& pt, float u, float v) {
+                float d[12] = {pt.x, pt.y, pt.z, 0, 1, 0, u, v, q.r, q.g, q.b, q.a};
+                batchVerts_.insert(batchVerts_.end(), d, d + 12);
+            };
+            pV(q.a0, q.u0, 0.0f); pV(q.a1, q.u0, 1.0f); pV(q.b1, q.u1, 1.0f); pV(q.b0, q.u1, 0.0f);
+            uint16_t qi[6] = {bv, (uint16_t)(bv+1), (uint16_t)(bv+2), bv, (uint16_t)(bv+2), (uint16_t)(bv+3)};
+            batchIdx_.insert(batchIdx_.end(), qi, qi + 6);
+        }
+        if (!batchIdx_.empty())
+            drawColoredTexBatch(batchVerts_.data(), (int)(batchVerts_.size()/12), batchIdx_.data(), (int)batchIdx_.size(), tid, false);
+    }
+    glDisable(GL_POLYGON_OFFSET_FILL); glDepthMask(GL_TRUE); glDisable(GL_BLEND);
+}
+
 void Game::stepAndDrawParticles(double dt)
 {
     if (!cfg_.gfxParticles) { particles_.clear(); return; }
@@ -2399,6 +2483,15 @@ void Game::stepAndDrawParticles(double dt)
                     });
                 }
             }
+        }
+        for (const auto& w : a.sim.wheels()) {
+            if (!w.skid_active || w.detached || particles_.size() >= 180 || rnd() > std::min(0.65f, fdt * 26.0f)) continue;
+            float cr=0.85f, cg=0.86f, cb=0.88f, ca=0.24f;
+            if (w.skid_kind == 2) { cr=0.68f; cg=0.60f; cb=0.45f; ca=0.26f; }
+            else if (w.skid_kind == 3) { cr=0.90f; cg=0.94f; cb=0.98f; ca=0.28f; }
+            particles_.push_back({w.skid_pos.x+(rnd()-0.5f)*0.22f, w.skid_pos.y+0.08f, w.skid_pos.z+(rnd()-0.5f)*0.22f,
+                (rnd()-0.5f)*1.1f, 0.45f+rnd()*0.55f, (rnd()-0.5f)*1.1f, 0.0f, 0.75f+rnd()*0.55f,
+                0.28f+std::min(0.30f,std::max(0.0f,w.skid_slip-3.5f)*0.018f), cr, cg, cb, ca});
         }
     }
 
@@ -3141,6 +3234,7 @@ void Game::startMapLoadAsync(int mapIdx)
     if (mapThread_.joinable()) mapThread_.join();
 
     // Сначала полностью освобождаем старую карту (RAM + VRAM), чтобы 2 карты не жили в памяти вместе
+    clearSkidmarks();
     for (Actor& a : actors_) { a.sim.terrain = nullptr; a.unstable = false; }
     terrain_.destroyGL();
 #ifdef ROR_USE_ORIG_PHYSICS
@@ -3251,6 +3345,7 @@ bool Game::selectMap(int mapIdx)
     if (mapLoading_.load() || mapUploading_) return false;
     if (mapIdx < 0)
     {
+        clearSkidmarks();
         for (Actor& a : actors_) { a.sim.terrain = nullptr; a.unstable = false; }
         terrain_.destroyGL();
         terrain_ = rorterr::LoadedTerrain();
@@ -3618,6 +3713,7 @@ void Game::performRepairReset(bool softOnly)
         act.sim.resetInPlace();
         for (auto& fl : act.flexes) fl.resetDamage();
     }
+    for (auto& ws : act.wheelSkids) ws.hasLast = false;
     act.unstable = false;
     accum_ = 0;
     camSmoothInit_ = false;
@@ -4811,6 +4907,7 @@ void Game::buttonPressed(int id)
             act.sim.init(act.model, terrain_.loaded ? &terrain_.field : nullptr, sx, sz, cfg_.spawnEngineOn, terrain_.loaded ? terrain_.startYaw : 0.0f, terrain_.loaded ? terrain_.startY : -1e9f);
             act.restNodes = act.sim.nodes();
             for (auto& fl : act.flexes) fl.resetDamage();
+            for (auto& ws : act.wheelSkids) ws.hasLast = false;
             act.unstable = false; accum_ = 0; handbrakeToggle_ = false;
             act.gearMode = 1; act.sim.controls = mini::Controls{};
             { auto s0 = act.sim.stats(); act.spawnCamRad = std::min(18.0f, std::max(3.2f, 0.5f * std::sqrt((s0.max_x-s0.min_x)*(s0.max_x-s0.min_x)+(s0.max_y-s0.min_y)*(s0.max_y-s0.min_y)+(s0.max_z-s0.min_z)*(s0.max_z-s0.min_z)))); }
@@ -7391,6 +7488,8 @@ void Game::drawScene(double dt)
         glDisable(GL_POLYGON_OFFSET_FILL);
         glDepthMask(GL_TRUE); glDisable(GL_BLEND); glEnable(GL_CULL_FACE);
     }
+    if (!mapLoading_.load() && !mapUploading_) updateSkidmarks();
+    drawSkidmarks();
     glDisable(GL_CULL_FACE);
     for (Actor& a : actors_) if (!a.unstable) drawWheels3D(a);
     flushTris();
