@@ -7589,16 +7589,16 @@ void Game::drawScene(double dt)
         if (a.unstable) continue;
         bool isActiveAct = ((int)ai == activeActor_);
         float ad2 = actorDist2[ai];
-        bool doFlexUpd = isActiveAct || (ad2 < 30.f * 30.f ? ((sActorLodFrame + (uint32_t)ai) & 1) == 0 : ((sActorLodFrame + (uint32_t)ai) & 3) == 0);
+        bool doFlexUpd = isActiveAct || actors_.size() <= 2 || ad2 < 30.f * 30.f || (ad2 < 65.f * 65.f ? ((sActorLodFrame + (uint32_t)ai) & 1) == 0 : ((sActorLodFrame + (uint32_t)ai) & 3) == 0);
         const auto& nodes = a.sim.nodes();
         auto isVisUpd = [&](int cm) { return cm==-3 ? false : (cm==-1 ? (camMode_!=CAM_CINE) : (cm>=0 ? (camMode_==CAM_CINE && (int)cineIdx_==cm) : true)); };
         bool needFlexInit = false;
         for (const auto& fl : a.flexes)
             if (isVisUpd(fl.camMode) && !fl.subs.empty() && !fl.subs[0].gpuInited) { needFlexInit = true; break; }
-        if (!isActiveAct && !needFlexInit && !nodes.empty()) {
+        if (!isActiveAct && actors_.size() > 2 && ad2 >= 30.f * 30.f && !needFlexInit && !nodes.empty()) {
             const auto& v0 = nodes[0].vel;
             float v2 = v0.x * v0.x + v0.y * v0.y + v0.z * v0.z;
-            if (v2 < 0.25f) doFlexUpd = (((sActorLodFrame + (uint32_t)ai) & 7) == 0);
+            if (v2 < 0.04f) doFlexUpd = (((sActorLodFrame + (uint32_t)ai) & 7) == 0);
         }
         if (doFlexUpd || needFlexInit) {
             for (auto& fl : a.flexes)

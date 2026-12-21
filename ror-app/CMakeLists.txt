@@ -57,7 +57,7 @@ file(READ ${ROR_MAIN}/physics/ActorSpawner.cpp _AS_CPP)
 string(REPLACE "RoR::VideoCamera vcam;" "return; // headless GLES2\n        RoR::VideoCamera vcam;" _AS_CPP "${_AS_CPP}")
 file(WRITE ${CMAKE_BINARY_DIR}/gen_col/ActorSpawner.cpp "${_AS_CPP}")
 file(READ ${ROR_MAIN}/physics/ActorForcesEuler.cpp _AFE_CPP)
-string(REPLACE "    this->UpdateBoundingBoxes();\n    this->CalcEventBoxes();\n    this->CalcReplay();" "    if (doUpdate) this->UpdateBoundingBoxes();" _AFE_CPP "${_AFE_CPP}")
+string(REPLACE "    this->UpdateBoundingBoxes();\n    this->CalcEventBoxes();\n    this->CalcReplay();" "    this->UpdateBoundingBoxes();" _AFE_CPP "${_AFE_CPP}")
 string(REPLACE "    this->CalcForceFeedback(doUpdate);" "    // skipped on mobile (no FFB wheel)" _AFE_CPP "${_AFE_CPP}")
 file(WRITE ${CMAKE_BINARY_DIR}/gen_col/ActorForcesEuler.cpp "${_AFE_CPP}")
 
