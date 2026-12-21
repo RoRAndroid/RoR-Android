@@ -137,7 +137,7 @@ private:
         B_LIGHTS, B_BLINK, B_BEACON,
         B_DIFF_TOG, B_TCASE_4WD, B_TCASE_LO, B_LINK_HOOK, B_LINK_TIE, B_LINK_ROPE,
         B_MAP_TOG, B_MAP_ZOOM, B_CAM_CTR,
-        B_SET_INV_X, B_SET_INV_Y, B_SET_STEER, B_SET_SLOWMO, B_SET_CAM_MODE, B_SET_LANG, B_SET_MENUMUSIC, B_SET_DASH, B_SET_GFX, B_GFX_BACK, B_GFX_SCALE, B_GFX_DIST, B_GFX_SPLAT, B_GFX_LIGHTS, B_GFX_PART, B_GFX_MIRROR, B_GFX_REFL, B_GFX_SHADOW, B_SET_BGMODE, B_SET_AUTOUPD, B_SET_UPD_NOW, B_UPD_ACTION, B_SET_RADIAL, B_RAD_ACT, B_RAD_CAR, B_SET_HUD_EDIT, B_ELEV_UP, B_ELEV_DN, B_RUD_L, B_RUD_R, B_FLAPS, B_AIRBRAKE, B_REVERSER, B_AERO_IGN,
+        B_SET_INV_X, B_SET_INV_Y, B_SET_STEER, B_SET_SLOWMO, B_SET_CAM_MODE, B_SET_LANG, B_SET_MENUMUSIC, B_SET_DASH, B_SET_GFX, B_GFX_BACK, B_GFX_SCALE, B_GFX_DIST, B_GFX_SPLAT, B_GFX_LIGHTS, B_GFX_PART, B_GFX_MIRROR, B_GFX_REFL, B_GFX_SHADOW, B_GFX_SKID, B_GFX_SKID_CLR, B_SET_BGMODE, B_SET_AUTOUPD, B_SET_UPD_NOW, B_UPD_ACTION, B_SET_RADIAL, B_RAD_ACT, B_RAD_CAR, B_SET_HUD_EDIT, B_ELEV_UP, B_ELEV_DN, B_RUD_L, B_RUD_R, B_FLAPS, B_AIRBRAKE, B_REVERSER, B_AERO_IGN,
         B_HUD_PRESET, B_HUD_SZ_M, B_HUD_SZ_P, B_HUD_HIDE, B_HUD_RESET, B_HUD_DONE,
         B_MENU_TIME_TOG, B_TIME_M1H, B_TIME_P1H, B_TIME_DAY, B_TIME_DUSK, B_TIME_NIGHT, B_TIME_SPD, B_GFX_PRESET,
         B_HUD_COMPACT, B_DEL_CAR, B_PARK_TOG, B_CHAR_TOG, B_CHAR_JUMP,
@@ -205,6 +205,7 @@ private:
         int renderScalePct = 100;
         int gfxDistMode = 2; // 0=180m, 1=350m, 2=550m, 3=900m
         bool gfxSplat = true, gfxLights = true, gfxParticles = true, gfxMirrors = true, gfxReflections = true, gfxShadows = true;
+        int gfxSkidLimitIdx = 4; // 0=OFF, 1=250, 2=600, 3=1200, 4=1800, 5=3000
         bool spawnEngineOn = true;
         bool enableKeyboard = true;
         bool classicAutoGear = false;
@@ -524,7 +525,8 @@ private:
     unsigned whiteTex_ = 0, renderdashTex_ = 0, glowTex_ = 0, menuBgTex_ = 0, dynVbo_ = 0, dynIbo_ = 0;
     unsigned skidTex_[6] = {0, 0, 0, 0, 0, 0};
     struct SkidQuad { uint8_t bucket = 0; mini::V3 a0, a1, b0, b1; float u0 = 0, u1 = 1; float r = 1, g = 1, b = 1, a = 0.85f; };
-    static constexpr size_t kMaxSkidQuads = 1800;
+    size_t maxSkidQuads() const;
+    void enforceSkidLimit();
     std::vector<SkidQuad> skidQuads_;
     size_t skidHead_ = 0;
     uint8_t skidBucketMask_ = 0;

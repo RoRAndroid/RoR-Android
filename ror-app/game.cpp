@@ -600,7 +600,7 @@ void Game::loadSettings()
             else if (k == "lang") cfg_.langRu = (v == "ru" || v == "1");
             else if (k == "rorDash") cfg_.dashMode = std::max(0, std::min(2, std::atoi(v.c_str())));
             else if (k == "radialHud") cfg_.radialHud = (std::atoi(v.c_str()) != 0);
-            else if (k == "renderScale") { int rs = std::atoi(v.c_str()); cfg_.renderScalePct = (rs <= 55) ? 50 : ((rs <= 80) ? 75 : 100); }
+            else if (k == "renderScale") { int rs = std::atoi(v.c_str()); cfg_.renderScalePct = (rs<=42)?35:((rs<=57)?50:((rs<=70)?65:((rs<=80)?75:((rs<=92)?85:100)))); }
             else if (k == "gfxDist") cfg_.gfxDistMode = std::max(0, std::min(4, std::atoi(v.c_str())));
             else if (k == "gfxSplat") cfg_.gfxSplat = (std::atoi(v.c_str()) != 0);
             else if (k == "gfxLights") cfg_.gfxLights = (std::atoi(v.c_str()) != 0);
@@ -608,6 +608,7 @@ void Game::loadSettings()
             else if (k == "gfxMirrors") cfg_.gfxMirrors = (std::atoi(v.c_str()) != 0);
             else if (k == "gfxRefl") cfg_.gfxReflections = (std::atoi(v.c_str()) != 0);
             else if (k == "gfxShadows") cfg_.gfxShadows = (std::atoi(v.c_str()) != 0);
+            else if (k == "gfxSkidLim") cfg_.gfxSkidLimitIdx = std::max(0, std::min(5, std::atoi(v.c_str())));
             else if (k == "menuBgMode") cfg_.menuBgMode = std::max(0, std::min(2, std::atoi(v.c_str())));
             else if (k == "autoUpd") cfg_.autoUpdate = (std::atoi(v.c_str()) != 0);
             else if (k == "spawnEngineOn") cfg_.spawnEngineOn = (std::atoi(v.c_str()) != 0);
@@ -686,6 +687,7 @@ void Game::saveSettings() const
           << "gfxMirrors=" << (cfg_.gfxMirrors ? 1 : 0) << "\n"
           << "gfxRefl=" << (cfg_.gfxReflections ? 1 : 0) << "\n"
           << "gfxShadows=" << (cfg_.gfxShadows ? 1 : 0) << "\n"
+          << "gfxSkidLim=" << cfg_.gfxSkidLimitIdx << "\n"
           << "menuBgMode=" << cfg_.menuBgMode << "\n"
           << "autoUpd=" << (cfg_.autoUpdate ? 1 : 0) << "\n"
           << "spawnEngineOn=" << (cfg_.spawnEngineOn ? 1 : 0) << "\n"
@@ -1410,10 +1412,10 @@ Game::SkyState Game::computeSkyState() const
 void Game::applyGfxPreset(int preset)
 {
     cfg_.gfxPreset = preset;
-    if (preset==0) { cfg_.renderScalePct=75; cfg_.gfxDistMode=0; cfg_.gfxSplat=false; cfg_.gfxLights=false; cfg_.gfxParticles=false; cfg_.gfxMirrors=false; cfg_.gfxReflections=false; cfg_.gfxShadows=false; }
-    else if (preset==1) { cfg_.renderScalePct=100; cfg_.gfxDistMode=1; cfg_.gfxSplat=true; cfg_.gfxLights=true; cfg_.gfxParticles=true; cfg_.gfxMirrors=false; cfg_.gfxReflections=true; cfg_.gfxShadows=true; }
-    else if (preset==2) { cfg_.renderScalePct=100; cfg_.gfxDistMode=2; cfg_.gfxSplat=true; cfg_.gfxLights=true; cfg_.gfxParticles=true; cfg_.gfxMirrors=true; cfg_.gfxReflections=true; cfg_.gfxShadows=true; }
-    else if (preset==3) { cfg_.renderScalePct=100; cfg_.gfxDistMode=4; cfg_.gfxSplat=true; cfg_.gfxLights=true; cfg_.gfxParticles=true; cfg_.gfxMirrors=true; cfg_.gfxReflections=true; cfg_.gfxShadows=true; }
+    if (preset==0) { cfg_.renderScalePct=65; cfg_.gfxDistMode=0; cfg_.gfxSplat=false; cfg_.gfxLights=false; cfg_.gfxParticles=false; cfg_.gfxMirrors=false; cfg_.gfxReflections=false; cfg_.gfxShadows=false; cfg_.gfxSkidLimitIdx=0; }
+    else if (preset==1) { cfg_.renderScalePct=100; cfg_.gfxDistMode=1; cfg_.gfxSplat=true; cfg_.gfxLights=true; cfg_.gfxParticles=true; cfg_.gfxMirrors=false; cfg_.gfxReflections=true; cfg_.gfxShadows=true; cfg_.gfxSkidLimitIdx=2; }
+    else if (preset==2) { cfg_.renderScalePct=100; cfg_.gfxDistMode=2; cfg_.gfxSplat=true; cfg_.gfxLights=true; cfg_.gfxParticles=true; cfg_.gfxMirrors=true; cfg_.gfxReflections=true; cfg_.gfxShadows=true; cfg_.gfxSkidLimitIdx=4; }
+    else if (preset==3) { cfg_.renderScalePct=100; cfg_.gfxDistMode=4; cfg_.gfxSplat=true; cfg_.gfxLights=true; cfg_.gfxParticles=true; cfg_.gfxMirrors=true; cfg_.gfxReflections=true; cfg_.gfxShadows=true; cfg_.gfxSkidLimitIdx=5; }
     saveSettings();
 }
 
@@ -2361,6 +2363,22 @@ void Game::updateVideoCamerasFBO(Actor& a)
     glViewport(prevVp[0], prevVp[1], prevVp[2], prevVp[3]);
 }
 
+static constexpr size_t kSkidLimits[6] = {0, 250, 600, 1200, 1800, 3000};
+static constexpr const char* kSkidLimLbl[6] = {"OFF", "250", "600", "1200", "1800", "3000"};
+size_t Game::maxSkidQuads() const { return kSkidLimits[std::max(0, std::min(5, cfg_.gfxSkidLimitIdx))]; }
+void Game::enforceSkidLimit()
+{
+    size_t lim = maxSkidQuads();
+    if (lim == 0) { clearSkidmarks(); return; }
+    if (skidQuads_.size() <= lim) return;
+    std::vector<SkidQuad> keep; keep.reserve(lim);
+    uint8_t mask = 0; size_t n = skidQuads_.size(), start = (skidHead_ + n - lim) % n;
+    for (size_t i = 0; i < lim; i++) {
+        const auto& q = skidQuads_[(start + i) % n];
+        keep.push_back(q); mask |= (uint8_t)(1u << q.bucket);
+    }
+    skidQuads_.swap(keep); skidHead_ = 0; skidBucketMask_ = mask;
+}
 void Game::clearSkidmarks(bool keepGeometry)
 {
     if (!keepGeometry) { skidQuads_.clear(); skidHead_ = 0; skidBucketMask_ = 0; }
@@ -2369,6 +2387,8 @@ void Game::clearSkidmarks(bool keepGeometry)
 
 void Game::updateSkidmarks()
 {
+    size_t lim = maxSkidQuads();
+    if (lim == 0) { if (!skidQuads_.empty()) clearSkidmarks(); return; }
     for (Actor& a : actors_) {
         if (a.unstable) continue;
         const auto& whs = a.sim.wheels();
@@ -2397,8 +2417,8 @@ void Game::updateSkidmarks()
                 if (w.skid_kind == 2) { r = 0.78f; g = 0.72f; b = 0.62f; alpha *= 0.85f; }
                 else if (w.skid_kind == 3) { r = 0.84f; g = 0.90f; b = 0.96f; alpha *= 0.85f; }
                 SkidQuad q{(uint8_t)bucket, ws.pL, ws.pR, pL, pR, ws.u, ws.u + du, r, g, b, alpha};
-                if (skidQuads_.size() < kMaxSkidQuads) skidQuads_.push_back(q);
-                else { skidQuads_[skidHead_] = q; skidHead_ = (skidHead_ + 1) % kMaxSkidQuads; }
+                if (skidQuads_.size() < lim) skidQuads_.push_back(q);
+                else { skidQuads_[skidHead_ % lim] = q; skidHead_ = (skidHead_ + 1) % lim; }
                 skidBucketMask_ |= (uint8_t)(1u << bucket);
                 ws.u = std::fmod(ws.u + du, 64.0f); ws.lastAv = av; ws.pL = pL; ws.pR = pR;
             } else {
@@ -2410,7 +2430,7 @@ void Game::updateSkidmarks()
 
 void Game::drawSkidmarks()
 {
-    if (!gfxReady_ || skidQuads_.empty()) return;
+    if (!gfxReady_ || skidQuads_.empty() || maxSkidQuads() == 0) return;
     glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glDepthMask(GL_FALSE); glDisable(GL_CULL_FACE);
     glEnable(GL_POLYGON_OFFSET_FILL); glPolygonOffset(-2.0f, -2.0f);
@@ -4651,7 +4671,7 @@ void Game::layout()
             else if (showGfxMenu_)
             {
                 btns_.push_back({{m, listTop, 110*sc_, 32*sc_}, TrStr(ru,"< BACK","< НАЗАД"), B_GFX_BACK, ST_DEFAULT});
-                float gTop = listTop + 38*sc_, maxScroll = std::max(0.f, 13.f*rowH - std::max(1.f, listBottom - gTop));
+                float gTop = listTop + 38*sc_, maxScroll = std::max(0.f, 15.f*rowH - std::max(1.f, listBottom - gTop));
                 scroll_ = std::min(std::max(scroll_, 0.f), maxScroll);
                 float bw = 44*sc_, bh2 = 25*sc_, rx = W_ - m - bw*2 - 12*sc_;
                 auto addGP = [&](int i, int idM, int idP) { float y=gTop+i*rowH-scroll_; if (y<gTop-1 || y+(rowH-4*sc_)>listBottom+1) return; btns_.push_back({{rx,y+2.5f*sc_,bw,bh2},"-",idM,ST_DEFAULT}); btns_.push_back({{rx+bw+8*sc_,y+2.5f*sc_,bw,bh2},"+",idP,ST_DEFAULT}); };
@@ -4669,6 +4689,9 @@ void Game::layout()
                 addGP(10, B_SET_FOV_M, B_SET_FOV_P);
                 addGT(11, B_SET_TOD, cfg_.timeOfDay==0?(ru?"ДЕНЬ":"DAY"):(cfg_.timeOfDay==1?(ru?"ЗАКАТ":"DUSK"):(ru?"НОЧЬ":"NIGHT")));
                 char spb[16]; std::snprintf(spb,sizeof(spb),"%.0fx",cfg_.timeSpeed); addGT(12, B_TIME_SPD, spb);
+                int slIdx = std::max(0, std::min(5, cfg_.gfxSkidLimitIdx));
+                addGT(13, B_GFX_SKID, slIdx == 0 ? (ru ? "ВЫКЛ" : "OFF") : kSkidLimLbl[slIdx]);
+                addGT(14, B_GFX_SKID_CLR, ru ? "ОЧИСТИТЬ" : "CLEAR");
             }
             else if (showColorMenu_)
             {
@@ -5124,8 +5147,8 @@ void Game::buttonPressed(int id)
     case B_SET_RADIAL: cfg_.radialHud = !cfg_.radialHud; radialOpen_ = 0; showCtrlPanel_ = false; saveSettings(); break;
     case B_SET_GFX: showGfxMenu_ = true; showBindsMenu_ = false; showColorMenu_ = false; showSlowMoMenu_ = false; scroll_ = 0; break;
     case B_GFX_BACK: showGfxMenu_ = false; scroll_ = 0; break;
-    case B_GFX_PRESET: applyGfxPreset((cfg_.gfxPreset + 1) % 4); break;
-    case B_GFX_SCALE: cfg_.gfxPreset=4; cfg_.renderScalePct=(cfg_.renderScalePct==100)?75:(cfg_.renderScalePct==75?50:100); saveSettings(); break;
+    case B_GFX_PRESET: applyGfxPreset((cfg_.gfxPreset + 1) % 4); enforceSkidLimit(); break;
+    case B_GFX_SCALE: { cfg_.gfxPreset=4; static const int kSc[6]={100,85,75,65,50,35}; int nx=100; for(int i=0;i<6;i++) if(cfg_.renderScalePct==kSc[i]){nx=kSc[(i+1)%6];break;} cfg_.renderScalePct=nx; saveSettings(); } break;
     case B_GFX_DIST: cfg_.gfxPreset=4; cfg_.gfxDistMode=(cfg_.gfxDistMode+1)%5; saveSettings(); break;
     case B_GFX_SPLAT: cfg_.gfxPreset=4; cfg_.gfxSplat=!cfg_.gfxSplat; saveSettings(); break;
     case B_GFX_LIGHTS: cfg_.gfxPreset=4; cfg_.gfxLights=!cfg_.gfxLights; saveSettings(); break;
@@ -5133,6 +5156,8 @@ void Game::buttonPressed(int id)
     case B_GFX_MIRROR: cfg_.gfxPreset=4; cfg_.gfxMirrors=!cfg_.gfxMirrors; saveSettings(); break;
     case B_GFX_REFL: cfg_.gfxPreset=4; cfg_.gfxReflections=!cfg_.gfxReflections; saveSettings(); break;
     case B_GFX_SHADOW: cfg_.gfxPreset=4; cfg_.gfxShadows=!cfg_.gfxShadows; saveSettings(); break;
+    case B_GFX_SKID: cfg_.gfxPreset=4; cfg_.gfxSkidLimitIdx=(cfg_.gfxSkidLimitIdx+1)%6; enforceSkidLimit(); saveSettings(); break;
+    case B_GFX_SKID_CLR: clearSkidmarks(); status_ = cfg_.langRu ? "Следы шин очищены" : "Skidmarks cleared"; break;
     case B_SET_TOD: cfg_.timeOfDay=(cfg_.timeOfDay+1)%3; cfg_.timeOfDayHours=(cfg_.timeOfDay==0)?13.f:(cfg_.timeOfDay==1?19.25f:23.f); saveSettings(); break;
     case B_MENU_TIME_TOG: showMenuTimeBar_ = !showMenuTimeBar_; break;
     case B_TIME_M1H: cfg_.timeOfDayHours = std::fmod(cfg_.timeOfDayHours+23.f, 24.f); saveSettings(); break;
@@ -6498,7 +6523,7 @@ void Game::drawSettingsTab(float listTop, float listBottom, float m)
     if (showGfxMenu_)
     {
         text(m + 120*sc_, listTop + 8*sc_, TrStr(ru,"Graphics & Performance Settings","Настройки графики и производительности"), 1.45f*sc_, 0.45f, 0.88f, 0.98f);
-        float gTop = listTop + 38*sc_, viewH = std::max(1.f, listBottom - gTop), contentH = 13.f*rowH, maxScroll = std::max(0.f, contentH - viewH);
+        float gTop = listTop + 38*sc_, viewH = std::max(1.f, listBottom - gTop), contentH = 15.f*rowH, maxScroll = std::max(0.f, contentH - viewH);
         scroll_ = std::min(std::max(scroll_, 0.f), maxScroll);
         char vSc[24], vFps[32], vFov[24], vTod[32], vSpd[24];
         std::snprintf(vSc,sizeof(vSc),"%d%%",cfg_.renderScalePct);
@@ -6517,6 +6542,10 @@ void Game::drawSettingsTab(float listTop, float listBottom, float m)
         drawRow(gTop,7,ru?"Зеркала и видеокамеры":"Mirrors & VideoCams",cfg_.gfxMirrors?(ru?"Вкл":"On"):(ru?"Выкл (быстрее)":"Off (Faster)"));
         drawRow(gTop,8,ru?"Отражения и блики":"Reflections & Specular",cfg_.gfxReflections?(ru?"Вкл":"On"):(ru?"Выкл (быстрее)":"Off (Faster)"));
         drawRow(gTop,9,ru?"Тени от авто (солнце)":"Vehicle Shadows",cfg_.gfxShadows?(ru?"Вкл":"On"):(ru?"Выкл (быстрее)":"Off (Faster)"));
+        { int slIdx = std::max(0, std::min(5, cfg_.gfxSkidLimitIdx));
+          drawRow(gTop,13,ru?"Лимит следов шин":"Skidmarks Limit",slIdx==0?(ru?"Выкл":"Off"):kSkidLimLbl[slIdx]);
+          std::string curCnt = std::to_string(skidQuads_.size());
+          drawRow(gTop,14,ru?"Очистить следы на карте":"Clear Skidmarks",curCnt.c_str()); }
         drawRow(gTop,10,ru?"FOV от 1-го лица":"1st-Person FOV",vFov);
         drawRow(gTop,11,ru?"Время суток (24ч)":"Time of Day (24h)",vTod);
         drawRow(gTop,12,ru?"Скорость времени":"Time Cycle Speed",vSpd);
