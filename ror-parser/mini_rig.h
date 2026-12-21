@@ -908,7 +908,11 @@ public:
     struct W { int a1, a2, base, rays; float radius, mass; int prop; bool braked; float speed;
               int braking = 0, arm = -1, near_node = -1, detacher_group = 0;
               bool detached = false;
-              float avg_speed = 0, last_retorque = 0, last_torque = 0, torque = 0, tc_coef = 1.0f, alb_coef = 1.0f, net_rp = 0.0f; };
+              float avg_speed = 0, last_retorque = 0, last_torque = 0, torque = 0, tc_coef = 1.0f, alb_coef = 1.0f, net_rp = 0.0f;
+              bool skid_active = false;
+              uint8_t skid_kind = 0, skid_node_parity = 0;
+              float skid_slip = 0.0f, skid_width = 0.35f;
+              V3 skid_pos{0, 0, 0}, skid_axis{0, 0, 0}; };
 
     struct WingRuntime
     {
