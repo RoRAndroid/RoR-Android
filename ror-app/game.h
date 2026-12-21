@@ -77,6 +77,7 @@ public:
     void setWritableDirs(const std::string& modsDir, const std::string& terrainsDir) { writableModsDir_ = modsDir; writableTerrainsDir_ = terrainsDir; }
     void setAssetManager(AAssetManager* mgr);
     void setAudioPaused(bool p);
+    void onPause();
     std::function<void()> requestStorage;
     bool storageOk = false;
 
@@ -122,7 +123,7 @@ private:
         B_GRAB, B_GRAB_HOLD, B_GRAB_PIN, B_GRAB_CLR, B_GRAB_PWR,
         B_NEXT_CAR, B_ADD_CAR,
         B_TAB_VEH, B_TAB_MAPS, B_TAB_MULTI, B_TAB_REPO, B_TAB_SET,
-        B_SPAWN_MODE, B_CLEAR_CARS, B_RESUME_DRV,
+        B_SPAWN_MODE, B_SPAWN_HERE, B_CLEAR_CARS, B_RESUME_DRV,
         B_REPO_REF, B_REPO_CAT, B_REPO_SORT, B_REPO_SRCH, B_REPO_CLR, B_REPO_BACK,
         B_MP_SUB_SRV, B_MP_SUB_DIR, B_MP_SUB_PROF, B_MP_REF, B_MP_JOIN, B_MP_DISC,
         B_MP_ED_HOST, B_MP_ED_PORT, B_MP_ED_PASS, B_MP_ED_USER, B_MP_ED_TOK, B_MP_COL,
@@ -143,6 +144,7 @@ private:
         B_SAVE_STATE, B_LOAD_STATE, B_OPEN_ORIG_GITHUB, B_TP_NEXT, B_MENU_BG_NEXT, B_OPEN_GITHUB,
         B_SET_AUTOGEAR, B_SET_DBGHUD, B_SET_DBGBEAMS, B_SET_CHAR, B_SET_BGBTN, B_SET_REPODIR, B_PICK_SAF, B_SET_RACE_PENALTY, B_SET_IMPACT_VOL, B_SET_ENGINE_VOL,
         B_COL_BACK, B_COL_THEME, B_COL_TEXT, B_COL_TEXT_HEX, B_COL_RESET, B_HUD_COLOR, B_HUD_HEX,
+        B_SLOWMO_MENU, B_SM_BACK, B_SM_MODE, B_SM_SINGLE, B_SM_BIT_BASE = 2600, B_SM_BIT_END = 2610,
         B_REP_FWD, B_REP_BACK, B_REP_LEFT, B_REP_RIGHT, B_REP_UP, B_REP_DN, B_REP_ROT_L, B_REP_ROT_R, B_REP_SNAP, B_REP_SPD, B_REP_SOFT, B_REP_LIVE, B_REP_DONE,
         B_COL_ST_BASE = 1450,
         B_COL_HEX_BASE = 1460,
@@ -178,6 +180,9 @@ private:
         bool camInvertY = false;
         int steerMode = 0; // 0=DIRECT, 1=ROR SPEED, 2=PHYSICS FFB
         bool autoSlowMo = true;
+        bool slowMoCycle = false;
+        int slowMoSingleIdx = 2; // 0.25x
+        int slowMoMask = (1 << 1) | (1 << 2) | (1 << 3); // 0.5x, 0.25x, 0.1x
         int hudPreset = 0; // 0=DEFAULT, 1..3=CUSTOM PRESETS
         HudSlotCfg hudPresets[4][HS_COUNT];
         bool originalCam = true;
@@ -256,6 +261,7 @@ private:
         std::vector<float> submeshDynVerts;
         std::vector<uint16_t> submeshIndices;
         bool assetsDirty = false;
+        std::vector<mini::RigSim::N> restNodes;
         int gearMode = 1;
         bool unstable = false;
         float spawnCamRad = 4.5f;
@@ -399,6 +405,11 @@ private:
     bool showBindsMenu_ = false;
     bool showGfxMenu_ = false;
     bool showColorMenu_ = false;
+    bool showSlowMoMenu_ = false;
+    bool spawnAtHere_ = true;
+    bool gfxLostPreserve_ = false;
+    struct GfxSavedActor { std::vector<float> npos, bL; std::vector<int> bBrk, bDis; int gearMode=1; bool engContact=false, engRun=false; float engRpm=0; int gear=0, gbMode=0, headMode=0; bool valid=false; };
+    std::vector<GfxSavedActor> gfxLostSaved_;
     float repoListScroll_ = 0.0f;
     int hexEditTarget_ = -1;
     int captureBindIdx_ = -1;
@@ -583,7 +594,8 @@ private:
     bool physNeedsSync_ = false;
     double physJobDt_ = 0.0, physJobMs_ = 0.0;
     float chaseYaw_ = 0, camYaw_ = 0, camPitch_ = 0.35f, camDist_ = 9.5f;
-    bool manualSlowMo_ = false, camSmoothInit_ = false;
+    int slowMoIdx_ = -1; // -1=1x, 0..5=kSlowMoVals
+    bool camSmoothInit_ = false;
     float camSmoothPos_[3] = {0, 0, 0}, camSmoothLook_[3] = {0, 0, 0};
     float rorCamPos_[3] = {0,0,0}, rorLookLast_[3] = {0,0,0}, rorLookSmooth_[3] = {0,0,0}, rorLookSmoothLast_[3] = {0,0,0};
     float rorCamDist_ = 11.0f;

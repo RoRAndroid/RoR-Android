@@ -348,7 +348,8 @@ struct OrigActorHandle {
 };
 
 static void PlaceActorNodes(OrigActorHandle* h, const mini::TerrainField* tf,
-                            float spawnX, float spawnY, float spawnZ, float yawDeg) {
+                            float spawnX, float spawnY, float spawnZ, float yawDeg,
+                            float extraClear = 0.0f) {
     RoR::Actor* a = h->actor.GetRef();
     if (!a || a->ar_num_nodes <= 0) return;
 
@@ -377,8 +378,8 @@ static void PlaceActorNodes(OrigActorHandle* h, const mini::TerrainField* tf,
             float cg = g_col->getSurfaceHeightBelow(spawnX, spawnZ, topLim);
             if (std::isfinite(cg) && cg <= topLim && cg > baseGround) baseGround = cg;
         }
-        verticalOffset = (baseGround + 0.08f) - minY;
-        if (tf->hasWater) verticalOffset = std::max(verticalOffset, (tf->waterY + 0.08f) - minY);
+        verticalOffset = (baseGround + 0.08f + extraClear) - minY;
+        if (tf->hasWater) verticalOffset = std::max(verticalOffset, (tf->waterY + 0.08f + extraClear) - minY);
 
         float maxLim = maxY + verticalOffset + 1.5f;
         for (int i = 0; i < a->ar_num_nodes; i++) {
@@ -390,7 +391,7 @@ static void PlaceActorNodes(OrigActorHandle* h, const mini::TerrainField* tf,
                 float cgy = g_col->getSurfaceHeightBelow(wx, wz, maxLim);
                 if (std::isfinite(cgy) && cgy <= maxLim && cgy > gy) gy = cgy;
             }
-            float need = (gy + 0.06f) - (a->ar_nodes[i].RelPosition.y + verticalOffset);
+            float need = (gy + 0.06f + extraClear) - (a->ar_nodes[i].RelPosition.y + verticalOffset);
             if (need > 0.0f) verticalOffset += need;
         }
     }
@@ -833,7 +834,18 @@ void ResetActorInPlace(OrigActorHandle* h, mini::RigSim& sim) {
     RoR::Actor* a = h->actor.GetRef();
     mini::Stats st = sim.stats();
     float fx = -1.0f, fz = 0.0f; sim.forward(fx, fz);
-    float yawDeg = std::atan2(fz, -fx) * 57.2957795f;
+    float yawDeg = 0.0f;
+    if (std::isfinite(fx) && std::isfinite(fz) && (fx * fx + fz * fz) > 1e-4f)
+        yawDeg = std::atan2(fz, -fx) * 57.2957795f;
+    a->ar_hydro_dir_state = 0.0f;
+    a->ar_hydro_aileron_state = 0.0f;
+    a->ar_hydro_rudder_state = 0.0f;
+    a->ar_hydro_elevator_state = 0.0f;
+    a->ar_hydro_dir_wheel_display = 0.0f;
+    a->ar_fusedrag = Ogre::Vector3::ZERO;
+    a->ar_avg_wheel_speed = 0.0f;
+    a->ar_wheel_speed = 0.0f;
+    a->ar_wheel_spin = 0.0f;
     for (int i = 0; i < a->ar_num_beams && i < (int)h->restL.size(); i++) {
         auto& b = a->ar_beams[i];
         b.L = h->restL[i]; b.strength = h->restStr[i];
@@ -841,6 +853,18 @@ void ResetActorInPlace(OrigActorHandle* h, mini::RigSim& sim) {
         b.maxposstress = h->restMaxP[i]; b.maxnegstress = h->restMaxN[i];
         b.minmaxposnegstress = h->restMM[i];
         b.bm_broken = false; b.bm_disabled = false; b.stress = 0.0f;
+        b.debug_v = 0.0f;
+    }
+    for (auto& hk : a->ar_hooks) {
+        if (hk.hk_beam) hk.hk_beam->bm_disabled = true;
+    }
+    for (auto& ti : a->ar_ties) {
+        ti.ti_locked_ropable = nullptr;
+        if (ti.ti_beam) ti.ti_beam->bm_disabled = true;
+    }
+    for (auto& rp : a->ar_ropables) {
+        rp.attached_ties = 0;
+        rp.attached_ropes = 0;
     }
     for (int i = 0; i < a->ar_num_wheels; i++) {
         auto& wl = a->ar_wheels[i];
@@ -848,14 +872,34 @@ void ResetActorInPlace(OrigActorHandle* h, mini::RigSim& sim) {
         wl.wh_speed = 0.0f; wl.wh_avg_speed = 0.0f;
         wl.wh_torque = 0.0f; wl.wh_last_retorque = 0.0f; wl.wh_net_rp = 0.0f;
     }
+    if (a->ar_engine) a->ar_engine->setWheelSpin(0.0f);
+    for (int i = 0; i < a->ar_num_aeroengines; i++) if (a->ar_aeroengines[i]) a->ar_aeroengines[i]->reset();
+    for (int i = 0; i < a->ar_num_screwprops; i++) if (a->ar_screwprops[i]) a->ar_screwprops[i]->reset();
+    for (int i = 0; i < a->ar_num_rotators; i++) a->ar_rotators[i].angle = 0.0f;
     for (int i = 0; i < a->ar_num_wings; i++) {
         if (a->ar_wings[i].fa) a->ar_wings[i].fa->broken = false;
     }
+    for (auto& hb : a->ar_hydros) hb.hb_inertia.ResetCmdKeyDelay();
+    for (int i = 1; i <= MAX_COMMANDS; i++) {
+        a->ar_command_key[i].commandValue = 0.0f;
+        a->ar_command_key[i].triggerInputValue = 0.0f;
+        a->ar_command_key[i].playerInputValue = 0.0f;
+        for (auto& cb : a->ar_command_key[i].beams) {
+            if (cb.cmb_state) { cb.cmb_state->auto_moving_mode = 0; cb.cmb_state->pressed_center_mode = false; }
+        }
+    }
+    a->resetSlideNodes();
     h->prevBroken = 0;
     std::fill(h->contacted.begin(), h->contacted.end(), 0);
     h->lastGrabForce = 0.0f;
     sim.clearNodeContacts();
-    PlaceActorNodes(h, sim.terrain, st.com_x, st.max_y + 1.0f, st.com_z, yawDeg);
+    PlaceActorNodes(h, sim.terrain, st.com_x, st.max_y + 1.0f, st.com_z, yawDeg, 0.08f);
+    a->UpdateBoundingBoxes();
+    a->calculateAveragePosition();
+    a->ar_state = RoR::ActorState::LOCAL_SIMULATED;
+    a->ar_physics_paused = false;
+    a->m_ongoing_reset = false;
+    g_step_mgr.WakeUpAllActors();
     h->valid = true;
     SyncFromActor(h, sim);
 }

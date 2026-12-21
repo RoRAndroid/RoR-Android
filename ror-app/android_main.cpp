@@ -239,7 +239,7 @@ void onCmd(android_app* app, int32_t cmd)
         syncAudio();
         break;
     case APP_CMD_PAUSE:
-        g.resumed = false; g.game.clearKeys(); syncAudio();
+        g.resumed = false; g.game.onPause(); syncAudio();
         break;
     case APP_CMD_GAINED_FOCUS:
         g.hasFocus = true; syncAudio();
