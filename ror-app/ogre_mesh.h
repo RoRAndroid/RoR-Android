@@ -615,6 +615,13 @@ struct FlexRuntime
 {
     int camMode = -2;
     std::vector<FlexSubRuntime> subs;
+    std::vector<int> usedNodes;
+    std::vector<int> usedDmgNodes;
+    std::vector<mini::V3> lastPos;
+    std::vector<uint8_t> lastDmgFlag;
+    size_t lastNodeCount = 0;
+    size_t lastSubCount = 0;
+    bool cacheValid = false;
 
     void build(const RawMesh& rm, const mini::SimFlexbody& def, const std::vector<mini::RigSim::N>& nodes,
                const std::vector<SubMatInfo>& subMats)
@@ -827,6 +834,7 @@ struct FlexRuntime
 
     void resetDamage()
     {
+        cacheValid = false;
         for (FlexSubRuntime& fs : subs)
         {
             if (!fs.mat.dmgTexId) continue;
@@ -835,11 +843,68 @@ struct FlexRuntime
         }
     }
 
-    void update(const std::vector<mini::RigSim::N>& nodes, const std::vector<uint8_t>* nodeContacts = nullptr)
+    bool update(const std::vector<mini::RigSim::N>& nodes, const std::vector<uint8_t>* nodeContacts = nullptr, bool force = false)
     {
         const auto* nd = nodes.data();
+        const size_t nSz = nodes.size();
+        if (nSz == 0) return false;
         const size_t ncSz = nodeContacts ? nodeContacts->size() : 0;
         const uint8_t* ncPtr = ncSz ? nodeContacts->data() : nullptr;
+
+        if (!cacheValid || lastNodeCount != nSz || lastSubCount != subs.size())
+        {
+            usedNodes.clear();
+            usedDmgNodes.clear();
+            for (const FlexSubRuntime& fs : subs)
+            {
+                const bool hd = (fs.mat.dmgTexId != 0);
+                for (const auto& l : fs.locs)
+                {
+                    if ((size_t)l.ref < nSz) usedNodes.push_back(l.ref);
+                    if (!l.rigid) {
+                        if ((size_t)l.nx < nSz) usedNodes.push_back(l.nx);
+                        if ((size_t)l.ny < nSz) usedNodes.push_back(l.ny);
+                    }
+                    if (hd && (size_t)l.ref < nSz) usedDmgNodes.push_back(l.ref);
+                }
+            }
+            std::sort(usedNodes.begin(), usedNodes.end());
+            usedNodes.erase(std::unique(usedNodes.begin(), usedNodes.end()), usedNodes.end());
+            std::sort(usedDmgNodes.begin(), usedDmgNodes.end());
+            usedDmgNodes.erase(std::unique(usedDmgNodes.begin(), usedDmgNodes.end()), usedDmgNodes.end());
+            lastPos.resize(usedNodes.size());
+            lastDmgFlag.assign(usedDmgNodes.size(), 0);
+            lastNodeCount = nSz;
+            lastSubCount = subs.size();
+            cacheValid = false;
+        }
+
+        bool needDmg = false;
+        if (ncPtr && !usedDmgNodes.empty())
+        {
+            for (size_t i = 0; i < usedDmgNodes.size(); i++)
+            {
+                int ni = usedDmgNodes[i];
+                if (!lastDmgFlag[i] && (size_t)ni < ncSz && ncPtr[ni]) { needDmg = true; break; }
+            }
+        }
+        bool moved = force || !cacheValid || needDmg;
+        if (!moved)
+        {
+            for (size_t i = 0; i < usedNodes.size(); i++)
+            {
+                const mini::V3& p = nd[usedNodes[i]].pos;
+                const mini::V3& q = lastPos[i];
+                float dx = p.x - q.x, dy = p.y - q.y, dz = p.z - q.z;
+                if (dx * dx + dy * dy + dz * dz > 2.5e-7f) { moved = true; break; }
+            }
+        }
+        if (!moved) return false;
+        for (size_t i = 0; i < usedNodes.size(); i++) lastPos[i] = nd[usedNodes[i]].pos;
+        if (ncPtr)
+            for (size_t i = 0; i < usedDmgNodes.size(); i++)
+                if ((size_t)usedDmgNodes[i] < ncSz && ncPtr[usedDmgNodes[i]]) lastDmgFlag[i] = 1;
+        cacheValid = true;
         for (FlexSubRuntime& fs : subs)
         {
             const size_t cnt = fs.locs.size();
@@ -892,6 +957,7 @@ struct FlexRuntime
                 }
             }
         }
+        return true;
     }
 };
 

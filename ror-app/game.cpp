@@ -6146,28 +6146,64 @@ void Game::ensurePhysWorkers(size_t need)
     size_t target = std::min(need, cap);
     while (physWorkers_.size() < target)
     {
-        physWorkers_.emplace_back([this]() {
+        const size_t myWorkerIdx = physWorkers_.size();
+        physWorkers_.emplace_back([this, myWorkerIdx]() {
             int myEpoch = 0;
             while (true)
             {
                 int nSteps = 0;
+                bool useSync = false;
                 {
                     std::unique_lock<std::mutex> lk(wpMtx_);
                     wpCv_.wait(lk, [&]() { return wpQuit_ || wpEpoch_ != myEpoch; });
                     if (wpQuit_) return;
                     myEpoch = wpEpoch_;
                     nSteps = wpBatchSteps_;
+                    useSync = wpUseSync_;
                 }
-                while (true)
+                if (!useSync)
                 {
-                    size_t k = wpNext_.fetch_add(1, std::memory_order_relaxed);
-                    if (k >= wpList_.size()) break;
-                    size_t ai = wpList_[k];
-                    if (ai < actors_.size() && !actors_[ai].unstable && !actors_[ai].isRemote)
+                    while (true)
                     {
-                        auto& sim = actors_[ai].sim;
-                        for (int s = 0; s < nSteps; s++)
-                            if (!sim.stepOrig()) break;
+                        size_t k = wpNext_.fetch_add(1, std::memory_order_relaxed);
+                        if (k >= wpList_.size()) break;
+                        size_t ai = wpList_[k];
+                        if (ai < actors_.size() && !actors_[ai].unstable && !actors_[ai].isRemote)
+                        {
+                            auto& sim = actors_[ai].sim;
+                            for (int s = 0; s < nSteps; s++)
+                                if (!sim.stepOrig()) break;
+                        }
+                    }
+                }
+                else
+                {
+                    const size_t nThr = physWorkers_.size() + 1;
+                    const size_t nList = wpList_.size();
+                    int curGen = 0;
+                    for (int s = 0; s < nSteps; s++)
+                    {
+                        for (size_t k = myWorkerIdx + 1; k < nList; k += nThr)
+                        {
+                            size_t ai = wpList_[k];
+                            if (ai < actors_.size() && !actors_[ai].unstable && !actors_[ai].isRemote)
+                                actors_[ai].sim.stepOrig();
+                        }
+                        wpSyncDone_.fetch_add(1, std::memory_order_acq_rel);
+                        int spins = 0;
+                        while (wpSyncGen_.load(std::memory_order_acquire) == curGen)
+                        {
+                            if (spins < 256) {
+#if defined(__aarch64__) || defined(__arm__)
+                                asm volatile("yield" ::: "memory");
+#elif defined(__x86_64__) || defined(__i386__)
+                                asm volatile("pause" ::: "memory");
+#endif
+                                spins++;
+                            } else std::this_thread::yield();
+                        }
+                        curGen = wpSyncGen_.load(std::memory_order_acquire);
+                        if (wpSyncStop_.load(std::memory_order_acquire)) break;
                     }
                 }
                 {
@@ -6201,6 +6237,7 @@ void Game::runParallelOrigBatch(const std::vector<size_t>& idxs, int nSteps)
         std::lock_guard<std::mutex> lk(wpMtx_);
         wpList_ = idxs;
         wpBatchSteps_ = nSteps;
+        wpUseSync_ = false;
         wpNext_.store(0, std::memory_order_relaxed);
         wpActive_ = (int)physWorkers_.size();
         wpEpoch_++;
@@ -6222,6 +6259,68 @@ void Game::runParallelOrigBatch(const std::vector<size_t>& idxs, int nSteps)
         }
     }
     if (!physWorkers_.empty())
+    {
+        std::unique_lock<std::mutex> lk(wpMtx_);
+        wpDoneCv_.wait(lk, [&]() { return wpActive_ == 0; });
+    }
+}
+
+void Game::runParallelOrigSyncBatch(const std::vector<size_t>& idxs, int nSteps)
+{
+    if (idxs.empty() || nSteps <= 0) return;
+    ensurePhysWorkers(idxs.size() - 1);
+    const int nWorkers = (int)physWorkers_.size();
+    {
+        std::lock_guard<std::mutex> lk(wpMtx_);
+        wpList_ = idxs;
+        wpBatchSteps_ = nSteps;
+        wpUseSync_ = true;
+        wpSyncGen_.store(0, std::memory_order_release);
+        wpSyncDone_.store(0, std::memory_order_relaxed);
+        wpSyncStop_.store(0, std::memory_order_relaxed);
+        wpNext_.store(0, std::memory_order_relaxed);
+        wpActive_ = nWorkers;
+        wpEpoch_++;
+    }
+    if (nWorkers > 0) wpCv_.notify_all();
+    const size_t nThr = (size_t)nWorkers + 1;
+    const size_t nList = wpList_.size();
+    for (int s = 0; s < nSteps; s++)
+    {
+        for (size_t k = 0; k < nList; k += nThr)
+        {
+            size_t ai = wpList_[k];
+            if (ai < actors_.size() && !actors_[ai].unstable && !actors_[ai].isRemote)
+                actors_[ai].sim.stepOrig();
+        }
+        if (nWorkers > 0)
+        {
+            int spins = 0;
+            while (wpSyncDone_.load(std::memory_order_acquire) < nWorkers)
+            {
+                if (spins < 256) {
+#if defined(__aarch64__) || defined(__arm__)
+                    asm volatile("yield" ::: "memory");
+#elif defined(__x86_64__) || defined(__i386__)
+                    asm volatile("pause" ::: "memory");
+#endif
+                    spins++;
+                } else std::this_thread::yield();
+            }
+        }
+#ifdef ROR_USE_ORIG_PHYSICS
+        ror_orig::StepWave(1);
+        ror_orig::StepInterActorPhysics();
+#endif
+        if (nWorkers > 0)
+        {
+            wpNext_.store(0, std::memory_order_relaxed);
+            wpSyncDone_.store(0, std::memory_order_relaxed);
+            if (s + 1 >= nSteps) wpSyncStop_.store(1, std::memory_order_release);
+            wpSyncGen_.fetch_add(1, std::memory_order_release);
+        }
+    }
+    if (nWorkers > 0)
     {
         std::unique_lock<std::mutex> lk(wpMtx_);
         wpDoneCv_.wait(lk, [&]() { return wpActive_ == 0; });
@@ -6318,6 +6417,27 @@ void Game::stepPhysics(double dt)
                 int ch = std::min(total, cfg_.autoSlowMo ? (int)std::max<long>(0, 48 - steps) : 64);
                 if (ch <= 0) break;
                 runParallelOrigBatch(parIdx, ch);
+                accum_ -= (double)ch * mini::kPhysicsDt;
+                steps += ch;
+                physicsTicks_ += (uint64_t)ch;
+                if (cfg_.autoSlowMo ? (nowSec() - t0 > 0.014 || steps >= 48) : (nowSec() - t0 > 0.100))
+                {
+                    if (cfg_.autoSlowMo) accum_ = 0.0;
+                    break;
+                }
+            }
+            if (accum_ > (cfg_.autoSlowMo ? 0.05 : 0.15)) accum_ = 0;
+            if (dt > 1e-4) rtFactor_ = rtFactor_ * 0.9 + 0.1 * (steps * mini::kPhysicsDt / dt);
+            return;
+        }
+        if (!hasNonOrig && parIdx.size() >= 2)
+        {
+            while (accum_ >= mini::kPhysicsDt)
+            {
+                int total = (int)(accum_ / mini::kPhysicsDt);
+                int ch = std::min(total, cfg_.autoSlowMo ? (int)std::max<long>(0, 48 - steps) : 32);
+                if (ch <= 0) break;
+                runParallelOrigSyncBatch(parIdx, ch);
                 accum_ -= (double)ch * mini::kPhysicsDt;
                 steps += ch;
                 physicsTicks_ += (uint64_t)ch;
@@ -7589,23 +7709,28 @@ void Game::drawScene(double dt)
         if (a.unstable) continue;
         bool isActiveAct = ((int)ai == activeActor_);
         float ad2 = actorDist2[ai];
-        bool doFlexUpd = isActiveAct || (ad2 < 30.f * 30.f ? ((sActorLodFrame + (uint32_t)ai) & 1) == 0 : ((sActorLodFrame + (uint32_t)ai) & 3) == 0);
+        bool doFlexUpd = isActiveAct || ad2 < 35.f * 35.f || (ad2 < 75.f * 75.f ? ((sActorLodFrame + (uint32_t)ai) & 1) == 0 : ((sActorLodFrame + (uint32_t)ai) & 3) == 0);
         const auto& nodes = a.sim.nodes();
         auto isVisUpd = [&](int cm) { return cm==-3 ? false : (cm==-1 ? (camMode_!=CAM_CINE) : (cm>=0 ? (camMode_==CAM_CINE && (int)cineIdx_==cm) : true)); };
         bool needFlexInit = false;
         for (const auto& fl : a.flexes)
-            if (isVisUpd(fl.camMode) && !fl.subs.empty() && !fl.subs[0].gpuInited) { needFlexInit = true; break; }
-        if (!isActiveAct && !needFlexInit && !nodes.empty()) {
+            if (isVisUpd(fl.camMode)) for (const auto& fs : fl.subs) if (!fs.gpuInited) { needFlexInit = true; break; }
+        if (!isActiveAct && ad2 >= 35.f * 35.f && !needFlexInit && !nodes.empty()) {
             const auto& v0 = nodes[0].vel;
             float v2 = v0.x * v0.x + v0.y * v0.y + v0.z * v0.z;
-            if (v2 < 0.25f) doFlexUpd = (((sActorLodFrame + (uint32_t)ai) & 7) == 0);
+            if (v2 < 0.04f) doFlexUpd = (((sActorLodFrame + (uint32_t)ai) & 7) == 0);
         }
         if (doFlexUpd || needFlexInit) {
             for (auto& fl : a.flexes)
             {
-                if (!isVisUpd(fl.camMode) && !fl.subs.empty() && fl.subs[0].gpuInited) continue;
-                fl.update(nodes, &a.sim.nodeContacts());
-                for (auto& fs : fl.subs) syncDynMeshGPU(fs.dynVerts, fs.indices, fs.vbo, fs.ibo, fs.gpuInited);
+                bool flNeedInit = false;
+                for (const auto& fs : fl.subs) if (!fs.gpuInited) { flNeedInit = true; break; }
+                if (!isVisUpd(fl.camMode) && !flNeedInit) continue;
+                bool dirty = fl.update(nodes, &a.sim.nodeContacts(), flNeedInit);
+                if (dirty || flNeedInit)
+                    for (auto& fs : fl.subs)
+                        if (dirty || !fs.gpuInited)
+                            syncDynMeshGPU(fs.dynVerts, fs.indices, fs.vbo, fs.ibo, fs.gpuInited);
             }
         }
         {

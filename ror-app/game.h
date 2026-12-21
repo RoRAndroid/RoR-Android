@@ -610,11 +610,13 @@ private:
     std::condition_variable wpCv_, wpDoneCv_;
     std::atomic<size_t> wpNext_{0};
     int wpBatchSteps_ = 0, wpEpoch_ = 0, wpActive_ = 0;
-    bool wpQuit_ = false;
+    bool wpQuit_ = false, wpUseSync_ = false;
+    std::atomic<int> wpSyncGen_{0}, wpSyncDone_{0}, wpSyncStop_{0};
     std::vector<size_t> wpList_;
     void ensurePhysWorkers(size_t need);
     void stopPhysWorkers();
     void runParallelOrigBatch(const std::vector<size_t>& idxs, int nSteps);
+    void runParallelOrigSyncBatch(const std::vector<size_t>& idxs, int nSteps);
     bool physNeedsSync_ = false;
     double physJobDt_ = 0.0, physJobMs_ = 0.0;
     float chaseYaw_ = 0, camYaw_ = 0, camPitch_ = 0.35f, camDist_ = 9.5f;

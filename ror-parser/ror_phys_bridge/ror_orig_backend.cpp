@@ -158,22 +158,46 @@ void ActorManager::WakeUpAllActors() {
 void ActorManager::SyncWithSimThread() {
     if (m_actors.size() < 2) return;
     for (auto& actor : m_actors) {
+        if (!actor || !actor->ar_update_physics || actor->ar_num_nodes <= 0) continue;
+        Ogre::Vector3 mn = actor->ar_nodes[0].AbsPosition, mx = mn;
+        for (int i = 1; i < actor->ar_num_nodes; i++) {
+            const Ogre::Vector3& p = actor->ar_nodes[i].AbsPosition;
+            if (p.x < mn.x) mn.x = p.x; else if (p.x > mx.x) mx.x = p.x;
+            if (p.y < mn.y) mn.y = p.y; else if (p.y > mx.y) mx.y = p.y;
+            if (p.z < mn.z) mn.z = p.z; else if (p.z > mx.z) mx.z = p.z;
+        }
+        const Ogre::Vector3 pad(0.15f, 0.15f, 0.15f);
+        actor->ar_bounding_box.setMinimum(mn - pad);
+        actor->ar_bounding_box.setMaximum(mx + pad);
+    }
+    const size_t nAct = m_actors.size();
+    for (auto& actor : m_actors) {
         if (!actor || !actor->ar_update_physics) continue;
-        actor->CalcBeamsInterActor();
-        if (actor->m_inter_point_col_detector && actor->ar_submesh_ground_model) {
-            actor->m_inter_point_col_detector->UpdateInterPoint();
-            if (actor->ar_collision_relevant) {
-                ResolveInterActorCollisions(
-                    PHYSICS_DT,
-                    *actor->m_inter_point_col_detector,
-                    actor->ar_num_collcabs,
-                    actor->ar_collcabs,
-                    actor->ar_cabs,
-                    actor->ar_inter_collcabrate,
-                    actor->ar_nodes,
-                    actor->ar_collision_range,
-                    *actor->ar_submesh_ground_model);
-            }
+        if (!actor->ar_inter_beams.empty()) actor->CalcBeamsInterActor();
+    }
+    for (size_t i = 0; i < nAct; i++) {
+        auto& actor = m_actors[i];
+        if (!actor || !actor->ar_update_physics || !actor->m_inter_point_col_detector || !actor->ar_submesh_ground_model) continue;
+        bool ov = false;
+        for (size_t j = 0; j < nAct; j++) {
+            if (i == j) continue;
+            const auto& other = m_actors[j];
+            if (!other || !other->ar_update_physics) continue;
+            if (actor->ar_bounding_box.intersects(other->ar_bounding_box)) { ov = true; break; }
+        }
+        if (!ov && !actor->ar_collision_relevant) continue;
+        actor->m_inter_point_col_detector->UpdateInterPoint();
+        if (actor->ar_collision_relevant) {
+            ResolveInterActorCollisions(
+                PHYSICS_DT,
+                *actor->m_inter_point_col_detector,
+                actor->ar_num_collcabs,
+                actor->ar_collcabs,
+                actor->ar_cabs,
+                actor->ar_inter_collcabrate,
+                actor->ar_nodes,
+                actor->ar_collision_range,
+                *actor->ar_submesh_ground_model);
         }
     }
 }
@@ -1131,9 +1155,18 @@ TerrainPtr GameContext::GetTerrain() {
     if (!ror_orig::g_terrain) ror_orig::SyncTerrain(nullptr);
     return ror_orig::g_terrain;
 }
-float Terrain::getHeightAt(float x, float z) {
+extern "C" float ror_fast_height(float x, float z) {
     if (!ror_orig::g_tf || !ror_orig::g_tf->active) return 0.0f;
     return ror_orig::g_tf->sampleHeightOnly(x, z);
+}
+extern "C" void ror_fast_normal(float x, float z, float* out3) {
+    if (!ror_orig::g_tf || !ror_orig::g_tf->active) { out3[0] = 0.0f; out3[1] = 1.0f; out3[2] = 0.0f; return; }
+    float y = 0.0f; mini::V3 n{0, 1, 0};
+    ror_orig::g_tf->sample(x, z, y, n);
+    out3[0] = n.x; out3[1] = n.y; out3[2] = n.z;
+}
+float Terrain::getHeightAt(float x, float z) {
+    return ror_fast_height(x, z);
 }
 Ogre::Vector3 Terrain::GetNormalAt(float x, float, float z) {
     if (!ror_orig::g_tf || !ror_orig::g_tf->active) return Ogre::Vector3::UNIT_Y;
