@@ -39,6 +39,9 @@
 #include <memory>
 #include <mutex>
 #include <sstream>
+#ifdef __ANDROID__
+#include <android/log.h>
+#endif
 #include <string>
 #include <vector>
 
@@ -425,34 +428,55 @@ public:
                 }
             }
         }
-        if (!slPlayerObj_) openStream();
+        { std::lock_guard<std::mutex> slk(streamMtx_); if (!slPlayerObj_ || !streamOk_.load()) openStream(); }
     }
 
-    void closeStream()
+    static int64_t nowMs()
     {
-        SLObjectItf player = nullptr, mixObj = nullptr, engObj = nullptr;
-        SLPlayItf playItf = nullptr;
-        {
-            std::lock_guard<std::mutex> lk(mtx_);
-            shuttingDown_.store(true);
-            player = slPlayerObj_; slPlayerObj_ = nullptr;
-            mixObj = slOutputMixObj_; slOutputMixObj_ = nullptr;
-            engObj = slEngineObj_; slEngineObj_ = nullptr;
-            playItf = slPlayerPlay_; slPlayerPlay_ = nullptr;
-            slBufferQueue_ = nullptr;
-            slEngine_ = nullptr;
-        }
+        return std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
+
+    void closeStreamLocked()
+    {
+        shuttingDown_.store(true);
+        streamOk_.store(false);
+        SLObjectItf player = slPlayerObj_; slPlayerObj_ = nullptr;
+        SLObjectItf mixObj = slOutputMixObj_; slOutputMixObj_ = nullptr;
+        SLObjectItf engObj = slEngineObj_; slEngineObj_ = nullptr;
+        SLPlayItf playItf = slPlayerPlay_; slPlayerPlay_ = nullptr;
+        slBufferQueue_ = nullptr;
+        slEngine_ = nullptr;
         if (playItf) (*playItf)->SetPlayState(playItf, SL_PLAYSTATE_STOPPED);
         if (player) (*player)->Destroy(player);
         if (mixObj) (*mixObj)->Destroy(mixObj);
         if (engObj) (*engObj)->Destroy(engObj);
     }
 
+    void closeStream()
+    {
+        std::lock_guard<std::mutex> slk(streamMtx_);
+        closeStreamLocked();
+    }
+
     void reopenStream()
     {
-        closeStream();
-        std::lock_guard<std::mutex> lk(mtx_);
+        std::lock_guard<std::mutex> slk(streamMtx_);
+        closeStreamLocked();
         if (!paused_.load()) openStream();
+    }
+
+    void ensureStreamAlive()
+    {
+        if (paused_.load() || !enabled_.load() || !assetMgr_) return;
+        int64_t t = nowMs();
+        bool ok = streamOk_.load();
+        int64_t lastCb = lastCbMs_.load();
+        if (ok && (t - lastCb) < 1500) return;
+        int64_t prevTry = lastOpenAttemptMs_.load();
+        if ((t - prevTry) < 1200) return;
+        if (!lastOpenAttemptMs_.compare_exchange_strong(prevTry, t)) return;
+        reopenStream();
     }
 
     void shutdown()
@@ -466,6 +490,7 @@ public:
     void setEnabled(bool en)
     {
         enabled_.store(en);
+        if (en && !paused_.load()) ensureStreamAlive();
     }
 
     void setPaused(bool p)
@@ -473,29 +498,23 @@ public:
         bool prev = paused_.exchange(p);
         if (p)
         {
-            SLPlayItf playItf = nullptr;
-            {
-                std::lock_guard<std::mutex> lk(mtx_);
-                playItf = slPlayerPlay_;
-            }
-            if (playItf) (*playItf)->SetPlayState(playItf, SL_PLAYSTATE_PAUSED);
-        }
-        else if (prev || !slPlayerObj_)
-        {
-            reopenStream();
+            std::lock_guard<std::mutex> slk(streamMtx_);
+            if (slPlayerPlay_) (*slPlayerPlay_)->SetPlayState(slPlayerPlay_, SL_PLAYSTATE_PAUSED);
         }
         else
         {
-            SLPlayItf playItf = nullptr;
+            bool needReopen = prev || !streamOk_.load();
+            if (!needReopen)
             {
-                std::lock_guard<std::mutex> lk(mtx_);
-                playItf = slPlayerPlay_;
-            }
-            if (playItf)
-            {
+                std::lock_guard<std::mutex> slk(streamMtx_);
                 SLuint32 st = SL_PLAYSTATE_STOPPED;
-                if ((*playItf)->GetPlayState(playItf, &st) != SL_RESULT_SUCCESS || st != SL_PLAYSTATE_PLAYING)
-                    reopenStream();
+                if (!slPlayerPlay_ || (*slPlayerPlay_)->GetPlayState(slPlayerPlay_, &st) != SL_RESULT_SUCCESS || st != SL_PLAYSTATE_PLAYING)
+                    needReopen = true;
+            }
+            if (needReopen)
+            {
+                lastOpenAttemptMs_.store(nowMs());
+                reopenStream();
             }
         }
     }
@@ -503,6 +522,7 @@ public:
     void setDriveActive(bool act)
     {
         driveActive_.store(act);
+        if (!paused_.load() && enabled_.load()) ensureStreamAlive();
     }
 
     void setEngineVolume(float v)
@@ -918,7 +938,11 @@ private:
     int16_t slBufs_[2][kBufFrames * 2]{};
     int curSlBuf_ = 0;
     int outSampleRate_ = 44100;
+    std::mutex streamMtx_;
     std::atomic<bool> shuttingDown_{false};
+    std::atomic<bool> streamOk_{false};
+    std::atomic<int64_t> lastCbMs_{0};
+    std::atomic<int64_t> lastOpenAttemptMs_{0};
     std::atomic<bool> enabled_{true};
     std::atomic<bool> paused_{false};
     std::atomic<bool> driveActive_{false};
@@ -1125,12 +1149,21 @@ private:
     void openStream()
     {
         shuttingDown_.store(false);
+        streamOk_.store(false);
         outSampleRate_ = 44100;
-        if (slCreateEngine(&slEngineObj_, 0, nullptr, 0, nullptr, nullptr) != SL_RESULT_SUCCESS) return;
-        if ((*slEngineObj_)->Realize(slEngineObj_, SL_BOOLEAN_FALSE) != SL_RESULT_SUCCESS) return;
-        if ((*slEngineObj_)->GetInterface(slEngineObj_, SL_IID_ENGINE, &slEngine_) != SL_RESULT_SUCCESS) return;
-        if ((*slEngine_)->CreateOutputMix(slEngine_, &slOutputMixObj_, 0, nullptr, nullptr) != SL_RESULT_SUCCESS) return;
-        if ((*slOutputMixObj_)->Realize(slOutputMixObj_, SL_BOOLEAN_FALSE) != SL_RESULT_SUCCESS) return;
+        auto fail = [&](const char* step, SLresult r) {
+            (void)step; (void)r;
+#ifdef __ANDROID__
+            __android_log_print(ANDROID_LOG_ERROR, "RoRSound", "openStream failed at %s: %u", step, (unsigned)r);
+#endif
+            closeStreamLocked();
+        };
+        SLresult res;
+        if ((res = slCreateEngine(&slEngineObj_, 0, nullptr, 0, nullptr, nullptr)) != SL_RESULT_SUCCESS) { fail("createEngine", res); return; }
+        if ((res = (*slEngineObj_)->Realize(slEngineObj_, SL_BOOLEAN_FALSE)) != SL_RESULT_SUCCESS) { fail("realizeEngine", res); return; }
+        if ((res = (*slEngineObj_)->GetInterface(slEngineObj_, SL_IID_ENGINE, &slEngine_)) != SL_RESULT_SUCCESS) { fail("getEngineItf", res); return; }
+        if ((res = (*slEngine_)->CreateOutputMix(slEngine_, &slOutputMixObj_, 0, nullptr, nullptr)) != SL_RESULT_SUCCESS) { fail("createMix", res); return; }
+        if ((res = (*slOutputMixObj_)->Realize(slOutputMixObj_, SL_BOOLEAN_FALSE)) != SL_RESULT_SUCCESS) { fail("realizeMix", res); return; }
 
         SLDataLocator_AndroidSimpleBufferQueue locBq = {SL_DATALOCATOR_ANDROIDSIMPLEBUFFERQUEUE, 2};
         SLDataFormat_PCM fmtPcm = {
@@ -1144,27 +1177,31 @@ private:
         const SLInterfaceID ids[1] = {SL_IID_BUFFERQUEUE};
         const SLboolean req[1] = {SL_BOOLEAN_TRUE};
 
-        if ((*slEngine_)->CreateAudioPlayer(slEngine_, &slPlayerObj_, &audioSrc, &audioSnk, 1, ids, req) != SL_RESULT_SUCCESS) return;
-        if ((*slPlayerObj_)->Realize(slPlayerObj_, SL_BOOLEAN_FALSE) != SL_RESULT_SUCCESS) return;
-        if ((*slPlayerObj_)->GetInterface(slPlayerObj_, SL_IID_PLAY, &slPlayerPlay_) != SL_RESULT_SUCCESS) return;
-        if ((*slPlayerObj_)->GetInterface(slPlayerObj_, SL_IID_BUFFERQUEUE, &slBufferQueue_) != SL_RESULT_SUCCESS) return;
-        if ((*slBufferQueue_)->RegisterCallback(slBufferQueue_, bqCallback, this) != SL_RESULT_SUCCESS) return;
+        if ((res = (*slEngine_)->CreateAudioPlayer(slEngine_, &slPlayerObj_, &audioSrc, &audioSnk, 1, ids, req)) != SL_RESULT_SUCCESS) { fail("createPlayer", res); return; }
+        if ((res = (*slPlayerObj_)->Realize(slPlayerObj_, SL_BOOLEAN_FALSE)) != SL_RESULT_SUCCESS) { fail("realizePlayer", res); return; }
+        if ((res = (*slPlayerObj_)->GetInterface(slPlayerObj_, SL_IID_PLAY, &slPlayerPlay_)) != SL_RESULT_SUCCESS) { fail("getPlay", res); return; }
+        if ((res = (*slPlayerObj_)->GetInterface(slPlayerObj_, SL_IID_BUFFERQUEUE, &slBufferQueue_)) != SL_RESULT_SUCCESS) { fail("getBQ", res); return; }
+        if ((res = (*slBufferQueue_)->RegisterCallback(slBufferQueue_, bqCallback, this)) != SL_RESULT_SUCCESS) { fail("regCb", res); return; }
 
         std::memset(slBufs_, 0, sizeof(slBufs_));
         curSlBuf_ = 0;
-        if ((*slBufferQueue_)->Enqueue(slBufferQueue_, slBufs_[0], sizeof(slBufs_[0])) != SL_RESULT_SUCCESS) return;
-        if ((*slBufferQueue_)->Enqueue(slBufferQueue_, slBufs_[1], sizeof(slBufs_[1])) != SL_RESULT_SUCCESS) return;
-        if ((*slPlayerPlay_)->SetPlayState(slPlayerPlay_, SL_PLAYSTATE_PLAYING) != SL_RESULT_SUCCESS) return;
+        lastCbMs_.store(nowMs());
+        if ((res = (*slBufferQueue_)->Enqueue(slBufferQueue_, slBufs_[0], sizeof(slBufs_[0]))) != SL_RESULT_SUCCESS) { fail("enq0", res); return; }
+        if ((res = (*slBufferQueue_)->Enqueue(slBufferQueue_, slBufs_[1], sizeof(slBufs_[1]))) != SL_RESULT_SUCCESS) { fail("enq1", res); return; }
+        if ((res = (*slPlayerPlay_)->SetPlayState(slPlayerPlay_, SL_PLAYSTATE_PLAYING)) != SL_RESULT_SUCCESS) { fail("setPlaying", res); return; }
+        streamOk_.store(true);
     }
 
     static void bqCallback(SLAndroidSimpleBufferQueueItf bq, void* context)
     {
         auto* self = static_cast<SoundEngine*>(context);
         if (!self || self->shuttingDown_.load()) return;
+        self->lastCbMs_.store(nowMs());
         int idx = self->curSlBuf_;
         self->curSlBuf_ ^= 1;
         self->mix(self->slBufs_[idx], kBufFrames);
-        (*bq)->Enqueue(bq, self->slBufs_[idx], sizeof(self->slBufs_[idx]));
+        if ((*bq)->Enqueue(bq, self->slBufs_[idx], sizeof(self->slBufs_[idx])) != SL_RESULT_SUCCESS)
+            self->streamOk_.store(false);
     }
 
     void mix(int16_t* out, int32_t numFrames)
