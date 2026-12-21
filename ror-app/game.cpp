@@ -1494,11 +1494,15 @@ void Game::renderVehicleShadowFBO(const SkyState& sky, const Actor& a, int resto
     glUseProgram(progShadowCast_);
     glEnableVertexAttribArray(locSCPos_);
 
+    unsigned shLastVbo = 0xFFFFFFFFu, shLastIbo = 0xFFFFFFFFu; int shLastStride = -1;
     auto castSub = [&](unsigned vbo, unsigned ibo, int ic, const float* matMvp, int stride) {
         if (!vbo || !ibo || ic <= 0) return;
         glUniformMatrix4fv(locSCMvp_, 1, GL_FALSE, matMvp);
-        glBindBuffer(GL_ARRAY_BUFFER, vbo); glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo);
-        glVertexAttribPointer(locSCPos_, 3, GL_FLOAT, GL_FALSE, stride, (void*)0);
+        if (vbo != shLastVbo || ibo != shLastIbo || stride != shLastStride) {
+            shLastVbo = vbo; shLastIbo = ibo; shLastStride = stride;
+            glBindBuffer(GL_ARRAY_BUFFER, vbo); glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo);
+            glVertexAttribPointer(locSCPos_, 3, GL_FLOAT, GL_FALSE, stride, (void*)0);
+        }
         glDrawElements(GL_TRIANGLES, ic, GL_UNSIGNED_SHORT, (void*)0);
     };
     for (const Actor& act : actors_) {
@@ -1526,9 +1530,10 @@ void Game::renderVehicleShadowFBO(const SkyState& sky, const Actor& a, int resto
             if (wm.hasProcTire && !wm.tireIndices.empty()) castSub(wm.tireVbo, wm.tireIbo, (int)wm.tireIndices.size(), shadowMat_, 8*4);
         }
         auto isVis = [&](int cm) { return cm==-3 ? false : (cm==-1 ? (camMode_!=CAM_CINE) : (cm>=0 ? (camMode_==CAM_CINE && (int)cineIdx_==cm) : true)); };
-        for (const auto& fl : act.flexes) if (isVis(fl.camMode))
+        bool skipInt = (actors_.size() >= 2);
+        for (const auto& fl : act.flexes) if (isVis(fl.camMode) && !(skipInt && fl.camMode >= 0))
             for (const auto& fs : fl.subs) if (!fs.mat.transparent && fs.mat.ca > 0.5f) castSub(fs.vbo, fs.ibo, (int)fs.indices.size(), shadowMat_, 12*4);
-        for (const auto& pr : act.props) if (pr.visible && isVis(pr.def.cam_mode)) {
+        for (const auto& pr : act.props) if (pr.visible && isVis(pr.def.cam_mode) && !(skipInt && pr.def.cam_mode >= 0)) {
             float pM[16]; mul4(shadowMat_, pr.modelMat, pM);
             for (const auto& ps : pr.subs) if (!ps.mat.transparent && ps.mat.ca > 0.5f) castSub(ps.vbo, ps.ibo, ps.idxCount, pM, 12*4);
             if (pr.isWheel) {
@@ -1610,11 +1615,12 @@ void Game::drawColoredTexBatch(const float* v12, int vc, const uint16_t* idx, in
 
 void Game::drawStaticSub(unsigned vbo, unsigned ibo, int ic, unsigned texId, const float* matMvp,
                          float r, float g, float b, float a, bool alphaTest, const float* modelMat,
-                         bool hasVC, bool useVC, float scU, float scV)
+                         bool hasVC, bool useVC, float scU, float scV, bool bindProg)
 {
     if (!vbo || !ibo || ic<=0) return;
-    glUseProgram(progTex_); glUniformMatrix4fv(locTexMvp_,1,GL_FALSE,matMvp); glUniformMatrix4fv(locTexModel_,1,GL_FALSE,modelMat?modelMat:kIdentMat4);
-    glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, texId?texId:whiteTex_); glUniform1i(locTexSamp_,0);
+    if (bindProg) { glUseProgram(progTex_); glUniform1i(locTexSamp_, 0); }
+    glUniformMatrix4fv(locTexMvp_,1,GL_FALSE,matMvp); glUniformMatrix4fv(locTexModel_,1,GL_FALSE,modelMat?modelMat:kIdentMat4);
+    glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, texId?texId:whiteTex_);
     glUniform4f(locTexCol_,r,g,b,a); glUniform1f(locTexAlpha_,alphaTest?1.f:0.f);
     if (locTexUseVertCol_>=0) glUniform1f(locTexUseVertCol_, (hasVC && useVC)?1.f:0.f);
     if (locTexUVScroll_>=0) glUniform2f(locTexUVScroll_, std::fmod((float)lightAnimSec_*scU,1.f), std::fmod((float)lightAnimSec_*scV,1.f));
@@ -6109,7 +6115,7 @@ void Game::stopPhysThread()
 void Game::ensurePhysWorkers(size_t need)
 {
     unsigned hw = std::thread::hardware_concurrency();
-    size_t cap = (hw > 1) ? std::min<size_t>(3, hw - 1) : 1;
+    size_t cap = (hw > 1) ? std::min<size_t>(5, hw - 1) : 1;
     size_t target = std::min(need, cap);
     while (physWorkers_.size() < target)
     {
@@ -6257,14 +6263,20 @@ void Game::stepPhysics(double dt)
         {
             std::vector<mini::Stats> sts(parIdx.size());
             for (size_t k = 0; k < parIdx.size(); k++) sts[k] = actors_[parIdx[k]].sim.stats();
-            for (size_t i = 0; i < parIdx.size() && canPar; i++)
-                for (size_t j = i + 1; j < parIdx.size(); j++)
-                {
-                    if (!sts[i].finite || !sts[j].finite) { canPar = false; break; }
-                    float dx = sts[i].com_x - sts[j].com_x, dz = sts[i].com_z - sts[j].com_z;
-                    float sep = 22.0f + actors_[parIdx[i]].spawnCamRad + actors_[parIdx[j]].spawnCamRad;
-                    if (dx * dx + dz * dz < sep * sep) { canPar = false; break; }
+            for (size_t i = 0; i < parIdx.size() && canPar; i++) {
+                if (!sts[i].finite) { canPar = false; break; }
+                float vi = std::hypot(sts[i].vel_x, sts[i].vel_z);
+                for (size_t j = i + 1; j < parIdx.size(); j++) {
+                    if (!sts[j].finite) { canPar = false; break; }
+                    float vj = std::hypot(sts[j].vel_x, sts[j].vel_z);
+                    float margin = std::min(3.5f, 0.8f + (vi + vj) * 0.025f);
+                    if (sts[i].max_x + margin >= sts[j].min_x && sts[j].max_x + margin >= sts[i].min_x &&
+                        sts[i].max_z + margin >= sts[j].min_z && sts[j].max_z + margin >= sts[i].min_z &&
+                        sts[i].max_y + margin >= sts[j].min_y && sts[j].max_y + margin >= sts[i].min_y) {
+                        canPar = false; break;
+                    }
                 }
+            }
         }
         if (canPar)
         {
@@ -7452,7 +7464,17 @@ void Game::drawScene(double dt)
             glUniformMatrix4fv(locSRModel_, 1, GL_FALSE, kIdentMat4);
             glBindBuffer(GL_ARRAY_BUFFER, terrain_.vbo); glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, terrain_.ibo);
             glVertexAttribPointer(locSRPos_, 3, GL_FLOAT, GL_FALSE, 8 * sizeof(float), (void*)0);
-            glDrawElements(GL_TRIANGLES, terrain_.idxCount, GL_UNSIGNED_SHORT, (void*)0);
+            int gw = std::min(terrain_.field.gridW, 241), gh = std::min(terrain_.field.gridH, 241);
+            if (gw >= 2 && gh >= 2 && terrain_.field.worldX > 1.0f && terrain_.field.worldZ > 1.0f && terrain_.idxCount == (gw - 1) * (gh - 1) * 6) {
+                float sx = terrain_.field.worldX / (float)(gw - 1), sz = terrain_.field.worldZ / (float)(gh - 1);
+                int i0 = std::max(0, (int)std::floor((tgtX_ - 16.0f) / sx)), i1 = std::min(gw - 2, (int)std::ceil((tgtX_ + 16.0f) / sx));
+                int j0 = std::max(0, (int)std::floor((tgtZ_ - 16.0f) / sz)), j1 = std::min(gh - 2, (int)std::ceil((tgtZ_ + 16.0f) / sz));
+                if (i0 <= i1 && j0 <= j1) {
+                    int rowCells = gw - 1, cnt = (i1 - i0 + 1) * 6;
+                    for (int jj = j0; jj <= j1; jj++)
+                        glDrawElements(GL_TRIANGLES, cnt, GL_UNSIGNED_SHORT, (void*)((size_t)(jj * rowCells + i0) * 6 * sizeof(uint16_t)));
+                }
+            } else glDrawElements(GL_TRIANGLES, terrain_.idxCount, GL_UNSIGNED_SHORT, (void*)0);
         } else if (!terrain_.loaded && dynVbo_) {
             glDisable(GL_CULL_FACE);
             float cx = tgtX_, cz = tgtZ_, R = 16.0f;
@@ -7490,11 +7512,6 @@ void Game::drawScene(double dt)
     }
     if (!mapLoading_.load() && !mapUploading_) updateSkidmarks();
     drawSkidmarks();
-    glDisable(GL_CULL_FACE);
-    for (Actor& a : actors_) if (!a.unstable) drawWheels3D(a);
-    flushTris();
-
-    // Обновляем и рисуем все непрозрачные текстурированные детали у всех машин (с frustum culling и LOD)
     static const float kActorDistCaps[5] = {280.f, 650.f, 1400.f, 3000.f, 8000.f};
     const float actAspect = (float)W_ / (float)std::max(H_, 1);
     const float actFov = (camMode_ == CAM_CINE ? cfg_.fov1stDeg : cfg_.fov3rdDeg) * 3.14159265f / 180.f;
@@ -7503,37 +7520,48 @@ void Game::drawScene(double dt)
     const float actDistCap = kActorDistCaps[std::min(4, std::max(0, cfg_.gfxDistMode))];
     static uint32_t sActorLodFrame = 0; sActorLodFrame++;
     std::vector<uint8_t> visActors(actors_.size(), 0);
+    std::vector<float> actorDist2(actors_.size(), 0.0f);
+    for (size_t ai = 0; ai < actors_.size(); ai++) {
+        const Actor& a = actors_[ai];
+        if (a.unstable) continue;
+        if ((int)ai == activeActor_) { visActors[ai] = 1; continue; }
+        mini::Stats ast = a.sim.stats();
+        if (!ast.finite) continue;
+        float rSafe = std::max(4.0f, a.spawnCamRad * 1.45f);
+        float dx = ast.com_x - camEye_[0], dy = ast.com_y - camEye_[1], dz = ast.com_z - camEye_[2];
+        float ad2 = dx * dx + dy * dy + dz * dz;
+        actorDist2[ai] = ad2;
+        if (ad2 > (actDistCap + rSafe) * (actDistCap + rSafe)) continue;
+        float dotF = dx * camFwd_[0] + dy * camFwd_[1] + dz * camFwd_[2];
+        if (dotF < -(rSafe + 10.f) || dotF > actDistCap + rSafe) continue;
+        float dotR = dx * camRight_[0] + dy * camRight_[1] + dz * camRight_[2];
+        if (std::fabs(dotR) > std::max(0.f, dotF) * actTanH + rSafe * actSecH + 8.f) continue;
+        float dotU = dx * camUp_[0] + dy * camUp_[1] + dz * camUp_[2];
+        if (std::fabs(dotU) > std::max(0.f, dotF) * actTanV + rSafe * actSecV + 8.f) continue;
+        visActors[ai] = 1;
+    }
+    glDisable(GL_CULL_FACE);
+    for (size_t ai = 0; ai < actors_.size(); ai++) if (visActors[ai] && !actors_[ai].unstable) drawWheels3D(actors_[ai]);
+    flushTris();
+
+    // Обновляем и рисуем все непрозрачные текстурированные детали у всех машин (с frustum culling и LOD)
     for (size_t ai = 0; ai < actors_.size(); ai++)
     {
+        if (!visActors[ai]) continue;
         Actor& a = actors_[ai];
         if (a.unstable) continue;
         bool isActiveAct = ((int)ai == activeActor_);
-        float ad2 = 0.0f;
-        if (!isActiveAct) {
-            mini::Stats ast = a.sim.stats();
-            if (!ast.finite) continue;
-            float rSafe = std::max(4.0f, a.spawnCamRad * 1.45f);
-            float dx = ast.com_x - camEye_[0], dy = ast.com_y - camEye_[1], dz = ast.com_z - camEye_[2];
-            ad2 = dx * dx + dy * dy + dz * dz;
-            if (ad2 > (actDistCap + rSafe) * (actDistCap + rSafe)) continue;
-            float dotF = dx * camFwd_[0] + dy * camFwd_[1] + dz * camFwd_[2];
-            if (dotF < -(rSafe + 10.f) || dotF > actDistCap + rSafe) continue;
-            float dotR = dx * camRight_[0] + dy * camRight_[1] + dz * camRight_[2];
-            if (std::fabs(dotR) > std::max(0.f, dotF) * actTanH + rSafe * actSecH + 8.f) continue;
-            float dotU = dx * camUp_[0] + dy * camUp_[1] + dz * camUp_[2];
-            if (std::fabs(dotU) > std::max(0.f, dotF) * actTanV + rSafe * actSecV + 8.f) continue;
-        }
-        visActors[ai] = 1;
-        bool doFlexUpd = isActiveAct || ad2 < 45.f * 45.f || (ad2 < 95.f * 95.f ? ((sActorLodFrame + (uint32_t)ai) & 1) == 0 : ((sActorLodFrame + (uint32_t)ai) & 3) == 0);
+        float ad2 = actorDist2[ai];
+        bool doFlexUpd = isActiveAct || (ad2 < 30.f * 30.f ? ((sActorLodFrame + (uint32_t)ai) & 1) == 0 : ((sActorLodFrame + (uint32_t)ai) & 3) == 0);
         const auto& nodes = a.sim.nodes();
         auto isVisUpd = [&](int cm) { return cm==-3 ? false : (cm==-1 ? (camMode_!=CAM_CINE) : (cm>=0 ? (camMode_==CAM_CINE && (int)cineIdx_==cm) : true)); };
         bool needFlexInit = false;
         for (const auto& fl : a.flexes)
             if (isVisUpd(fl.camMode) && !fl.subs.empty() && !fl.subs[0].gpuInited) { needFlexInit = true; break; }
-        if (!isActiveAct && doFlexUpd && !needFlexInit && !nodes.empty()) {
+        if (!isActiveAct && !needFlexInit && !nodes.empty()) {
             const auto& v0 = nodes[0].vel;
             float v2 = v0.x * v0.x + v0.y * v0.y + v0.z * v0.z;
-            if (v2 < 0.01f && ((sActorLodFrame + (uint32_t)ai) & 7) != 0) doFlexUpd = false;
+            if (v2 < 0.25f) doFlexUpd = (((sActorLodFrame + (uint32_t)ai) & 7) == 0);
         }
         if (doFlexUpd || needFlexInit) {
             for (auto& fl : a.flexes)
@@ -7562,9 +7590,11 @@ void Game::drawScene(double dt)
         {
             if (!a.wheelHasMesh[wi]) continue;
             auto& wm = a.wheelMeshes[wi];
-            wm.update(a.sim.wheels()[wi], nodes);
-            if (wm.hasProcTire && !wm.tireIndices.empty())
-                syncDynMeshGPU(wm.tireVerts, wm.tireIndices, wm.tireVbo, wm.tireIbo, wm.tireGpuInited);
+            if (doFlexUpd || !wm.hasProcTire || !wm.tireGpuInited) {
+                wm.update(a.sim.wheels()[wi], nodes);
+                if (wm.hasProcTire && !wm.tireIndices.empty())
+                    syncDynMeshGPU(wm.tireVerts, wm.tireIndices, wm.tireVbo, wm.tireIbo, wm.tireGpuInited);
+            }
         }
 
         unsigned curProg = 0, curTex1 = whiteTex_, curTex2 = whiteTex_;
@@ -7579,16 +7609,16 @@ void Game::drawScene(double dt)
             if (curHasDmg == 1 && locTexHasDmg_ >= 0) { glUniform1f(locTexHasDmg_, 0.0f); curHasDmg = 0; }
         };
         auto drawSubWithRefl = [&](unsigned vbo, unsigned ibo, int ic, const ogremesh::SubMatInfo& m, unsigned tid, const float* matMvp, const float* modM, float aUse, bool hasVC, bool hasDmg) {
-                bool useR = cfg_.gfxReflections && progTexRefl_ && (m.specStr > 0.02f || m.envStr > 0.02f);
+                bool useR = cfg_.gfxReflections && progTexRefl_ && (m.specStr > 0.02f || m.envStr > 0.02f) && (((int)ai == activeActor_) || actors_.size() < 3 || actorDist2[ai] < 18.0f * 18.0f);
                 if (!useR) {
-                    if (curProg != progTex_) { glUseProgram(progTex_); curProg = progTex_; }
+                    if (curProg != progTex_) { glUseProgram(progTex_); curProg = progTex_; glUniform1i(locTexSamp_, 0); }
                     if (curEm != 0) { glUniform1f(locTexEmissive_, 0.0f); curEm = 0; }
                     if (!texDmgSampSet && locTexDmgSamp_ >= 0) { glUniform1i(locTexDmgSamp_, 1); texDmgSampSet = true; }
                     int hd = hasDmg ? 1 : 0;
                     if (locTexHasDmg_ >= 0 && curHasDmg != hd) { glUniform1f(locTexHasDmg_, hasDmg ? 1.0f : 0.0f); curHasDmg = hd; }
                     unsigned wt1 = hasDmg ? m.dmgTexId : whiteTex_;
                     if (curTex1 != wt1) { glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, wt1); curTex1 = wt1; glActiveTexture(GL_TEXTURE0); }
-                    drawStaticSub(vbo, ibo, ic, tid, matMvp, m.cr, m.cg, m.cb, aUse, m.alphaTest, modM, hasVC, m.vertexColor, m.scrollU, m.scrollV);
+                    drawStaticSub(vbo, ibo, ic, tid, matMvp, m.cr, m.cg, m.cb, aUse, m.alphaTest, modM, hasVC, m.vertexColor, m.scrollU, m.scrollV, false);
                     return;
                 }
                 if (curProg != progTexRefl_) { glUseProgram(progTexRefl_); curProg = progTexRefl_; }
@@ -7639,14 +7669,14 @@ void Game::drawScene(double dt)
             bool em = flOn || (m.flareIdx < 0 && m.hasEmissive);
             bool hasDmg = (m.dmgTexId != 0) && hasVC && (locTexDmgSamp_ >= 0) && (locTexHasDmg_ >= 0);
             if (em) {
-                if (curProg != progTex_) { glUseProgram(progTex_); curProg = progTex_; }
+                if (curProg != progTex_) { glUseProgram(progTex_); curProg = progTex_; glUniform1i(locTexSamp_, 0); }
                 if (curEm != 1) { glUniform1f(locTexEmissive_, 1.0f); curEm = 1; }
                 if (!texDmgSampSet && locTexDmgSamp_ >= 0) { glUniform1i(locTexDmgSamp_, 1); texDmgSampSet = true; }
                 int hd = hasDmg ? 1 : 0;
                 if (locTexHasDmg_ >= 0 && curHasDmg != hd) { glUniform1f(locTexHasDmg_, hasDmg ? 1.0f : 0.0f); curHasDmg = hd; }
                 unsigned wt1 = hasDmg ? m.dmgTexId : whiteTex_;
                 if (curTex1 != wt1) { glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, wt1); curTex1 = wt1; glActiveTexture(GL_TEXTURE0); }
-                drawStaticSub(vbo, ibo, ic, tid, matMvp, m.cr, m.cg, m.cb, aOv<1.f?std::min(m.ca,aOv):m.ca, m.alphaTest, modM, hasVC, m.vertexColor, m.scrollU, m.scrollV);
+                drawStaticSub(vbo, ibo, ic, tid, matMvp, m.cr, m.cg, m.cb, aOv<1.f?std::min(m.ca,aOv):m.ca, m.alphaTest, modM, hasVC, m.vertexColor, m.scrollU, m.scrollV, false);
             } else {
                 drawSubWithRefl(vbo, ibo, ic, m, tid, matMvp, modM, aOv<1.f?std::min(m.ca,aOv):m.ca, hasVC, hasDmg);
             }
@@ -7689,16 +7719,16 @@ void Game::drawScene(double dt)
             if (curHasDmg == 1 && locTexHasDmg_ >= 0) { glUniform1f(locTexHasDmg_, 0.0f); curHasDmg = 0; }
         };
         auto drawSubWithRefl = [&](unsigned vbo, unsigned ibo, int ic, const ogremesh::SubMatInfo& m, unsigned tid, const float* matMvp, const float* modM, float aUse, bool hasVC, bool hasDmg) {
-                bool useR = cfg_.gfxReflections && progTexRefl_ && (m.specStr > 0.02f || m.envStr > 0.02f);
+                bool useR = cfg_.gfxReflections && progTexRefl_ && (m.specStr > 0.02f || m.envStr > 0.02f) && (((int)ai == activeActor_) || actors_.size() < 3 || actorDist2[ai] < 18.0f * 18.0f);
                 if (!useR) {
-                    if (curProg != progTex_) { glUseProgram(progTex_); curProg = progTex_; }
+                    if (curProg != progTex_) { glUseProgram(progTex_); curProg = progTex_; glUniform1i(locTexSamp_, 0); }
                     if (curEm != 0) { glUniform1f(locTexEmissive_, 0.0f); curEm = 0; }
                     if (!texDmgSampSet && locTexDmgSamp_ >= 0) { glUniform1i(locTexDmgSamp_, 1); texDmgSampSet = true; }
                     int hd = hasDmg ? 1 : 0;
                     if (locTexHasDmg_ >= 0 && curHasDmg != hd) { glUniform1f(locTexHasDmg_, hasDmg ? 1.0f : 0.0f); curHasDmg = hd; }
                     unsigned wt1 = hasDmg ? m.dmgTexId : whiteTex_;
                     if (curTex1 != wt1) { glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, wt1); curTex1 = wt1; glActiveTexture(GL_TEXTURE0); }
-                    drawStaticSub(vbo, ibo, ic, tid, matMvp, m.cr, m.cg, m.cb, aUse, m.alphaTest, modM, hasVC, m.vertexColor, m.scrollU, m.scrollV);
+                    drawStaticSub(vbo, ibo, ic, tid, matMvp, m.cr, m.cg, m.cb, aUse, m.alphaTest, modM, hasVC, m.vertexColor, m.scrollU, m.scrollV, false);
                     return;
                 }
                 if (curProg != progTexRefl_) { glUseProgram(progTexRefl_); curProg = progTexRefl_; }
@@ -7749,14 +7779,14 @@ void Game::drawScene(double dt)
             bool em = flOn || (m.flareIdx < 0 && m.hasEmissive);
             bool hasDmg = (m.dmgTexId != 0) && hasVC && (locTexDmgSamp_ >= 0) && (locTexHasDmg_ >= 0);
             if (em) {
-                if (curProg != progTex_) { glUseProgram(progTex_); curProg = progTex_; }
+                if (curProg != progTex_) { glUseProgram(progTex_); curProg = progTex_; glUniform1i(locTexSamp_, 0); }
                 if (curEm != 1) { glUniform1f(locTexEmissive_, 1.0f); curEm = 1; }
                 if (!texDmgSampSet && locTexDmgSamp_ >= 0) { glUniform1i(locTexDmgSamp_, 1); texDmgSampSet = true; }
                 int hd = hasDmg ? 1 : 0;
                 if (locTexHasDmg_ >= 0 && curHasDmg != hd) { glUniform1f(locTexHasDmg_, hasDmg ? 1.0f : 0.0f); curHasDmg = hd; }
                 unsigned wt1 = hasDmg ? m.dmgTexId : whiteTex_;
                 if (curTex1 != wt1) { glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, wt1); curTex1 = wt1; glActiveTexture(GL_TEXTURE0); }
-                drawStaticSub(vbo, ibo, ic, tid, matMvp, m.cr, m.cg, m.cb, std::min(m.ca,0.94f), m.alphaTest, modM, hasVC, m.vertexColor, m.scrollU, m.scrollV);
+                drawStaticSub(vbo, ibo, ic, tid, matMvp, m.cr, m.cg, m.cb, std::min(m.ca,0.94f), m.alphaTest, modM, hasVC, m.vertexColor, m.scrollU, m.scrollV, false);
             } else {
                 drawSubWithRefl(vbo, ibo, ic, m, tid, matMvp, modM, std::min(m.ca,0.94f), hasVC, hasDmg);
             }

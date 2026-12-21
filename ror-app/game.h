@@ -354,7 +354,7 @@ private:
                            float r, float g, float b, float a, bool alphaTest, int vertCount = -1, const float* modelMat = nullptr);
     void drawStaticSub(unsigned vbo, unsigned ibo, int idxCount, unsigned texId, const float* matMvp,
                        float r, float g, float b, float a, bool alphaTest, const float* modelMat = nullptr,
-                       bool hasVertCol = false, bool useVertCol = false, float scrollU = 0.0f, float scrollV = 0.0f);
+                       bool hasVertCol = false, bool useVertCol = false, float scrollU = 0.0f, float scrollV = 0.0f, bool bindProg = true);
     void drawFlares3D(const Actor& a);
     void uploadDynVBO(const void* data, size_t bytes);
     void uploadDynIBO(const void* data, size_t bytes);
