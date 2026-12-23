@@ -595,6 +595,14 @@ void Game::loadSettings()
             else if (k == "camInvertX") cfg_.camInvertX = (std::atoi(v.c_str()) != 0);
             else if (k == "camInvertY") cfg_.camInvertY = (std::atoi(v.c_str()) != 0);
             else if (k == "steerMode") cfg_.steerMode = std::min(2, std::max(0, std::atoi(v.c_str())));
+            else if (k == "steerPreset") cfg_.steerPreset = std::min(4, std::max(0, std::atoi(v.c_str())));
+            else if (k == "steerSpeedPct") { int sp = std::atoi(v.c_str()); cfg_.steerSpeedPct = (sp <= 0) ? 0 : std::min(200, std::max(40, sp)); }
+            else if (k == "steerReturnPct") { int rp = std::atoi(v.c_str()); cfg_.steerReturnPct = (rp <= 0) ? 0 : std::min(200, std::max(50, rp)); }
+            else if (k == "steerSensPct") cfg_.steerSensPct = std::min(150, std::max(50, std::atoi(v.c_str())));
+            else if (k == "btnVisualStyle") cfg_.btnVisualStyle = std::min(4, std::max(0, std::atoi(v.c_str())));
+            else if (k == "btnIconPack") cfg_.btnIconPack = std::min(4, std::max(0, std::atoi(v.c_str())));
+            else if (k == "smoothScroll") cfg_.smoothScroll = (std::atoi(v.c_str()) != 0);
+            else if (k == "splitSettings") cfg_.splitSettings = (std::atoi(v.c_str()) != 0);
             else if (k == "autoSlowMo") cfg_.autoSlowMo = (std::atoi(v.c_str()) != 0);
             else if (k == "slowMoCycle") cfg_.slowMoCycle = (std::atoi(v.c_str()) != 0);
             else if (k == "slowMoSingle") cfg_.slowMoSingleIdx = std::max(0, std::min(5, std::atoi(v.c_str())));
@@ -700,6 +708,14 @@ void Game::saveSettings() const
           << "camInvertX=" << (cfg_.camInvertX ? 1 : 0) << "\n"
           << "camInvertY=" << (cfg_.camInvertY ? 1 : 0) << "\n"
           << "steerMode=" << cfg_.steerMode << "\n"
+          << "steerPreset=" << cfg_.steerPreset << "\n"
+          << "steerSpeedPct=" << cfg_.steerSpeedPct << "\n"
+          << "steerReturnPct=" << cfg_.steerReturnPct << "\n"
+          << "steerSensPct=" << cfg_.steerSensPct << "\n"
+          << "btnVisualStyle=" << cfg_.btnVisualStyle << "\n"
+          << "btnIconPack=" << cfg_.btnIconPack << "\n"
+          << "smoothScroll=" << (cfg_.smoothScroll ? 1 : 0) << "\n"
+          << "splitSettings=" << (cfg_.splitSettings ? 1 : 0) << "\n"
           << "autoSlowMo=" << (cfg_.autoSlowMo ? 1 : 0) << "\n"
           << "slowMoCycle=" << (cfg_.slowMoCycle ? 1 : 0) << "\n"
           << "slowMoSingle=" << cfg_.slowMoSingleIdx << "\n"
@@ -3340,7 +3356,7 @@ void Game::rescan(bool force)
     scan_ = ScanMods(dirs_, force);
     selSkinPerEntry_.assign(scan_.entries.size(), -1);
     vehTuneCfg_.assign(scan_.entries.size(), VehTuneCfg{});
-    scroll_ = 0;
+    { scroll_ = 0; scrollVel_ = 0.0f; }
     char b[220];
     std::snprintf(b, sizeof(b), "Found %zu vehicle(s), %zu map(s) in %d archive(s)%s",
                   scan_.entries.size(), scan_.terrains.size(), scan_.zips,
@@ -4250,6 +4266,58 @@ void Game::drawBobAndWorldMarkers(double dt)
     }
 }
 
+static const char* SteerPresetName(int p, bool ru)
+{
+    static const char* kEn[5] = {"DEFAULT", "SMOOTH", "SPORT", "DRIFT", "CUSTOM"};
+    static const char* kRu[5] = {"СТАНДАРТ", "ПЛАВНЫЙ", "СПОРТ", "ДРИФТ", "СВОЙ"};
+    int i = std::max(0, std::min(4, p));
+    return ru ? kRu[i] : kEn[i];
+}
+
+static const char* SettingsCatName(int c, bool ru)
+{
+    static const char* kEn[6] = {"Controls", "HUD & Style", "GFX & Cam", "Audio", "Physics", "System & UI"};
+    static const char* kRu[6] = {"Управление", "HUD и стиль", "Графика", "Звук", "Физика", "Система"};
+    int i = std::max(0, std::min(5, c));
+    return ru ? kRu[i] : kEn[i];
+}
+
+static std::vector<int> buildSettingsOrder(bool split, int cat)
+{
+    static const std::vector<int> kCats[6] = {
+        {16, 37, 38, 39, 40, 17, 18, 19, 20},
+        {6, 7, 41, 42, 8, 9, 10, 11},
+        {4, 21, 22, 23, 14, 15, 36},
+        {0, 1, 2, 3},
+        {24, 25, 26, 27, 28, 29},
+        {43, 44, 5, 12, 13, 30, 31, 32, 33, 34, 35}
+    };
+    if (split) return kCats[std::max(0, std::min(5, cat))];
+    std::vector<int> all;
+    all.reserve(45);
+    all.push_back(43); // View toggle right at the top in classic single-list mode
+    for (int c = 0; c < 6; c++)
+        for (int id : kCats[c])
+            if (id != 43) all.push_back(id);
+    return all;
+}
+
+static const char* BtnVisualStyleName(int s, bool ru)
+{
+    static const char* kEn[5] = {"CLASSIC", "ROUNDED", "OUTLINE", "GLASS", "TECH"};
+    static const char* kRu[5] = {"КЛАССИКА", "СКРУГЛ.", "КОНТУР", "СТЕКЛО", "ТЕХНО"};
+    int i = std::max(0, std::min(4, s));
+    return ru ? kRu[i] : kEn[i];
+}
+
+static const char* BtnIconPackName(int p, bool ru)
+{
+    static const char* kEn[5] = {"TEXT", "VECTOR", "ICON+TXT", "RALLY", "CIRCLE"};
+    static const char* kRu[5] = {"ТЕКСТ", "ВЕКТОР", "ИКОНКА+", "РАЛЛИ", "КРУГЛЫЕ"};
+    int i = std::max(0, std::min(4, p));
+    return ru ? kRu[i] : kEn[i];
+}
+
 void Game::layout()
 {
     btns_.clear();
@@ -4767,7 +4835,7 @@ void Game::layout()
                 btns_.push_back({{W_ - m - 140 * sc_, listTop, 140 * sc_, 32 * sc_}, TrStr(ru, "DEFAULTS", "СБРОС"), B_BIND_DEF, ST_DANGER});
                 float bTop = listTop + 38 * sc_;
                 float maxScroll = std::max(0.0f, (float)KA_COUNT * rowH - std::max(1.0f, listBottom - bTop));
-                scroll_ = std::min(std::max(scroll_, 0.0f), maxScroll);
+                scrollMax_ = maxScroll; scroll_ = std::min(std::max(scroll_, 0.0f), maxScroll);
                 float kw = 110 * sc_, kh = 26 * sc_;
                 for (int i = 0; i < KA_COUNT; i++)
                 {
@@ -4782,7 +4850,7 @@ void Game::layout()
             {
                 btns_.push_back({{m, listTop, 110*sc_, 32*sc_}, TrStr(ru,"< BACK","< НАЗАД"), B_GFX_BACK, ST_DEFAULT});
                 float gTop = listTop + 38*sc_, maxScroll = std::max(0.f, 16.f*rowH - std::max(1.f, listBottom - gTop));
-                scroll_ = std::min(std::max(scroll_, 0.f), maxScroll);
+                scrollMax_ = maxScroll; scroll_ = std::min(std::max(scroll_, 0.f), maxScroll);
                 float bw = 44*sc_, bh2 = 25*sc_, rx = W_ - m - bw*2 - 12*sc_;
                 auto addGP = [&](int i, int idM, int idP) { float y=gTop+i*rowH-scroll_; if (y<gTop-1 || y+(rowH-4*sc_)>listBottom+1) return; btns_.push_back({{rx,y+2.5f*sc_,bw,bh2},"-",idM,ST_DEFAULT}); btns_.push_back({{rx+bw+8*sc_,y+2.5f*sc_,bw,bh2},"+",idP,ST_DEFAULT}); };
                 auto addGT = [&](int i, int id, const std::string& l) { float y=gTop+i*rowH-scroll_; if (y<gTop-1 || y+(rowH-4*sc_)>listBottom+1) return; btns_.push_back({{rx,y+2.5f*sc_,bw*2+8*sc_,bh2},l,id,ST_ACCENT}); };
@@ -4808,8 +4876,8 @@ void Game::layout()
             {
                 btns_.push_back({{m, listTop, 110*sc_, 32*sc_}, TrStr(ru,"< BACK","< НАЗАД"), B_COL_BACK, ST_DEFAULT});
                 btns_.push_back({{W_ - m - 110*sc_, listTop, 110*sc_, 32*sc_}, TrStr(ru,"RESET","СБРОС"), B_COL_RESET, ST_DANGER});
-                float cTop = listTop + 38*sc_, maxScroll = std::max(0.f, 9.f*rowH - std::max(1.f, listBottom - cTop));
-                scroll_ = std::min(std::max(scroll_, 0.f), maxScroll);
+                float cTop = listTop + 38*sc_, maxScroll = std::max(0.f, 11.f*rowH + 68*sc_ - std::max(1.f, listBottom - cTop));
+                scrollMax_ = maxScroll; scroll_ = std::min(std::max(scroll_, 0.f), maxScroll);
                 float swW = 72*sc_, hxW = 54*sc_, bh2 = 25*sc_, rx = W_ - m - swW - hxW - 14*sc_;
                 auto addCTog = [&](int i, int id, const std::string& l, int stl) {
                     float y = cTop + i*rowH - scroll_;
@@ -4832,12 +4900,14 @@ void Game::layout()
                 std::string tSw = (cfg_.textHex & 0x01000000u) ? "HEX" : BtnTextColName(cfg_.btnTextColor, ru);
                 std::string tHx = (cfg_.textHex & 0x01000000u) ? FormatHexColor(cfg_.textHex) : "HEX";
                 addCPair(8, B_COL_TEXT, tSw, B_COL_TEXT_HEX, tHx, ST_DEFAULT);
+                addCTog(9, B_SET_BTN_STYLE, BtnVisualStyleName(cfg_.btnVisualStyle, ru), ST_ACCENT);
+                addCTog(10, B_SET_BTN_ICON, BtnIconPackName(cfg_.btnIconPack, ru), ST_ACCENT);
             }
             else if (showSlowMoMenu_)
             {
                 btns_.push_back({{m, listTop, 110*sc_, 32*sc_}, TrStr(ru,"< BACK","< НАЗАД"), B_SM_BACK, ST_DEFAULT});
                 float sTop = listTop + 38*sc_, maxScroll = std::max(0.f, 8.f*rowH - std::max(1.f, listBottom - sTop));
-                scroll_ = std::min(std::max(scroll_, 0.f), maxScroll);
+                scrollMax_ = maxScroll; scroll_ = std::min(std::max(scroll_, 0.f), maxScroll);
                 float bw2 = 128*sc_, bh2 = 25*sc_, rx = W_ - m - bw2 - 12*sc_;
                 auto addST = [&](int i, int id, const std::string& l, int stl) {
                     float y = sTop + i*rowH - scroll_;
@@ -4853,68 +4923,122 @@ void Game::layout()
             }
             else
             {
-                float maxScroll = std::max(0.0f, (37 * rowH + 88 * sc_) - (listBottom - listTop));
+                bool split = cfg_.splitSettings;
+                int cat = std::max(0, std::min(5, settingsCat_));
+                float catW = split ? std::max(118.0f * sc_, std::min(194.0f * sc_, (W_ - 2 * m) * 0.27f)) : 0.0f;
+                float panelX = split ? (m + catW + 10.0f * sc_) : m;
+                float panelW = W_ - m - panelX;
+                float topY = split ? (listTop + 28.0f * sc_) : listTop;
+
+                if (split)
+                {
+                    float cBtnH = std::max(28.0f * sc_, std::min(38.0f * sc_, (listBottom - listTop - 42.0f * sc_) / 6.2f));
+                    float cGap = 4.0f * sc_;
+                    for (int c = 0; c < 6; c++)
+                    {
+                        float cy = listTop + (float)c * (cBtnH + cGap);
+                        btns_.push_back({{m, cy, catW, cBtnH}, SettingsCatName(c, ru), B_SET_CAT_BASE + c, (cat == c) ? ST_ACCENT : ST_DEFAULT});
+                    }
+                    btns_.push_back({{m, listBottom - 32.0f * sc_, catW, 30.0f * sc_}, ru ? "= СПИСОК" : "= LIST", B_SET_SPLIT_SET, ST_GEAR});
+                }
+
+                std::vector<int> items = buildSettingsOrder(split, cat);
+                bool hasPreview = (!split || cat == 1);
+                bool hasLicense = (!split || cat == 5);
+                float extraH = (hasPreview ? 62.0f * sc_ : 0.0f) + (hasLicense ? 28.0f * sc_ : 0.0f);
+                float maxScroll = std::max(0.0f, ((float)items.size() * rowH + extraH) - std::max(1.0f, listBottom - topY));
+                scrollMax_ = maxScroll;
                 scroll_ = std::min(std::max(scroll_, 0.0f), maxScroll);
-                float bw = 44 * sc_, bh2 = 25 * sc_, rx = W_ - m - bw * 2 - 12 * sc_;
-                auto addPair = [&](int idx, int idM, int idP) {
-                    float y = listTop + (float)idx * rowH - scroll_;
-                    if (y < listTop - 1.0f || y + (rowH - 4 * sc_) > listBottom + 1.0f) return;
+
+                float bw = std::min(44.0f * sc_, std::max(34.0f * sc_, panelW * 0.135f));
+                float bh2 = 25.0f * sc_;
+                float rx = panelX + panelW - bw * 2.0f - 10.0f * sc_;
+
+                auto addPair = [&](int pos, int idM, int idP) {
+                    float y = topY + (float)pos * rowH - scroll_;
+                    if (y < topY - 1.0f || y + (rowH - 4 * sc_) > listBottom + 1.0f) return;
                     btns_.push_back({{rx, y + 2.5f * sc_, bw, bh2}, "-", idM, ST_DEFAULT});
-                    btns_.push_back({{rx + bw + 8 * sc_, y + 2.5f * sc_, bw, bh2}, "+", idP, ST_DEFAULT});
+                    btns_.push_back({{rx + bw + 6 * sc_, y + 2.5f * sc_, bw, bh2}, "+", idP, ST_DEFAULT});
                 };
-                auto addToggle = [&](int idx, int id, const char* lbl) {
-                    float y = listTop + (float)idx * rowH - scroll_;
-                    if (y < listTop - 1.0f || y + (rowH - 4 * sc_) > listBottom + 1.0f) return;
-                    btns_.push_back({{rx, y + 2.5f * sc_, bw * 2 + 8 * sc_, bh2}, lbl, id, ST_ACCENT});
+                auto addToggle = [&](int pos, int id, const char* lbl, int stl = ST_ACCENT) {
+                    float y = topY + (float)pos * rowH - scroll_;
+                    if (y < topY - 1.0f || y + (rowH - 4 * sc_) > listBottom + 1.0f) return;
+                    btns_.push_back({{rx, y + 2.5f * sc_, bw * 2 + 6 * sc_, bh2}, lbl, id, stl});
                 };
-                // Audio
-                addToggle(0,  B_SET_SOUND, cfg_.enableSound ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "MUTED"));
-                { char evLbl[16]; std::snprintf(evLbl, sizeof(evLbl), "%d%%", cfg_.engineVolPct); addToggle(1, B_SET_ENGINE_VOL, cfg_.engineVolPct <= 0 ? (ru ? "ВЫКЛ" : "OFF") : evLbl); }
-                { char ivLbl[16]; std::snprintf(ivLbl, sizeof(ivLbl), "%d%%", cfg_.impactVolPct); addToggle(2, B_SET_IMPACT_VOL, cfg_.impactVolPct <= 0 ? (ru ? "ВЫКЛ" : "OFF") : ivLbl); }
-                addToggle(3,  B_SET_MENUMUSIC, cfg_.menuMusic ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
-                // Graphics & HUD
-                addToggle(4,  B_SET_GFX, ru ? "ОТКРЫТЬ" : "OPEN");
-                addToggle(5,  B_SET_LANG, ru ? "РУССКИЙ" : "ENGLISH");
-                addToggle(6,  B_SET_DASH, cfg_.dashMode == 0 ? (ru ? "ТЕКСТ" : "COMPACT") : (cfg_.dashMode == 1 ? (ru ? "ПРИБОРКА" : "ANALOG") : (ru ? "КОМБО" : "COMBO")));
-                addToggle(7,  B_SET_RADIAL, cfg_.radialHud ? (ru ? "РАДИАЛ" : "RADIAL") : (ru ? "КЛАССИКА" : "CLASSIC"));
-                addPair(8,    B_SET_SZ_M, B_SET_SZ_P);
-                addPair(9,    B_SET_OP_M, B_SET_OP_P);
-                addToggle(10, B_SET_THEME, ru ? "ЦВЕТА" : "COLORS");
-                addToggle(11, B_SET_HUD_EDIT, ru ? "ИЗМЕНИТЬ" : "CUSTOMIZE");
-                addToggle(12, B_SET_BGBTN, cfg_.showBgSwitchBtn ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
-                { const char* bmL = (cfg_.menuBgMode==1) ? (ru?"СВОИ":"CUSTOM") : ((cfg_.menuBgMode==2) ? (ru?"ВСЕ":"ALL") : (ru?"ОФИЦ.":"ORIG")); addToggle(13, B_SET_BGMODE, bmL); }
-                { static const char *fR[4] = {"ВЫКЛ", "FPS", "FPS+SLOW", "ВСЕ"}, *fE[4] = {"OFF", "FPS", "FPS+SLOW", "ALL"};
-                  addToggle(14, B_SET_DBGHUD, ru ? fR[cfg_.hudFpsMode & 3] : fE[cfg_.hudFpsMode & 3]); }
-                addToggle(15, B_SET_DBGBEAMS, cfg_.showHudBeams ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
-                // Controls
-                addToggle(16, B_SET_STEER, cfg_.steerMode == 0 ? (ru ? "ПЛАВН." : "DIRECT") : (cfg_.steerMode == 1 ? "ROR SPD" : "PHYS FFB"));
-                addToggle(17, B_SET_AUTOGEAR, cfg_.classicAutoGear ? (ru ? "1 КНОПКА" : "1-BTN") : "+ / -");
-                addToggle(18, B_SET_KBD, cfg_.enableKeyboard ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
-                addToggle(19, B_SET_BINDS, ru ? "НАСТРОИТЬ" : "VIEW / EDIT");
-                addToggle(20, B_SET_CHAR, cfg_.enableCharacter ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
-                // Camera
-                addToggle(21, B_SET_CAM_MODE, cfg_.originalCam ? "ROR ORIG" : "CHASE");
-                addToggle(22, B_SET_INV_X, cfg_.camInvertX ? (ru ? "ИНВ." : "INVERT") : (ru ? "ОБЫЧН." : "NORMAL"));
-                addToggle(23, B_SET_INV_Y, cfg_.camInvertY ? (ru ? "ИНВ." : "INVERT") : (ru ? "ОБЫЧН." : "NORMAL"));
-                // Physics & Gameplay
-                addToggle(24, B_SET_ENG_SPAWN, cfg_.spawnEngineOn ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
-                addToggle(25, B_SET_DRAG, cfg_.rorDrag ? "ROR" : "AREA");
-                addToggle(26, B_SET_SLOWMO, cfg_.autoSlowMo ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
-                { int cnt = 0; for (int i = 0; i < 6; i++) if (cfg_.slowMoMask & (1 << i)) cnt++;
-                  std::string smVal = cfg_.slowMoCycle ? ((ru ? "ЦИКЛ (" : "CYCLE (") + std::to_string(cnt) + ")") : kSlowMoLabels[std::max(0, std::min(5, cfg_.slowMoSingleIdx))];
-                  addToggle(27, B_SLOWMO_MENU, smVal.c_str()); }
-                addToggle(28, B_SET_OBS, cfg_.enableCourse ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
-                addToggle(29, B_SET_RACE_PENALTY, cfg_.raceResetPenalty ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
-                // Storage & Updates
-                addToggle(30, B_SET_REPODIR, cfg_.repoUseModsDir ? (ru ? "ПАПКА" : "MODS") : (ru ? "КЭШ" : "CACHE"));
-                addToggle(31, B_PICK_SAF, ru ? "ВЫБРАТЬ" : "SELECT");
-                addToggle(32, B_SET_AUTOUPD, cfg_.autoUpdate ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
-                addToggle(33, B_SET_UPD_NOW, updater_.state() == upd::AppUpdater::ST_READY ? (ru ? "УСТАН." : "INSTALL") : (updater_.state() == upd::AppUpdater::ST_AVAILABLE ? (ru ? "СКАЧАТЬ" : "DOWNLOAD") : ((updater_.state() == upd::AppUpdater::ST_CHECKING || updater_.state() == upd::AppUpdater::ST_DOWNLOADING) ? "..." : (ru ? "ПРОВЕРИТЬ" : "CHECK"))));
-                addToggle(34, B_OPEN_GITHUB, "PORT");
-                addToggle(35, B_OPEN_ORIG_GITHUB, "ORIG");
-                addToggle(36, B_SET_DBGPROF, cfg_.showHudProf ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
+
+                for (size_t pos = 0; pos < items.size(); pos++)
+                {
+                    int it = items[pos];
+                    int pi = (int)pos;
+                    switch (it)
+                    {
+                    case 0:  addToggle(pi, B_SET_SOUND, cfg_.enableSound ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "MUTED")); break;
+                    case 1:  { char b[16]; std::snprintf(b, sizeof(b), "%d%%", cfg_.engineVolPct); addToggle(pi, B_SET_ENGINE_VOL, cfg_.engineVolPct <= 0 ? (ru ? "ВЫКЛ" : "OFF") : b); } break;
+                    case 2:  { char b[16]; std::snprintf(b, sizeof(b), "%d%%", cfg_.impactVolPct); addToggle(pi, B_SET_IMPACT_VOL, cfg_.impactVolPct <= 0 ? (ru ? "ВЫКЛ" : "OFF") : b); } break;
+                    case 3:  addToggle(pi, B_SET_MENUMUSIC, cfg_.menuMusic ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF")); break;
+                    case 4:  addToggle(pi, B_SET_GFX, ru ? "ОТКРЫТЬ" : "OPEN"); break;
+                    case 5:  addToggle(pi, B_SET_LANG, ru ? "РУССКИЙ" : "ENGLISH"); break;
+                    case 6:  addToggle(pi, B_SET_DASH, cfg_.dashMode == 0 ? (ru ? "ТЕКСТ" : "COMPACT") : (cfg_.dashMode == 1 ? (ru ? "ПРИБОРКА" : "ANALOG") : (ru ? "КОМБО" : "COMBO"))); break;
+                    case 7:  addToggle(pi, B_SET_RADIAL, cfg_.radialHud ? (ru ? "РАДИАЛ" : "RADIAL") : (ru ? "КЛАССИКА" : "CLASSIC")); break;
+                    case 8:  addPair(pi, B_SET_SZ_M, B_SET_SZ_P); break;
+                    case 9:  addPair(pi, B_SET_OP_M, B_SET_OP_P); break;
+                    case 10: addToggle(pi, B_SET_THEME, ru ? "ЦВЕТА" : "COLORS"); break;
+                    case 11: addToggle(pi, B_SET_HUD_EDIT, ru ? "ИЗМЕНИТЬ" : "CUSTOMIZE"); break;
+                    case 12: addToggle(pi, B_SET_BGBTN, cfg_.showBgSwitchBtn ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF")); break;
+                    case 13: { const char* bmL = (cfg_.menuBgMode==1) ? (ru?"СВОИ":"CUSTOM") : ((cfg_.menuBgMode==2) ? (ru?"ВСЕ":"ALL") : (ru?"ОФИЦ.":"ORIG")); addToggle(pi, B_SET_BGMODE, bmL); } break;
+                    case 14: { static const char *fR[4] = {"ВЫКЛ", "FPS", "FPS+SLOW", "ВСЕ"}, *fE[4] = {"OFF", "FPS", "FPS+SLOW", "ALL"}; addToggle(pi, B_SET_DBGHUD, ru ? fR[cfg_.hudFpsMode & 3] : fE[cfg_.hudFpsMode & 3]); } break;
+                    case 15: addToggle(pi, B_SET_DBGBEAMS, cfg_.showHudBeams ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF")); break;
+                    case 16: addToggle(pi, B_SET_STEER, cfg_.steerMode == 0 ? (ru ? "ПЛАВН." : "DIRECT") : (cfg_.steerMode == 1 ? "ROR SPD" : "PHYS FFB")); break;
+                    case 17: addToggle(pi, B_SET_AUTOGEAR, cfg_.classicAutoGear ? (ru ? "1 КНОПКА" : "1-BTN") : "+ / -"); break;
+                    case 18: addToggle(pi, B_SET_KBD, cfg_.enableKeyboard ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF")); break;
+                    case 19: addToggle(pi, B_SET_BINDS, ru ? "НАСТРОИТЬ" : "VIEW / EDIT"); break;
+                    case 20: addToggle(pi, B_SET_CHAR, cfg_.enableCharacter ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF")); break;
+                    case 21: addToggle(pi, B_SET_CAM_MODE, cfg_.originalCam ? "ROR ORIG" : "CHASE"); break;
+                    case 22: addToggle(pi, B_SET_INV_X, cfg_.camInvertX ? (ru ? "ИНВ." : "INVERT") : (ru ? "ОБЫЧН." : "NORMAL")); break;
+                    case 23: addToggle(pi, B_SET_INV_Y, cfg_.camInvertY ? (ru ? "ИНВ." : "INVERT") : (ru ? "ОБЫЧН." : "NORMAL")); break;
+                    case 24: addToggle(pi, B_SET_ENG_SPAWN, cfg_.spawnEngineOn ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF")); break;
+                    case 25: addToggle(pi, B_SET_DRAG, cfg_.rorDrag ? "ROR" : "AREA"); break;
+                    case 26: addToggle(pi, B_SET_SLOWMO, cfg_.autoSlowMo ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF")); break;
+                    case 27: { int cnt = 0; for (int i = 0; i < 6; i++) if (cfg_.slowMoMask & (1 << i)) cnt++; std::string smVal = cfg_.slowMoCycle ? ((ru ? "ЦИКЛ (" : "CYCLE (") + std::to_string(cnt) + ")") : kSlowMoLabels[std::max(0, std::min(5, cfg_.slowMoSingleIdx))]; addToggle(pi, B_SLOWMO_MENU, smVal.c_str()); } break;
+                    case 28: addToggle(pi, B_SET_OBS, cfg_.enableCourse ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF")); break;
+                    case 29: addToggle(pi, B_SET_RACE_PENALTY, cfg_.raceResetPenalty ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF")); break;
+                    case 30: addToggle(pi, B_SET_REPODIR, cfg_.repoUseModsDir ? (ru ? "ПАПКА" : "MODS") : (ru ? "КЭШ" : "CACHE")); break;
+                    case 31: addToggle(pi, B_PICK_SAF, ru ? "ВЫБРАТЬ" : "SELECT"); break;
+                    case 32: addToggle(pi, B_SET_AUTOUPD, cfg_.autoUpdate ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF")); break;
+                    case 33: addToggle(pi, B_SET_UPD_NOW, updater_.state() == upd::AppUpdater::ST_READY ? (ru ? "УСТАН." : "INSTALL") : (updater_.state() == upd::AppUpdater::ST_AVAILABLE ? (ru ? "СКАЧАТЬ" : "DOWNLOAD") : ((updater_.state() == upd::AppUpdater::ST_CHECKING || updater_.state() == upd::AppUpdater::ST_DOWNLOADING) ? "..." : (ru ? "ПРОВЕРИТЬ" : "CHECK")))); break;
+                    case 34: addToggle(pi, B_OPEN_GITHUB, "PORT"); break;
+                    case 35: addToggle(pi, B_OPEN_ORIG_GITHUB, "ORIG"); break;
+                    case 36: addToggle(pi, B_SET_DBGPROF, cfg_.showHudProf ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF")); break;
+                    case 37: addToggle(pi, B_SET_STEER_PRESET, SteerPresetName(cfg_.steerPreset, ru), cfg_.steerPreset == 0 ? ST_GEAR : ST_ACCENT); break;
+                    case 38: addPair(pi, B_SET_STEER_SPD_M, B_SET_STEER_SPD_P); break;
+                    case 39: addPair(pi, B_SET_STEER_RET_M, B_SET_STEER_RET_P); break;
+                    case 40: addPair(pi, B_SET_STEER_SENS_M, B_SET_STEER_SENS_P); break;
+                    case 41: addToggle(pi, B_SET_BTN_STYLE, BtnVisualStyleName(cfg_.btnVisualStyle, ru)); break;
+                    case 42: addToggle(pi, B_SET_BTN_ICON, BtnIconPackName(cfg_.btnIconPack, ru)); break;
+                    case 43: addToggle(pi, B_SET_SPLIT_SET, cfg_.splitSettings ? (ru ? "КАТЕГОР." : "SPLIT") : (ru ? "СПИСОК" : "LIST"), ST_GEAR); break;
+                    case 44: addToggle(pi, B_SET_SMOOTH_SCROLL, cfg_.smoothScroll ? (ru ? "ПЛАВНАЯ" : "SMOOTH") : (ru ? "КАК БЫЛО" : "CLASSIC")); break;
+                    default: break;
+                    }
+                }
             }
         }
+    }
+}
+
+void Game::applySteerPreset(int preset)
+{
+    switch (preset)
+    {
+    case 0: // DEFAULT (as before)
+        cfg_.steerPreset = 0; cfg_.steerSpeedPct = 0; cfg_.steerReturnPct = 0; cfg_.steerSensPct = 100; break;
+    case 1: // SMOOTH
+        cfg_.steerPreset = 1; cfg_.steerSpeedPct = 80; cfg_.steerReturnPct = 90; cfg_.steerSensPct = 75; break;
+    case 2: // SPORT
+        cfg_.steerPreset = 2; cfg_.steerSpeedPct = 130; cfg_.steerReturnPct = 140; cfg_.steerSensPct = 100; break;
+    case 3: // DRIFT
+        cfg_.steerPreset = 3; cfg_.steerSpeedPct = 175; cfg_.steerReturnPct = 180; cfg_.steerSensPct = 125; break;
+    default:
+        cfg_.steerPreset = 4; break;
     }
 }
 
@@ -4922,6 +5046,12 @@ void Game::buttonPressed(int id)
 {
     waitPhysics();
     if (physNeedsSync_) { syncActorsAfterPhysics(); physNeedsSync_ = false; }
+    if (id >= B_SET_CAT_BASE && id < B_SET_CAT_BASE + 6)
+    {
+        int nc = id - B_SET_CAT_BASE;
+        if (settingsCat_ != nc) { settingsCat_ = nc; scroll_ = 0.0f; scrollVel_ = 0.0f; }
+        return;
+    }
     switch (id)
     {
     case B_GEAR:
@@ -4987,7 +5117,7 @@ void Game::buttonPressed(int id)
         if (!actors_.empty()) actors_[activeActor_].sim.active_grab.node = -1;
         spawnMode_ = SP_ADD;
         menuTab_ = TAB_VEHICLES;
-        scroll_ = 0;
+        { scroll_ = 0; scrollVel_ = 0.0f; }
         state_ = MENU;
         break;
     case B_GRAB:
@@ -5028,7 +5158,7 @@ void Game::buttonPressed(int id)
         grabPwrIdx_ = (grabPwrIdx_ + 1) % 3;
         break;
     case B_MENU: activeInputReq_ = 0; quickRepairActive_ = false; liveRepairActive_ = false; repairInitDone_ = false; rposTouchId_ = -1;
-        scroll_ = 0; grabNode_ = -1; grabTouchId_ = -1; holdGrab_ = false;
+        { scroll_ = 0; scrollVel_ = 0.0f; } grabNode_ = -1; grabTouchId_ = -1; holdGrab_ = false;
         if (!actors_.empty()) actors_[activeActor_].sim.active_grab.node = -1;
         state_ = MENU;
         break;
@@ -5105,8 +5235,8 @@ void Game::buttonPressed(int id)
             slowMoIdx_ = next;
         }
         break;
-    case B_SLOWMO_MENU: showSlowMoMenu_ = true; showBindsMenu_ = false; showGfxMenu_ = false; showColorMenu_ = false; scroll_ = 0; break;
-    case B_SM_BACK: showSlowMoMenu_ = false; scroll_ = 0; break;
+    case B_SLOWMO_MENU: showSlowMoMenu_ = true; showBindsMenu_ = false; showGfxMenu_ = false; showColorMenu_ = false; { scroll_ = 0; scrollVel_ = 0.0f; } break;
+    case B_SM_BACK: showSlowMoMenu_ = false; { scroll_ = 0; scrollVel_ = 0.0f; } break;
     case B_SM_MODE: cfg_.slowMoCycle = !cfg_.slowMoCycle; slowMoIdx_ = -1; saveSettings(); break;
     case B_SM_SINGLE:
         cfg_.slowMoSingleIdx = (cfg_.slowMoSingleIdx + 1) % 6;
@@ -5133,10 +5263,10 @@ void Game::buttonPressed(int id)
         break;
     case B_PERM: if (requestStorage) requestStorage(); break;
 
-    case B_TAB_VEH:   activeInputReq_ = 0; menuTab_ = TAB_VEHICLES; showBindsMenu_ = false; showGfxMenu_ = false; showColorMenu_ = false; showSlowMoMenu_ = false; captureBindIdx_ = -1; scroll_ = 0; break;
-    case B_TAB_MAPS:  activeInputReq_ = 0; menuTab_ = TAB_MAPS; showBindsMenu_ = false; showGfxMenu_ = false; showColorMenu_ = false; showSlowMoMenu_ = false; captureBindIdx_ = -1; scroll_ = 0; break;
+    case B_TAB_VEH:   activeInputReq_ = 0; menuTab_ = TAB_VEHICLES; showBindsMenu_ = false; showGfxMenu_ = false; showColorMenu_ = false; showSlowMoMenu_ = false; captureBindIdx_ = -1; { scroll_ = 0; scrollVel_ = 0.0f; } break;
+    case B_TAB_MAPS:  activeInputReq_ = 0; menuTab_ = TAB_MAPS; showBindsMenu_ = false; showGfxMenu_ = false; showColorMenu_ = false; showSlowMoMenu_ = false; captureBindIdx_ = -1; { scroll_ = 0; scrollVel_ = 0.0f; } break;
     case B_TAB_MULTI: activeInputReq_ = 0;
-        menuTab_ = TAB_MULTI; showBindsMenu_ = false; showGfxMenu_ = false; showColorMenu_ = false; captureBindIdx_ = -1; scroll_ = 0;
+        menuTab_ = TAB_MULTI; showBindsMenu_ = false; showGfxMenu_ = false; showColorMenu_ = false; captureBindIdx_ = -1; { scroll_ = 0; scrollVel_ = 0.0f; }
         if (net_.servers_.empty() && !net_.listBusy()) net_.refreshServers();
         break;
     case B_TAB_REPO:
@@ -5144,11 +5274,11 @@ void Game::buttonPressed(int id)
         scroll_ = repo_.inDetail() ? 0.0f : repoListScroll_;
         if (!repo_.loaded() && !repo_.busy()) repo_.refreshList();
         break;
-    case B_TAB_SET:   activeInputReq_ = 0; menuTab_ = TAB_SETTINGS; captureBindIdx_ = -1; scroll_ = 0; break;
-    case B_MP_SUB_SRV: mpSubTab_ = 0; scroll_ = 0; break;
-    case B_MP_SUB_DIR: mpSubTab_ = 1; scroll_ = 0; break;
-    case B_MP_SUB_PROF: mpSubTab_ = 2; scroll_ = 0; break;
-    case B_MP_REF: net_.refreshServers(); scroll_ = 0; break;
+    case B_TAB_SET:   activeInputReq_ = 0; menuTab_ = TAB_SETTINGS; captureBindIdx_ = -1; { scroll_ = 0; scrollVel_ = 0.0f; } break;
+    case B_MP_SUB_SRV: mpSubTab_ = 0; { scroll_ = 0; scrollVel_ = 0.0f; } break;
+    case B_MP_SUB_DIR: mpSubTab_ = 1; { scroll_ = 0; scrollVel_ = 0.0f; } break;
+    case B_MP_SUB_PROF: mpSubTab_ = 2; { scroll_ = 0; scrollVel_ = 0.0f; } break;
+    case B_MP_REF: net_.refreshServers(); { scroll_ = 0; scrollVel_ = 0.0f; } break;
     case B_MP_JOIN:
         activeInputReq_ = 0; saveSettings();
         net_.connectTo(cfg_.mpHost, cfg_.mpPort, cfg_.mpUser, cfg_.mpPass, cfg_.mpToken);
@@ -5172,11 +5302,11 @@ void Game::buttonPressed(int id)
     case B_CHAT_TOG: chatTimer_ = 8.0f; activeInputReq_ = 7; inputFocusNonce_++; break;
     case B_SPAWN_MODE: spawnMode_ = (spawnMode_ + 1) % 4; break;
     case B_SPAWN_HERE: spawnAtHere_ = !spawnAtHere_; break;
-    case B_REPO_REF: repo_.closeDetail(); repo_.refreshList(); scroll_ = 0; repoListScroll_ = 0; break;
-    case B_REPO_CAT: repo_.cycleCategory(); scroll_ = 0; repoListScroll_ = 0; break;
-    case B_REPO_SORT: repo_.cycleSort(); scroll_ = 0; repoListScroll_ = 0; break;
+    case B_REPO_REF: repo_.closeDetail(); repo_.refreshList(); { scroll_ = 0; scrollVel_ = 0.0f; } repoListScroll_ = 0; break;
+    case B_REPO_CAT: repo_.cycleCategory(); { scroll_ = 0; scrollVel_ = 0.0f; } repoListScroll_ = 0; break;
+    case B_REPO_SORT: repo_.cycleSort(); { scroll_ = 0; scrollVel_ = 0.0f; } repoListScroll_ = 0; break;
     case B_REPO_SRCH: activeInputReq_ = 6; inputFocusNonce_++; break;
-    case B_REPO_CLR: repo_.search_.clear(); repo_.applyFilterAndSort(); scroll_ = 0; repoListScroll_ = 0; repoSearchRev_++; break;
+    case B_REPO_CLR: repo_.search_.clear(); repo_.applyFilterAndSort(); { scroll_ = 0; scrollVel_ = 0.0f; } repoListScroll_ = 0; repoSearchRev_++; break;
     case B_REPO_BACK: repo_.closeDetail(); if (!repo_.inDetail()) scroll_ = repoListScroll_; break;
     case B_AI_TOG:
         if (!actors_.empty())
@@ -5231,8 +5361,8 @@ void Game::buttonPressed(int id)
         break;
     case B_SET_OBS: cfg_.enableCourse = !cfg_.enableCourse; saveSettings(); break;
     case B_SET_DRAG: cfg_.rorDrag = !cfg_.rorDrag; saveSettings(); break;
-    case B_SET_THEME: showColorMenu_ = true; showBindsMenu_ = false; showGfxMenu_ = false; showSlowMoMenu_ = false; scroll_ = 0; break;
-    case B_COL_BACK: activeInputReq_ = 0; showColorMenu_ = false; scroll_ = 0; break;
+    case B_SET_THEME: showColorMenu_ = true; showBindsMenu_ = false; showGfxMenu_ = false; showSlowMoMenu_ = false; { scroll_ = 0; scrollVel_ = 0.0f; } break;
+    case B_COL_BACK: activeInputReq_ = 0; showColorMenu_ = false; { scroll_ = 0; scrollVel_ = 0.0f; } break;
     case B_COL_RESET:
         cfg_.btnTheme = 0; cfg_.vividTheme = true; cfg_.btnTextColor = 0; cfg_.textHex = 0;
         for (int i = 0; i < 7; i++) { cfg_.styleColors[i] = kThemeStyleMap[0][i]; cfg_.styleHex[i] = 0; }
@@ -5258,8 +5388,8 @@ void Game::buttonPressed(int id)
         else { updater_.checkNow(); status_ = "Checking GitHub Releases..."; }
         break;
     case B_SET_RADIAL: cfg_.radialHud = !cfg_.radialHud; radialOpen_ = 0; showCtrlPanel_ = false; saveSettings(); break;
-    case B_SET_GFX: showGfxMenu_ = true; showBindsMenu_ = false; showColorMenu_ = false; showSlowMoMenu_ = false; scroll_ = 0; break;
-    case B_GFX_BACK: showGfxMenu_ = false; scroll_ = 0; break;
+    case B_SET_GFX: showGfxMenu_ = true; showBindsMenu_ = false; showColorMenu_ = false; showSlowMoMenu_ = false; { scroll_ = 0; scrollVel_ = 0.0f; } break;
+    case B_GFX_BACK: showGfxMenu_ = false; { scroll_ = 0; scrollVel_ = 0.0f; } break;
     case B_GFX_PRESET: applyGfxPreset((cfg_.gfxPreset + 1) % 4); enforceSkidLimit(); break;
     case B_GFX_SCALE: { cfg_.gfxPreset=4; static const int kSc[8]={100,85,75,65,50,35,25,15}; int nx=100; for(int i=0;i<8;i++) if(cfg_.renderScalePct==kSc[i]){nx=kSc[(i+1)%8];break;} cfg_.renderScalePct=nx; saveSettings(); } break;
     case B_GFX_DIST: cfg_.gfxPreset=4; cfg_.gfxDistMode=(cfg_.gfxDistMode+1)%5; saveSettings(); break;
@@ -5292,6 +5422,43 @@ void Game::buttonPressed(int id)
         for (Actor& a : actors_) a.sim.steer_mode = (mini::RigSim::SteerMode)cfg_.steerMode;
         saveSettings();
         break;
+    case B_SET_STEER_PRESET:
+        applySteerPreset(cfg_.steerPreset >= 3 ? 0 : (cfg_.steerPreset + 1));
+        btnSteerState_ = 0.0f;
+        saveSettings();
+        break;
+    case B_SET_STEER_SPD_M:
+        cfg_.steerSpeedPct = (cfg_.steerSpeedPct <= 40) ? 0 : (cfg_.steerSpeedPct - 20);
+        cfg_.steerPreset = 4; saveSettings(); break;
+    case B_SET_STEER_SPD_P:
+        cfg_.steerSpeedPct = (cfg_.steerSpeedPct == 0) ? 40 : std::min(200, cfg_.steerSpeedPct + 20);
+        cfg_.steerPreset = 4; saveSettings(); break;
+    case B_SET_STEER_RET_M:
+        cfg_.steerReturnPct = (cfg_.steerReturnPct <= 50) ? 0 : (cfg_.steerReturnPct - 25);
+        cfg_.steerPreset = 4; saveSettings(); break;
+    case B_SET_STEER_RET_P:
+        cfg_.steerReturnPct = (cfg_.steerReturnPct == 0) ? 50 : std::min(200, cfg_.steerReturnPct + 25);
+        cfg_.steerPreset = 4; saveSettings(); break;
+    case B_SET_STEER_SENS_M:
+        cfg_.steerSensPct = std::max(50, cfg_.steerSensPct - 10);
+        cfg_.steerPreset = 4; saveSettings(); break;
+    case B_SET_STEER_SENS_P:
+        cfg_.steerSensPct = std::min(150, cfg_.steerSensPct + 10);
+        cfg_.steerPreset = 4; saveSettings(); break;
+    case B_SET_BTN_STYLE:
+        cfg_.btnVisualStyle = (cfg_.btnVisualStyle + 1) % 5;
+        saveSettings(); break;
+    case B_SET_BTN_ICON:
+        cfg_.btnIconPack = (cfg_.btnIconPack + 1) % 5;
+        saveSettings(); break;
+    case B_SET_SMOOTH_SCROLL:
+        cfg_.smoothScroll = !cfg_.smoothScroll;
+        scrollVel_ = 0.0f;
+        saveSettings(); break;
+    case B_SET_SPLIT_SET:
+        cfg_.splitSettings = !cfg_.splitSettings;
+        scroll_ = 0.0f; scrollVel_ = 0.0f; settingsCatScroll_ = 0.0f;
+        saveSettings(); break;
     case B_SET_SLOWMO: cfg_.autoSlowMo = !cfg_.autoSlowMo; saveSettings(); break;
     case B_HUD_COMPACT: topHudCollapsed_ = !topHudCollapsed_; break;
     case B_DEL_CAR: deleteActiveActor(); break;
@@ -5441,8 +5608,8 @@ void Game::buttonPressed(int id)
         break;
     case B_SET_ENG_SPAWN: cfg_.spawnEngineOn = !cfg_.spawnEngineOn; saveSettings(); break;
     case B_SET_KBD: cfg_.enableKeyboard = !cfg_.enableKeyboard; std::memset(keys_, 0, sizeof(keys_)); saveSettings(); break;
-    case B_SET_BINDS: showBindsMenu_ = true; captureBindIdx_ = -1; scroll_ = 0; break;
-    case B_BIND_BACK: showBindsMenu_ = false; showGfxMenu_ = false; captureBindIdx_ = -1; scroll_ = 0; break;
+    case B_SET_BINDS: showBindsMenu_ = true; captureBindIdx_ = -1; { scroll_ = 0; scrollVel_ = 0.0f; } break;
+    case B_BIND_BACK: showBindsMenu_ = false; showGfxMenu_ = false; captureBindIdx_ = -1; { scroll_ = 0; scrollVel_ = 0.0f; } break;
     case B_BIND_DEF: cfg_.resetBinds(); captureBindIdx_ = -1; saveSettings(); break;
     case B_LIGHTS: if (!actors_.empty()) actors_[activeActor_].sim.toggleHeadlights(); break;
     case B_BLINK:  if (!actors_.empty()) actors_[activeActor_].sim.cycleBlink(); break;
@@ -5757,7 +5924,13 @@ void Game::touch(int id, int action, float x, float y)
             if (b.r.hit(x, y)) { t.owner = 1; t.btn = b.id; break; }
         if (t.owner == 0)
         {
-            if (state_ == MENU) t.owner = 3;
+            if (state_ == MENU) {
+                t.owner = 3;
+                scrollSuppressTap_ = (cfg_.smoothScroll && std::fabs(scrollVel_) > 45.0f * sc_);
+                scrollVel_ = 0.0f;
+                scrollDragging_ = true;
+                lastTouchMoveSec_ = nowSec();
+            }
             else if (state_ == DRIVE && showMap_)
             {
                 if (surveyMapRect().hit(x, y)) t.owner = 6;
@@ -5838,7 +6011,19 @@ void Game::touch(int id, int action, float x, float y)
                 radialSel_ = ((int)std::floor((ang + 0.3926991f) / 0.7853982f)) & 7;
             }
         }
-        else if (t.owner == 3) scroll_ -= dy;
+        else if (t.owner == 3) {
+            scroll_ -= dy;
+            if (cfg_.smoothScroll) {
+                double tNow = nowSec();
+                float dtM = (float)std::max(0.004, std::min(0.1, tNow - lastTouchMoveSec_));
+                lastTouchMoveSec_ = tNow;
+                float maxV = 3800.0f * sc_;
+                float vy = std::max(-maxV, std::min(maxV, (-dy) / dtM));
+                scrollVel_ = scrollVel_ * 0.45f + vy * 0.55f;
+            } else {
+                scrollVel_ = 0.0f;
+            }
+        }
         else if (t.owner == 7 && editHudMode_ && editHudSel_ >= 0 && editHudSel_ < HS_COUNT)
         {
             auto& hc = cfg_.hudPresets[std::min(3, std::max(1, cfg_.hudPreset))][editHudSel_];
@@ -5880,6 +6065,12 @@ void Game::touch(int id, int action, float x, float y)
     }
     else
     {
+        if (t.owner == 3) {
+            scrollDragging_ = false;
+            if (scrollSuppressTap_) { t.moved = true; scrollSuppressTap_ = false; }
+            if (!cfg_.smoothScroll || (nowSec() - lastTouchMoveSec_) > 0.09) scrollVel_ = 0.0f;
+            if (std::fabs(scrollVel_) < 55.0f * sc_) scrollVel_ = 0.0f;
+        }
         if (t.owner == 3 && !t.moved)
         {
             if (menuTab_ == TAB_VEHICLES && tuneVehIdx_ < 0)
@@ -5912,7 +6103,7 @@ void Game::touch(int id, int action, float x, float y)
                 float listBottom = H_ - 72 * sc_;
                 int row = (int)((y - listTop + scroll_) / rowH);
                 if (y >= listTop && y <= listBottom && row >= 0 && row < (int)repo_.filtered_.size())
-                { repoListScroll_ = scroll_; scroll_ = 0; repo_.openResource(repo_.filtered_[row], dirs_); }
+                { repoListScroll_ = scroll_; { scroll_ = 0; scrollVel_ = 0.0f; } repo_.openResource(repo_.filtered_[row], dirs_); }
             }
             else if (menuTab_ == TAB_MULTI && mpSubTab_ == 0 && !net_.listBusy() && net_.state() == rornet::NetClient::ST_OFFLINE)
             {
@@ -5925,7 +6116,7 @@ void Game::touch(int id, int action, float x, float y)
                     saveSettings();
                     if (sv.compatible && !sv.hasPassword)
                         net_.connectTo(cfg_.mpHost, cfg_.mpPort, cfg_.mpUser, cfg_.mpPass, cfg_.mpToken);
-                    else { mpSubTab_ = 1; scroll_ = 0; }
+                    else { mpSubTab_ = 1; { scroll_ = 0; scrollVel_ = 0.0f; } }
                 }
             }
         }
@@ -5989,19 +6180,19 @@ bool Game::back()
     if (state_ == MENU && menuTab_ == TAB_SETTINGS && showBindsMenu_)
     {
         if (captureBindIdx_ >= 0) { captureBindIdx_ = -1; return true; }
-        showBindsMenu_ = false; scroll_ = 0; return true;
+        showBindsMenu_ = false; { scroll_ = 0; scrollVel_ = 0.0f; } return true;
     }
     if (state_ == MENU && menuTab_ == TAB_SETTINGS && showGfxMenu_)
     {
-        showGfxMenu_ = false; scroll_ = 0; return true;
+        showGfxMenu_ = false; { scroll_ = 0; scrollVel_ = 0.0f; } return true;
     }
     if (state_ == MENU && menuTab_ == TAB_SETTINGS && showColorMenu_)
     {
-        activeInputReq_ = 0; showColorMenu_ = false; scroll_ = 0; return true;
+        activeInputReq_ = 0; showColorMenu_ = false; { scroll_ = 0; scrollVel_ = 0.0f; } return true;
     }
     if (state_ == MENU && menuTab_ == TAB_SETTINGS && showSlowMoMenu_)
     {
-        showSlowMoMenu_ = false; scroll_ = 0; return true;
+        showSlowMoMenu_ = false; { scroll_ = 0; scrollVel_ = 0.0f; } return true;
     }
     if (state_ == MENU && activeInputReq_ > 0) { activeInputReq_ = 0; return true; }
     if (state_ == MENU && menuTab_ == TAB_REPO && repo_.inDetail())
@@ -6017,9 +6208,10 @@ bool Game::back()
 void Game::updateControls()
 {
     if (actors_.empty()) return;
-    if (camMode_ == CAM_FREE) { actors_[activeActor_].sim.controls = mini::Controls{}; return; }
-    if (isRepairActive()) { actors_[activeActor_].sim.controls = mini::Controls{}; return; }
+    if (camMode_ == CAM_FREE) { btnSteerState_ = 0.0f; lastSteerSec_ = nowSec(); actors_[activeActor_].sim.controls = mini::Controls{}; return; }
+    if (isRepairActive()) { btnSteerState_ = 0.0f; lastSteerSec_ = nowSec(); actors_[activeActor_].sim.controls = mini::Controls{}; return; }
     if (onFoot_) {
+        btnSteerState_ = 0.0f; lastSteerSec_ = nowSec();
         static double lastBobSec = nowSec();
         double curS = nowSec();
         float bdt = (float)std::max(0.002, std::min(0.05, curS - lastBobSec));
@@ -6110,7 +6302,42 @@ void Game::updateControls()
     }
     ctl.throttle = gas ? 1.0f : 0.0f;
     ctl.brake = brake ? 1.0f : 0.0f;
-    ctl.steer = (right ? 1.0f : 0.0f) - (left ? 1.0f : 0.0f);
+    {
+        float rawSteer = (right ? 1.0f : 0.0f) - (left ? 1.0f : 0.0f);
+        double curSteerSec = nowSec();
+        float sdt = (lastSteerSec_ > 0.0) ? (float)std::max(0.001, std::min(0.05, curSteerSec - lastSteerSec_)) : (1.0f / 60.0f);
+        lastSteerSec_ = curSteerSec;
+        if (cfg_.steerSpeedPct <= 0 && cfg_.steerReturnPct <= 0 && cfg_.steerSensPct == 100)
+        {
+            btnSteerState_ = rawSteer;
+            ctl.steer = rawSteer;
+        }
+        else
+        {
+            float turnRate = (cfg_.steerSpeedPct <= 0) ? 1000.0f : (2.4f * (float)cfg_.steerSpeedPct * 0.01f);
+            float retRate  = (cfg_.steerReturnPct <= 0) ? 1000.0f : (3.2f * (float)cfg_.steerReturnPct * 0.01f);
+            if (std::fabs(rawSteer) > 0.01f)
+            {
+                float rate = (rawSteer * btnSteerState_ < 0.0f) ? std::max(turnRate, retRate) : turnRate;
+                if (btnSteerState_ < rawSteer) btnSteerState_ = std::min(rawSteer, btnSteerState_ + rate * sdt);
+                else if (btnSteerState_ > rawSteer) btnSteerState_ = std::max(rawSteer, btnSteerState_ - rate * sdt);
+            }
+            else
+            {
+                if (btnSteerState_ > 0.0f) btnSteerState_ = std::max(0.0f, btnSteerState_ - retRate * sdt);
+                else if (btnSteerState_ < 0.0f) btnSteerState_ = std::min(0.0f, btnSteerState_ + retRate * sdt);
+            }
+            float sens = (float)cfg_.steerSensPct * 0.01f;
+            float sAbs = std::min(1.0f, std::fabs(btnSteerState_));
+            float shaped = sAbs;
+            if (cfg_.steerSensPct != 100 && sAbs > 0.0f)
+            {
+                float gamma = (sens < 1.0f) ? (1.0f + (1.0f - sens) * 1.4f) : (1.0f / (1.0f + (sens - 1.0f) * 1.2f));
+                shaped = std::pow(sAbs, gamma);
+            }
+            ctl.steer = std::max(-1.0f, std::min(1.0f, (btnSteerState_ < 0.0f ? -shaped : shaped)));
+        }
+    }
     ctl.reverse = (actors_[activeActor_].gearMode < 0);
     ctl.neutral = (actors_[activeActor_].gearMode == 0);
     ctl.handbrake = hand;
@@ -6636,10 +6863,311 @@ void Game::stepPhysics(double dt)
     if (dt > 1e-4) rtFactor_ = rtFactor_ * 0.9 + 0.1 * (steps * mini::kPhysicsDt / dt);
 }
 
+namespace {
+struct UiPt { float x, y; };
+
+static void uiTri(std::vector<float>& out, float x0, float y0, float x1, float y1, float x2, float y2,
+                  float r, float g, float b, float a)
+{
+    float v[18] = {x0,y0,r,g,b,a, x1,y1,r,g,b,a, x2,y2,r,g,b,a};
+    out.insert(out.end(), v, v + 18);
+}
+
+static void uiQuad(std::vector<float>& out, float x0, float y0, float x1, float y1,
+                   float x2, float y2, float x3, float y3, float r, float g, float b, float a)
+{
+    uiTri(out, x0,y0, x1,y1, x2,y2, r,g,b,a);
+    uiTri(out, x0,y0, x2,y2, x3,y3, r,g,b,a);
+}
+
+static void uiLine(std::vector<float>& out, float x0, float y0, float x1, float y1, float th,
+                   float r, float g, float b, float a)
+{
+    float dx = x1 - x0, dy = y1 - y0;
+    float len = std::hypot(dx, dy);
+    if (len < 1e-4f) return;
+    float nx = (-dy / len) * th * 0.5f, ny = (dx / len) * th * 0.5f;
+    uiQuad(out, x0+nx, y0+ny, x1+nx, y1+ny, x1-nx, y1-ny, x0-nx, y0-ny, r,g,b,a);
+}
+
+static void uiPolyFill(std::vector<float>& out, float cx, float cy, const UiPt* pts, int cnt,
+                       float r, float g, float b, float a)
+{
+    for (int i = 0; i < cnt; i++) {
+        const UiPt& p0 = pts[i];
+        const UiPt& p1 = pts[(i + 1) % cnt];
+        uiTri(out, cx, cy, p0.x, p0.y, p1.x, p1.y, r, g, b, a);
+    }
+}
+
+static void uiPolyStroke(std::vector<float>& out, const UiPt* pts, int cnt, float th,
+                         float r, float g, float b, float a, bool closed = true)
+{
+    int lim = closed ? cnt : (cnt - 1);
+    for (int i = 0; i < lim; i++) {
+        const UiPt& p0 = pts[i];
+        const UiPt& p1 = pts[(i + 1) % cnt];
+        uiLine(out, p0.x, p0.y, p1.x, p1.y, th, r, g, b, a);
+    }
+}
+
+static void uiCircleFill(std::vector<float>& out, float cx, float cy, float rad, int segs,
+                         float r, float g, float b, float a)
+{
+    static constexpr float kTwoPi = 6.283185307f;
+    float px = cx + rad, py = cy;
+    for (int i = 1; i <= segs; i++) {
+        float ang = kTwoPi * (float)i / (float)segs;
+        float nx = cx + std::cos(ang) * rad, ny = cy + std::sin(ang) * rad;
+        uiTri(out, cx, cy, px, py, nx, ny, r, g, b, a);
+        px = nx; py = ny;
+    }
+}
+
+static void uiArcStroke(std::vector<float>& out, float cx, float cy, float rad, float th,
+                        float a0, float a1, int segs, float r, float g, float b, float a)
+{
+    float px = cx + std::cos(a0) * rad, py = cy + std::sin(a0) * rad;
+    for (int i = 1; i <= segs; i++) {
+        float ang = a0 + (a1 - a0) * ((float)i / (float)segs);
+        float nx = cx + std::cos(ang) * rad, ny = cy + std::sin(ang) * rad;
+        uiLine(out, px, py, nx, ny, th, r, g, b, a);
+        px = nx; py = ny;
+    }
+}
+
+static int uiRoundRectPts(float x, float y, float w, float h, float rad, UiPt* pts)
+{
+    rad = std::max(0.0f, std::min(rad, std::min(w, h) * 0.48f));
+    static constexpr float kHalfPi = 1.570796327f;
+    const int cs = 4;
+    int n = 0;
+    float cx[4] = {x + w - rad, x + w - rad, x + rad, x + rad};
+    float cy[4] = {y + rad,     y + h - rad, y + h - rad, y + rad};
+    float sa[4] = {-kHalfPi, 0.0f, kHalfPi, 2.0f * kHalfPi};
+    for (int c = 0; c < 4; c++) {
+        for (int k = 0; k <= cs; k++) {
+            float ang = sa[c] + kHalfPi * ((float)k / (float)cs);
+            pts[n++] = {cx[c] + std::cos(ang) * rad, cy[c] + std::sin(ang) * rad};
+        }
+    }
+    return n;
+}
+
+static int uiChamferRectPts(float x, float y, float w, float h, float ch, UiPt* pts)
+{
+    ch = std::max(0.0f, std::min(ch, std::min(w, h) * 0.36f));
+    pts[0] = {x + ch, y};     pts[1] = {x + w - ch, y};
+    pts[2] = {x + w, y + ch}; pts[3] = {x + w, y + h - ch};
+    pts[4] = {x + w - ch, y + h}; pts[5] = {x + ch, y + h};
+    pts[6] = {x, y + h - ch}; pts[7] = {x, y + ch};
+    return 8;
+}
+
+static bool drawHudVectorIcon(std::vector<float>& out, int btnId, int pack,
+                              float cx, float cy, float sz, float sc,
+                              float r, float g, float b, float a)
+{
+    bool rally = (pack == 3);
+    float u = sz * 0.42f;
+    float th = std::max(1.5f * sc, u * 0.21f);
+    switch (btnId)
+    {
+    case 3: // B_LEFT
+    case 4: // B_RIGHT
+    {
+        float dir = (btnId == 4) ? 1.0f : -1.0f;
+        if (rally) {
+            for (int k = 0; k < 2; k++) {
+                float ox = dir * ((k == 0 ? -0.34f : 0.24f) * u);
+                uiLine(out, cx + ox - dir * u * 0.36f, cy - u * 0.56f, cx + ox + dir * u * 0.20f, cy, th * 1.15f, r,g,b,a);
+                uiLine(out, cx + ox + dir * u * 0.20f, cy, cx + ox - dir * u * 0.36f, cy + u * 0.56f, th * 1.15f, r,g,b,a);
+            }
+        } else {
+            uiLine(out, cx - dir * u * 0.42f, cy - u * 0.58f, cx + dir * u * 0.16f, cy, th * 1.25f, r,g,b,a);
+            uiLine(out, cx + dir * u * 0.16f, cy, cx - dir * u * 0.42f, cy + u * 0.58f, th * 1.25f, r,g,b,a);
+            uiLine(out, cx + dir * u * 0.52f, cy, cx - dir * u * 0.58f, cy, th * 0.9f, r,g,b,a);
+        }
+        return true;
+    }
+    case 1: // B_GAS
+    {
+        float pw = u * 0.66f, ph = u * 1.18f;
+        UiPt pts[4] = {{cx - pw*0.72f, cy - ph*0.50f}, {cx + pw*0.72f, cy - ph*0.50f},
+                       {cx + pw*0.92f, cy + ph*0.50f}, {cx - pw*0.92f, cy + ph*0.50f}};
+        uiPolyFill(out, cx, cy, pts, 4, r, g, b, a * (rally ? 0.28f : 0.18f));
+        uiPolyStroke(out, pts, 4, th * 0.85f, r, g, b, a, true);
+        if (rally) {
+            for (int row = 0; row < 3; row++) {
+                float ry = cy + (row - 1) * ph * 0.26f;
+                for (int col = -1; col <= 1; col += 2)
+                    uiCircleFill(out, cx + col * pw * 0.30f, ry, std::max(1.8f*sc, u*0.12f), 8, r,g,b,a);
+            }
+        } else {
+            for (int row = -1; row <= 1; row++) {
+                float ry = cy + row * ph * 0.26f;
+                uiLine(out, cx - pw * 0.48f, ry, cx + pw * 0.48f, ry, th * 0.65f, r,g,b,a);
+            }
+        }
+        return true;
+    }
+    case 2: // B_BRAKE
+    {
+        float pw = u * 0.98f, ph = u * 0.82f;
+        UiPt pts[4];
+        int np = uiRoundRectPts(cx - pw, cy - ph*0.62f, pw * 2.0f, ph * 1.24f, u * 0.18f, pts);
+        uiPolyFill(out, cx, cy, pts, np, r, g, b, a * (rally ? 0.28f : 0.18f));
+        uiPolyStroke(out, pts, np, th * 0.85f, r, g, b, a, true);
+        if (rally) {
+            for (int col = -1; col <= 1; col++)
+                for (int row = -1; row <= 1; row += 2)
+                    uiCircleFill(out, cx + col * pw * 0.42f, cy + row * ph * 0.24f, std::max(1.8f*sc, u*0.12f), 8, r,g,b,a);
+        } else {
+            for (int col = -1; col <= 1; col++) {
+                float rx = cx + col * pw * 0.42f;
+                uiLine(out, rx, cy - ph * 0.36f, rx, cy + ph * 0.36f, th * 0.68f, r,g,b,a);
+            }
+        }
+        return true;
+    }
+    case 14: // B_HAND
+    {
+        if (rally) {
+            uiLine(out, cx - u * 0.58f, cy + u * 0.52f, cx + u * 0.58f, cy - u * 0.52f, th * 1.15f, r,g,b,a);
+            uiCircleFill(out, cx - u * 0.58f, cy + u * 0.52f, th * 0.95f, 10, r,g,b,a);
+            uiLine(out, cx + u * 0.42f, cy - u * 0.62f, cx + u * 0.72f, cy - u * 0.36f, th * 1.0f, r,g,b,a);
+            uiArcStroke(out, cx, cy, u * 0.92f, th * 0.65f, 0.2f, 2.94f, 14, r,g,b,a * 0.75f);
+        } else {
+            uiArcStroke(out, cx, cy, u * 0.66f, th * 0.78f, 0.0f, 6.2831853f, 20, r,g,b,a);
+            uiArcStroke(out, cx, cy, u * 0.96f, th * 0.72f, -0.78f, 0.78f, 8, r,g,b,a);
+            uiArcStroke(out, cx, cy, u * 0.96f, th * 0.72f, 2.36f, 3.92f, 8, r,g,b,a);
+            // Letter P
+            float px = cx - u * 0.16f;
+            uiLine(out, px, cy - u * 0.34f, px, cy + u * 0.34f, th * 0.72f, r,g,b,a);
+            uiLine(out, px, cy - u * 0.34f, px + u * 0.24f, cy - u * 0.34f, th * 0.65f, r,g,b,a);
+            uiLine(out, px, cy - u * 0.04f, px + u * 0.24f, cy - u * 0.04f, th * 0.65f, r,g,b,a);
+            uiArcStroke(out, px + u * 0.22f, cy - u * 0.19f, u * 0.15f, th * 0.65f, -1.57f, 1.57f, 8, r,g,b,a);
+        }
+        return true;
+    }
+    case 6: // B_MENU
+    {
+        for (int i = -1; i <= 1; i++)
+            uiLine(out, cx - u * 0.78f, cy + i * u * 0.46f, cx + u * 0.78f, cy + i * u * 0.46f, th * 0.85f, r,g,b,a);
+        return true;
+    }
+    case 7: // B_RESET
+    case 8: // B_RESET_POS
+    {
+        uiArcStroke(out, cx, cy, u * 0.66f, th * 0.82f, -1.2f, 3.85f, 16, r,g,b,a);
+        float ax = cx + std::cos(-1.2f) * u * 0.66f, ay = cy + std::sin(-1.2f) * u * 0.66f;
+        uiTri(out, ax + u*0.26f, ay + u*0.02f, ax - u*0.18f, ay - u*0.28f, ax - u*0.18f, ay + u*0.26f, r,g,b,a);
+        if (btnId == 8) {
+            uiLine(out, cx - u*0.24f, cy, cx + u*0.24f, cy, th*0.6f, r,g,b,a);
+            uiLine(out, cx, cy - u*0.24f, cx, cy + u*0.24f, th*0.6f, r,g,b,a);
+        }
+        return true;
+    }
+    case 9: // B_SLOWMO_TOG (hourglass)
+    {
+        uiLine(out, cx - u*0.52f, cy - u*0.66f, cx + u*0.52f, cy - u*0.66f, th*0.7f, r,g,b,a);
+        uiLine(out, cx - u*0.52f, cy + u*0.66f, cx + u*0.52f, cy + u*0.66f, th*0.7f, r,g,b,a);
+        uiLine(out, cx - u*0.44f, cy - u*0.62f, cx + u*0.44f, cy + u*0.62f, th*0.65f, r,g,b,a);
+        uiLine(out, cx + u*0.44f, cy - u*0.62f, cx - u*0.44f, cy + u*0.62f, th*0.65f, r,g,b,a);
+        return true;
+    }
+    case 15: // B_CAM
+    {
+        UiPt pts[4];
+        int np = uiRoundRectPts(cx - u*0.78f, cy - u*0.44f, u*1.56f, u*0.92f, u*0.16f, pts);
+        uiPolyStroke(out, pts, np, th*0.72f, r,g,b,a, true);
+        uiCircleFill(out, cx, cy + u*0.02f, u*0.26f, 12, r,g,b,a);
+        uiQuad(out, cx - u*0.24f, cy - u*0.60f, cx + u*0.24f, cy - u*0.60f, cx + u*0.34f, cy - u*0.44f, cx - u*0.34f, cy - u*0.44f, r,g,b,a);
+        return true;
+    }
+    case 16: // B_WIRE
+    {
+        float s = u * 0.50f, off = u * 0.24f;
+        UiPt f[4] = {{cx-s-off*0.5f,cy-s+off*0.5f},{cx+s-off*0.5f,cy-s+off*0.5f},{cx+s-off*0.5f,cy+s+off*0.5f},{cx-s-off*0.5f,cy+s+off*0.5f}};
+        UiPt bk[4] = {{cx-s+off*0.5f,cy-s-off*0.5f},{cx+s+off*0.5f,cy-s-off*0.5f},{cx+s+off*0.5f,cy+s-off*0.5f},{cx-s+off*0.5f,cy+s-off*0.5f}};
+        uiPolyStroke(out, f, 4, th*0.55f, r,g,b,a, true);
+        uiPolyStroke(out, bk, 4, th*0.55f, r,g,b,a*0.7f, true);
+        for (int k = 0; k < 4; k++) uiLine(out, f[k].x, f[k].y, bk[k].x, bk[k].y, th*0.45f, r,g,b,a*0.85f);
+        return true;
+    }
+    case 17: // B_GRAB
+    {
+        uiArcStroke(out, cx, cy, u*0.48f, th*0.68f, 0.0f, 6.2831853f, 16, r,g,b,a);
+        uiLine(out, cx - u*0.84f, cy, cx - u*0.32f, cy, th*0.65f, r,g,b,a);
+        uiLine(out, cx + u*0.32f, cy, cx + u*0.84f, cy, th*0.65f, r,g,b,a);
+        uiLine(out, cx, cy - u*0.84f, cx, cy - u*0.32f, th*0.65f, r,g,b,a);
+        uiLine(out, cx, cy + u*0.32f, cx, cy + u*0.84f, th*0.65f, r,g,b,a);
+        return true;
+    }
+    default: return false;
+    }
+}
+
+static bool hasHornOrExtraIcon(std::vector<float>& out, int btnId, int B_HORN_ID, int B_MAP_ID,
+                               int B_SHIFT_UP_ID, int B_SHIFT_DN_ID, int B_PARK_ID,
+                               int B_CHAR_ID, int B_CLUTCH_ID, int B_CAM_CTR_ID,
+                               int pack, float cx, float cy, float sz, float sc,
+                               float r, float g, float b, float a)
+{
+    float u = sz * 0.42f;
+    float th = std::max(1.5f * sc, u * 0.21f);
+    if (btnId == B_HORN_ID) {
+        uiQuad(out, cx - u*0.68f, cy - u*0.24f, cx - u*0.28f, cy - u*0.24f, cx - u*0.28f, cy + u*0.24f, cx - u*0.68f, cy + u*0.24f, r,g,b,a);
+        uiQuad(out, cx - u*0.28f, cy - u*0.24f, cx + u*0.18f, cy - u*0.58f, cx + u*0.18f, cy + u*0.58f, cx - u*0.28f, cy + u*0.24f, r,g,b,a);
+        uiArcStroke(out, cx + u*0.16f, cy, u*0.36f, th*0.62f, -0.82f, 0.82f, 8, r,g,b,a);
+        uiArcStroke(out, cx + u*0.16f, cy, u*0.62f, th*0.62f, -0.82f, 0.82f, 8, r,g,b,a*0.85f);
+        return true;
+    }
+    if (btnId == B_MAP_ID) {
+        UiPt pts[6] = {{cx-u*0.72f,cy-u*0.42f},{cx-u*0.22f,cy-u*0.60f},{cx+u*0.22f,cy-u*0.42f},{cx+u*0.72f,cy-u*0.60f},
+                       {cx+u*0.72f,cy+u*0.42f},{cx-u*0.72f,cy+u*0.60f}};
+        uiPolyStroke(out, pts, 4, th*0.65f, r,g,b,a, false);
+        uiLine(out, cx+u*0.72f, cy-u*0.60f, cx+u*0.72f, cy+u*0.42f, th*0.65f, r,g,b,a);
+        uiLine(out, cx+u*0.72f, cy+u*0.42f, cx+u*0.22f, cy+u*0.60f, th*0.65f, r,g,b,a);
+        uiLine(out, cx+u*0.22f, cy+u*0.60f, cx-u*0.22f, cy+u*0.42f, th*0.65f, r,g,b,a);
+        uiLine(out, cx-u*0.22f, cy+u*0.42f, cx-u*0.72f, cy+u*0.60f, th*0.65f, r,g,b,a);
+        uiLine(out, cx-u*0.72f, cy+u*0.60f, cx-u*0.72f, cy-u*0.42f, th*0.65f, r,g,b,a);
+        uiLine(out, cx-u*0.22f, cy-u*0.60f, cx-u*0.22f, cy+u*0.42f, th*0.48f, r,g,b,a*0.75f);
+        uiLine(out, cx+u*0.22f, cy-u*0.42f, cx+u*0.22f, cy+u*0.60f, th*0.48f, r,g,b,a*0.75f);
+        return true;
+    }
+    if (btnId == B_SHIFT_UP_ID || btnId == B_SHIFT_DN_ID) {
+        float dir = (btnId == B_SHIFT_UP_ID) ? -1.0f : 1.0f;
+        uiLine(out, cx - u*0.46f, cy - dir*u*0.22f, cx, cy + dir*u*0.36f, th*1.0f, r,g,b,a);
+        uiLine(out, cx, cy + dir*u*0.36f, cx + u*0.46f, cy - dir*u*0.22f, th*1.0f, r,g,b,a);
+        return true;
+    }
+    if (btnId == B_PARK_ID) {
+        return drawHudVectorIcon(out, 14, 1, cx, cy, sz, sc, r, g, b, a);
+    }
+    if (btnId == B_CHAR_ID) {
+        uiCircleFill(out, cx, cy - u*0.48f, u*0.24f, 10, r,g,b,a);
+        uiLine(out, cx, cy - u*0.22f, cx, cy + u*0.26f, th*0.85f, r,g,b,a);
+        uiLine(out, cx - u*0.40f, cy - u*0.04f, cx + u*0.40f, cy - u*0.04f, th*0.65f, r,g,b,a);
+        uiLine(out, cx, cy + u*0.24f, cx - u*0.34f, cy + u*0.72f, th*0.70f, r,g,b,a);
+        uiLine(out, cx, cy + u*0.24f, cx + u*0.34f, cy + u*0.72f, th*0.70f, r,g,b,a);
+        return true;
+    }
+    if (btnId == B_CAM_CTR_ID) {
+        uiArcStroke(out, cx, cy, u*0.62f, th*0.65f, 0.0f, 6.2831853f, 16, r,g,b,a);
+        uiCircleFill(out, cx, cy, u*0.22f, 10, r,g,b,a);
+        return true;
+    }
+    (void)B_CLUTCH_ID; (void)pack;
+    return false;
+}
+} // namespace
+
 void Game::drawButton(const Btn& b, bool pressed, bool active)
 {
+    bool isDriveBtn = (state_ == DRIVE || editHudMode_);
     float baseA = (state_ == DRIVE) ? cfg_.btnOpacity : 0.88f;
-    float fillA = pressed ? std::min(0.95f, baseA + 0.22f) : (active ? std::min(0.92f, baseA + 0.12f) : baseA * 0.80f);
+    float fillA = pressed ? std::min(0.96f, baseA + 0.22f) : (active ? std::min(0.93f, baseA + 0.12f) : baseA * 0.80f);
 
     int st = (b.style >= 0 && b.style < 7) ? b.style : 0;
     int ci = 0;
@@ -6656,7 +7184,7 @@ void Game::drawButton(const Btn& b, bool pressed, bool active)
 
     int slot = btnIdToHudSlot(b.id);
     if (slot < 0 && (b.id == B_SHIFT_DN || b.id == B_SHIFT_UP)) slot = HS_GEAR;
-    if (slot >= 0 && slot < HS_COUNT && (state_ == DRIVE || editHudMode_)) {
+    if (slot >= 0 && slot < HS_COUNT && isDriveBtn) {
         int p = std::min(3, std::max(0, cfg_.hudPreset));
         if (cfg_.hudPresets[p][slot].hexColor & 0x01000000u) {
             useHex = true; hexVal = cfg_.hudPresets[p][slot].hexColor;
@@ -6675,20 +7203,61 @@ void Game::drawButton(const Btn& b, bool pressed, bool active)
     }
     if (pressed || active) { br = br * 0.55f + ar * 0.45f; bg = bg * 0.55f + ag * 0.45f; bb = bb * 0.55f + ab * 0.45f; }
 
-    rect(b.r.x + 2 * sc_, b.r.y + 3 * sc_, b.r.w, b.r.h, 0.02f, 0.03f, 0.05f, fillA * 0.65f);
-    rect(b.r.x, b.r.y, b.r.w, b.r.h, br, bg, bb, fillA);
-    rect(b.r.x, b.r.y, b.r.w, 3.0f * sc_, ar, ag, ab, std::min(1.0f, fillA + 0.18f));
-    drawOutlineRect(b.r.x, b.r.y, b.r.w, b.r.h, 1.5f * sc_, ar, ag, ab, std::min(1.0f, fillA + 0.12f));
+    int vStyle = std::max(0, std::min(4, cfg_.btnVisualStyle));
+    int iPack  = isDriveBtn ? std::max(0, std::min(4, cfg_.btnIconPack)) : 0;
+    bool useCircle = (iPack == 4) && isDriveBtn && (b.r.w / std::max(1.0f, b.r.h) < 1.55f) && (b.r.h / std::max(1.0f, b.r.w) < 1.55f);
+    float cx = b.r.x + b.r.w * 0.5f, cy = b.r.y + b.r.h * 0.5f;
+    float minDim = std::min(b.r.w, b.r.h);
 
-    float ts = (b.label.size() == 1 ? 3.2f : (state_ == MENU ? 1.48f : 1.65f)) * sc_;
-    if (state_ == DRIVE) ts *= std::min(1.25f, std::max(0.70f, cfg_.btnScale));
-    if (b.id >= B_TAB_VEH && b.id <= B_TAB_SET) ts = 1.40f * sc_;
-    float maxHts = std::max(0.6f * sc_, (b.r.h - 8.0f * sc_) / 11.0f);
-    if (ts > maxHts) ts = maxHts;
-    float tw = textWidth(b.label, ts);
-    if (tw > b.r.w - 10 * sc_ && tw > 1.0f) ts *= (b.r.w - 10 * sc_) / tw;
-    tw = textWidth(b.label, ts);
-    float th = font_.ready() ? (8.2f * ts) : (8.0f * ts);
+    if (useCircle) {
+        float rad = minDim * 0.49f;
+        float cFillA = (vStyle == 2 && !pressed && !active) ? (fillA * 0.24f) : ((vStyle == 3) ? fillA * 0.72f : fillA);
+        uiCircleFill(uiVerts_, cx + 2*sc_, cy + 3*sc_, rad, 24, 0.02f, 0.03f, 0.05f, fillA * 0.55f);
+        uiCircleFill(uiVerts_, cx, cy, rad, 24, br, bg, bb, cFillA);
+        if (vStyle == 3) uiArcStroke(uiVerts_, cx, cy, rad * 0.80f, std::max(1.5f*sc_, rad*0.14f), 3.6f, 5.8f, 12, 1.0f, 1.0f, 1.0f, fillA * 0.28f);
+        uiArcStroke(uiVerts_, cx, cy, rad, (vStyle == 2 ? 2.6f : 1.7f) * sc_, 0.0f, 6.2831853f, 24, ar, ag, ab, std::min(1.0f, fillA + 0.16f));
+    } else if (vStyle == 0) {
+        // Classic (exact original look)
+        rect(b.r.x + 2 * sc_, b.r.y + 3 * sc_, b.r.w, b.r.h, 0.02f, 0.03f, 0.05f, fillA * 0.65f);
+        rect(b.r.x, b.r.y, b.r.w, b.r.h, br, bg, bb, fillA);
+        rect(b.r.x, b.r.y, b.r.w, 3.0f * sc_, ar, ag, ab, std::min(1.0f, fillA + 0.18f));
+        drawOutlineRect(b.r.x, b.r.y, b.r.w, b.r.h, 1.5f * sc_, ar, ag, ab, std::min(1.0f, fillA + 0.12f));
+    } else if (vStyle == 1 || vStyle == 3) {
+        // Rounded (1) or Glass (3)
+        float rad = std::min(14.0f * sc_, minDim * 0.28f);
+        UiPt sh[24], pts[24];
+        int ns = uiRoundRectPts(b.r.x + 2*sc_, b.r.y + 3*sc_, b.r.w, b.r.h, rad, sh);
+        int np = uiRoundRectPts(b.r.x, b.r.y, b.r.w, b.r.h, rad, pts);
+        uiPolyFill(uiVerts_, cx + 2*sc_, cy + 3*sc_, sh, ns, 0.02f, 0.03f, 0.05f, fillA * 0.50f);
+        float cFillA = (vStyle == 3) ? fillA * 0.68f : fillA;
+        uiPolyFill(uiVerts_, cx, cy, pts, np, br, bg, bb, cFillA);
+        if (vStyle == 3) {
+            rect(b.r.x + rad * 0.6f, b.r.y + 2*sc_, std::max(0.0f, b.r.w - rad * 1.2f), b.r.h * 0.40f, 1.0f, 1.0f, 1.0f, fillA * 0.16f);
+        } else {
+            rect(b.r.x + rad * 0.7f, b.r.y + 1.5f*sc_, std::max(0.0f, b.r.w - rad * 1.4f), 2.5f*sc_, ar, ag, ab, std::min(1.0f, fillA + 0.20f));
+        }
+        uiPolyStroke(uiVerts_, pts, np, (vStyle == 3 ? 1.3f : 1.7f) * sc_, ar, ag, ab, std::min(1.0f, fillA + 0.14f), true);
+    } else if (vStyle == 2) {
+        // Outline (neon border, light center)
+        float rad = std::min(10.0f * sc_, minDim * 0.22f);
+        UiPt pts[24];
+        int np = uiRoundRectPts(b.r.x, b.r.y, b.r.w, b.r.h, rad, pts);
+        float cFillA = (pressed || active) ? (fillA * 0.76f) : (fillA * 0.24f);
+        uiPolyFill(uiVerts_, cx, cy, pts, np, br, bg, bb, cFillA);
+        uiPolyStroke(uiVerts_, pts, np, 2.5f * sc_, ar, ag, ab, std::min(1.0f, fillA + 0.24f), true);
+    } else {
+        // Tech / Chamfered (4)
+        float ch = std::min(12.0f * sc_, minDim * 0.24f);
+        UiPt sh[8], pts[8];
+        uiChamferRectPts(b.r.x + 2*sc_, b.r.y + 3*sc_, b.r.w, b.r.h, ch, sh);
+        uiChamferRectPts(b.r.x, b.r.y, b.r.w, b.r.h, ch, pts);
+        uiPolyFill(uiVerts_, cx + 2*sc_, cy + 3*sc_, sh, 8, 0.02f, 0.03f, 0.05f, fillA * 0.58f);
+        uiPolyFill(uiVerts_, cx, cy, pts, 8, br, bg, bb, fillA * 0.94f);
+        rect(b.r.x + 2*sc_, b.r.y + ch, 3.0f*sc_, std::max(0.0f, b.r.h - ch*2.0f), ar, ag, ab, std::min(1.0f, fillA + 0.22f));
+        rect(b.r.x + b.r.w - 5*sc_, b.r.y + ch, 3.0f*sc_, std::max(0.0f, b.r.h - ch*2.0f), ar, ag, ab, std::min(1.0f, fillA + 0.22f));
+        uiPolyStroke(uiVerts_, pts, 8, 1.7f * sc_, ar, ag, ab, std::min(1.0f, fillA + 0.16f), true);
+    }
+
     static const float kTxtCols[5][3] = {{0.97f,0.98f,1.0f},{0.62f,0.95f,1.0f},{1.0f,0.92f,0.52f},{0.64f,1.0f,0.72f},{1.0f,0.72f,0.88f}};
     float tr = 0.97f, tg = 0.98f, tb = 1.0f;
     if (cfg_.textHex & 0x01000000u) {
@@ -6699,7 +7268,31 @@ void Game::drawButton(const Btn& b, bool pressed, bool active)
         const float* tc = kTxtCols[(cfg_.btnTextColor >= 0 && cfg_.btnTextColor < 5) ? cfg_.btnTextColor : 0];
         tr = tc[0]; tg = tc[1]; tb = tc[2];
     }
-    text(b.r.x + (b.r.w - tw) * 0.5f, b.r.y + (b.r.h - th) * 0.5f, b.label, ts, tr, tg, tb, std::min(1.0f, fillA + 0.25f));
+    float fgA = std::min(1.0f, fillA + 0.25f);
+
+    bool drewIcon = false;
+    if (isDriveBtn && iPack > 0) {
+        float iconSz = (iPack == 2) ? (minDim * 0.56f) : (minDim * 0.78f);
+        float iconCy = (iPack == 2) ? (b.r.y + b.r.h * 0.40f) : cy;
+        drewIcon = drawHudVectorIcon(uiVerts_, b.id, iPack, cx, iconCy, iconSz, sc_, tr, tg, tb, fgA);
+        if (!drewIcon)
+            drewIcon = hasHornOrExtraIcon(uiVerts_, b.id, B_HORN, B_MAP_TOG, B_SHIFT_UP, B_SHIFT_DN, B_PARK_TOG, B_CHAR_TOG, B_CLUTCH, B_CAM_CTR,
+                                          iPack, cx, iconCy, iconSz, sc_, tr, tg, tb, fgA);
+        if (drewIcon && iPack != 2) return;
+    }
+
+    float ts = (b.label.size() == 1 ? 3.2f : (state_ == MENU ? 1.48f : 1.65f)) * sc_;
+    if (state_ == DRIVE) ts *= std::min(1.25f, std::max(0.70f, cfg_.btnScale));
+    if (drewIcon && iPack == 2) ts = std::min(ts, std::max(0.75f * sc_, b.r.h * 0.022f));
+    if (b.id >= B_TAB_VEH && b.id <= B_TAB_SET) ts = 1.40f * sc_;
+    float maxHts = std::max(0.6f * sc_, (b.r.h - 8.0f * sc_) / 11.0f);
+    if (ts > maxHts) ts = maxHts;
+    float tw = textWidth(b.label, ts);
+    if (tw > b.r.w - 10 * sc_ && tw > 1.0f) ts *= (b.r.w - 10 * sc_) / tw;
+    tw = textWidth(b.label, ts);
+    float th = font_.ready() ? (8.2f * ts) : (8.0f * ts);
+    float ty = (drewIcon && iPack == 2) ? (b.r.y + b.r.h - th - 5.0f * sc_) : (b.r.y + (b.r.h - th) * 0.5f);
+    text(b.r.x + (b.r.w - tw) * 0.5f, ty, b.label, ts, tr, tg, tb, fgA);
 }
 
 void Game::drawSettingsTab(float listTop, float listBottom, float m)
@@ -6729,7 +7322,7 @@ void Game::drawSettingsTab(float listTop, float listBottom, float m)
              1.4f * sc_, 0.95f, 0.96f, 0.72f);
         float bTop = listTop + 38 * sc_, viewH = std::max(1.0f, listBottom - bTop);
         float contentH = (float)KA_COUNT * rowH, maxScroll = std::max(0.0f, contentH - viewH);
-        scroll_ = std::min(std::max(scroll_, 0.0f), maxScroll);
+        scrollMax_ = maxScroll; scroll_ = std::min(std::max(scroll_, 0.0f), maxScroll);
         for (int i = 0; i < KA_COUNT; i++)
         {
             float y = bTop + (float)i * rowH - scroll_, boxH = rowH - 4 * sc_;
@@ -6754,8 +7347,8 @@ void Game::drawSettingsTab(float listTop, float listBottom, float m)
         text(m + 120*sc_, listTop + 8*sc_,
              TrStr(ru, "Button Colors Customization", "Настройка цветов кнопок"),
              1.45f*sc_, 0.45f, 0.88f, 0.98f);
-        float cTop = listTop + 38*sc_, viewH = std::max(1.f, listBottom - cTop), contentH = 9.f*rowH, maxScroll = std::max(0.f, contentH - viewH);
-        scroll_ = std::min(std::max(scroll_, 0.f), maxScroll);
+        float cTop = listTop + 38*sc_, viewH = std::max(1.f, listBottom - cTop), contentH = 11.f*rowH + 68*sc_, maxScroll = std::max(0.f, contentH - viewH);
+        scrollMax_ = maxScroll; scroll_ = std::min(std::max(scroll_, 0.f), maxScroll);
         drawRow(cTop, 0, ru ? "Общая цветовая тема" : "Color Theme", "");
         drawRow(cTop, 1, ru ? "Обычные (< >, MENU)" : "Default (< >, MENU)", "");
         drawRow(cTop, 2, ru ? "Педаль газа (GAS)" : "Gas Pedal (GAS)", "");
@@ -6765,6 +7358,23 @@ void Game::drawSettingsTab(float listTop, float listBottom, float m)
         drawRow(cTop, 6, ru ? "Акцент (CAM, MAP, TAB)" : "Accent (CAM, MAP, TABS)", "");
         drawRow(cTop, 7, ru ? "Сброс / Удаление" : "Danger (RESET, DEL)", "");
         drawRow(cTop, 8, ru ? "Цвет текста кнопок" : "Button Text Color", "");
+        drawRow(cTop, 9, ru ? "Стиль оформления кнопок" : "Button Visual Style", "");
+        drawRow(cTop, 10, ru ? "Пак иконок кнопок HUD" : "HUD Icon Pack", "");
+        {
+            float py = cTop + 11.f * rowH + 8 * sc_ - scroll_;
+            if (py >= cTop && py + 52 * sc_ <= listBottom) {
+                State oldSt = state_; state_ = DRIVE;
+                float ph = 46 * sc_, pw = 56 * sc_, gap = 8 * sc_, px0 = m + 8 * sc_;
+                Btn pL{{px0, py, pw, ph}, "<", B_LEFT, ST_DEFAULT};
+                Btn pR{{px0 + (pw+gap), py, pw, ph}, ">", B_RIGHT, ST_DEFAULT};
+                Btn pB{{px0 + (pw+gap)*2, py, pw*1.12f, ph}, "BRAKE", B_BRAKE, ST_BRAKE};
+                Btn pG{{px0 + (pw+gap)*2 + pw*1.12f + gap, py, pw*1.12f, ph}, "GAS", B_GAS, ST_GAS};
+                Btn pH{{px0 + (pw+gap)*2 + (pw*1.12f+gap)*2, py, pw*1.05f, ph}, "HAND", B_HAND, ST_HAND};
+                drawButton(pL, false, false); drawButton(pR, false, false);
+                drawButton(pB, false, false); drawButton(pG, false, false); drawButton(pH, false, false);
+                state_ = oldSt;
+            }
+        }
         if (maxScroll > 1.0f)
         {
             float trackH = viewH - 8*sc_, thumbH = std::max(24*sc_, trackH * (viewH / contentH));
@@ -6781,7 +7391,7 @@ void Game::drawSettingsTab(float listTop, float listBottom, float m)
              TrStr(ru, "Slow-Motion Modes", "Режимы замедления (SLOW)"),
              1.45f*sc_, 0.45f, 0.88f, 0.98f);
         float sTop = listTop + 38*sc_, viewH = std::max(1.f, listBottom - sTop), contentH = 8.f*rowH, maxScroll = std::max(0.f, contentH - viewH);
-        scroll_ = std::min(std::max(scroll_, 0.f), maxScroll);
+        scrollMax_ = maxScroll; scroll_ = std::min(std::max(scroll_, 0.f), maxScroll);
         drawRow(sTop, 0, ru ? "Режим кнопки SLOW" : "SLOW Button Mode", "");
         drawRow(sTop, 1, ru ? "Скорость (один режим)" : "Single Mode Speed", "");
         for (int i = 0; i < 6; i++)
@@ -6793,7 +7403,7 @@ void Game::drawSettingsTab(float listTop, float listBottom, float m)
     {
         text(m + 120*sc_, listTop + 8*sc_, TrStr(ru,"Graphics & Performance Settings","Настройки графики и производительности"), 1.45f*sc_, 0.45f, 0.88f, 0.98f);
         float gTop = listTop + 38*sc_, viewH = std::max(1.f, listBottom - gTop), contentH = 16.f*rowH, maxScroll = std::max(0.f, contentH - viewH);
-        scroll_ = std::min(std::max(scroll_, 0.f), maxScroll);
+        scrollMax_ = maxScroll; scroll_ = std::min(std::max(scroll_, 0.f), maxScroll);
         char vSc[24], vFps[32], vFov[24], vTod[32], vSpd[24];
         std::snprintf(vSc,sizeof(vSc),"%d%%",cfg_.renderScalePct);
         if (cfg_.fpsLimit>0) std::snprintf(vFps,sizeof(vFps),"%d fps",cfg_.fpsLimit); else std::snprintf(vFps,sizeof(vFps),ru?"Без лимита":"Unlimited");
@@ -6830,96 +7440,160 @@ void Game::drawSettingsTab(float listTop, float listBottom, float m)
         return;
     }
 
-    float contentH = 37.0f * rowH + 88 * sc_, viewH = std::max(1.0f, listBottom - listTop);
+    bool split = cfg_.splitSettings;
+    int cat = std::max(0, std::min(5, settingsCat_));
+    float catW = split ? std::max(118.0f * sc_, std::min(194.0f * sc_, (W_ - 2 * m) * 0.27f)) : 0.0f;
+    float panelX = split ? (m + catW + 10.0f * sc_) : m;
+    float panelW = W_ - m - panelX;
+    float topY = split ? (listTop + 28.0f * sc_) : listTop;
+    float bw = std::min(44.0f * sc_, std::max(34.0f * sc_, panelW * 0.135f));
+    float pRx = panelX + panelW - bw * 2.0f - 10.0f * sc_;
+
+    if (split)
+    {
+        float divX = m + catW + 4.5f * sc_;
+        rect(divX, listTop, 1.5f * sc_, std::max(1.0f, listBottom - listTop), 0.24f, 0.36f, 0.52f, 0.72f);
+        rect(panelX, listTop, panelW, 24.0f * sc_, 0.10f, 0.15f, 0.23f, 0.88f);
+        text(panelX + 10.0f * sc_, listTop + 5.0f * sc_, SettingsCatName(cat, ru), 1.32f * sc_, 0.45f, 0.88f, 0.98f);
+    }
+
+    auto drawPanelRow = [&](int pos, const char* title, const char* val) {
+        float y = topY + (float)pos * rowH - scroll_, boxH = rowH - 4 * sc_;
+        if (y < topY - 1.0f || y + boxH > listBottom + 1.0f) return;
+        rect(panelX, y, panelW, boxH, 0.12f, 0.16f, 0.23f, 0.92f);
+        drawOutlineRect(panelX, y, panelW, boxH, 1.2f * sc_, 0.24f, 0.34f, 0.48f, 0.7f);
+        float availW = std::max(60.0f * sc_, pRx - panelX - 18.0f * sc_);
+        float titleMaxW = availW * 0.60f;
+        float valMaxW = availW - titleMaxW - 8.0f * sc_;
+        std::string ft = fit(title, titleMaxW, 1.30f * sc_);
+        std::string fv = fit(val, std::max(28.0f * sc_, valMaxW), 1.18f * sc_);
+        float vx = pRx - 8.0f * sc_ - textWidth(fv, 1.18f * sc_);
+        text(panelX + 10.0f * sc_, y + 8.5f * sc_, ft, 1.30f * sc_, 0.92f, 0.95f, 1.0f);
+        text(vx, y + 9.5f * sc_, fv, 1.18f * sc_, 0.35f, 0.88f, 0.96f);
+    };
+
+    std::vector<int> items = buildSettingsOrder(split, cat);
+    bool hasPreview = (!split || cat == 1);
+    bool hasLicense = (!split || cat == 5);
+    float extraH = (hasPreview ? 62.0f * sc_ : 0.0f) + (hasLicense ? 28.0f * sc_ : 0.0f);
+    float contentH = (float)items.size() * rowH + extraH;
+    float viewH = std::max(1.0f, listBottom - topY);
     float maxScroll = std::max(0.0f, contentH - viewH);
+    scrollMax_ = maxScroll;
     scroll_ = std::min(std::max(scroll_, 0.0f), maxScroll);
 
-    char gfxSum[48], v1[32], v2[32];
+    char gfxSum[48], v1[32], v2[32], vSpd[24], vRet[24], vSens[24];
     std::snprintf(gfxSum, sizeof(gfxSum), "%d%% | %s", cfg_.renderScalePct, cfg_.gfxSplat ? (ru ? "Высокая" : "High") : (ru ? "Быстрая" : "Fast"));
     std::snprintf(v1, sizeof(v1), "%.0f%%", cfg_.btnScale * 100.0f);
     std::snprintf(v2, sizeof(v2), "%.0f%%", cfg_.btnOpacity * 100.0f);
+    if (cfg_.steerSpeedPct <= 0) std::snprintf(vSpd, sizeof(vSpd), "%s", ru ? "Станд." : "Instant");
+    else std::snprintf(vSpd, sizeof(vSpd), "%d%%", cfg_.steerSpeedPct);
+    if (cfg_.steerReturnPct <= 0) std::snprintf(vRet, sizeof(vRet), "%s", ru ? "Станд." : "Instant");
+    else std::snprintf(vRet, sizeof(vRet), "%d%%", cfg_.steerReturnPct);
+    std::snprintf(vSens, sizeof(vSens), "%d%%", cfg_.steerSensPct);
 
-    // Audio
-    drawRow(listTop, 0,  ru ? "Звук (общий)" : "Master Audio", cfg_.enableSound ? (ru ? "Вкл" : "Enabled") : (ru ? "Выкл" : "Muted"));
-    { char evLbl[16]; std::snprintf(evLbl, sizeof(evLbl), "%d%%", cfg_.engineVolPct); drawRow(listTop, 1, ru ? "Громкость двигателя" : "Engine Volume", cfg_.engineVolPct <= 0 ? (ru ? "Выкл" : "Off") : evLbl); }
-    { char ivLbl[16]; std::snprintf(ivLbl, sizeof(ivLbl), "%d%%", cfg_.impactVolPct); drawRow(listTop, 2, ru ? "Звуки ударов и треска" : "Impact / Crash Sounds", cfg_.impactVolPct <= 0 ? (ru ? "Выкл" : "Off") : ivLbl); }
-    drawRow(listTop, 3,  ru ? "Музыка в меню" : "Main Menu Music", cfg_.menuMusic ? (ru ? "Вкл" : "Enabled") : (ru ? "Выкл" : "Off"));
-    // Graphics & HUD
-    drawRow(listTop, 4,  ru ? "Настройки графики" : "Graphics Settings", gfxSum);
-    drawRow(listTop, 5,  ru ? "Язык / Language" : "Language / Язык", ru ? "Русский (RU)" : "English (EN)");
-    drawRow(listTop, 6,  ru ? "Приборная панель" : "HUD Dashboard", cfg_.dashMode == 0 ? (ru ? "Текст" : "Compact") : (cfg_.dashMode == 1 ? (ru ? "Аналоговая RoR" : "RoR Analog") : (ru ? "Комбо RoR" : "RoR Combo")));
-    drawRow(listTop, 7,  ru ? "Стиль кнопок HUD" : "HUD Buttons Style", cfg_.radialHud ? (ru ? "Радиальное" : "Radial Wheel") : (ru ? "Классика" : "Classic"));
-    drawRow(listTop, 8,  ru ? "Размер кнопок" : "Button Size", v1);
-    drawRow(listTop, 9,  ru ? "Прозрачность кнопок" : "Button Opacity", v2);
-    drawRow(listTop, 10, ru ? "Цвета кнопок" : "Button Colors", BtnThemeName(cfg_.btnTheme, ru));
-    static const char* pLbls[4] = {"Preset: Default", "Preset: 1", "Preset: 2", "Preset: 3"};
-    drawRow(listTop, 11, ru ? "Раскладка кнопок HUD" : "Touch Control Layout", pLbls[cfg_.hudPreset % 4]);
-    drawRow(listTop, 12, ru ? "Кнопка фона в меню" : "Menu BG Switch Button", cfg_.showBgSwitchBtn ? (ru ? "Показать" : "Visible") : (ru ? "Скрыть" : "Hidden"));
+    for (size_t pos = 0; pos < items.size(); pos++)
     {
-        char bmVal[48];
-        if (cfg_.menuBgMode == 1) std::snprintf(bmVal, sizeof(bmVal), "%s (%zu)", ru ? "Свои" : "Custom", customWallpapers_.size());
-        else if (cfg_.menuBgMode == 2) std::snprintf(bmVal, sizeof(bmVal), "%s (%zu)", ru ? "Все" : "All", 23 + customWallpapers_.size());
-        else std::snprintf(bmVal, sizeof(bmVal), "%s (23)", ru ? "Официальные" : "Official");
-        drawRow(listTop, 13, ru ? "Обои меню (wallpapers/)" : "Menu Wallpapers", bmVal);
+        int it = items[pos];
+        int pi = (int)pos;
+        switch (it)
+        {
+        case 0:  drawPanelRow(pi, ru ? "Звук (общий)" : "Master Audio", cfg_.enableSound ? (ru ? "Вкл" : "Enabled") : (ru ? "Выкл" : "Muted")); break;
+        case 1:  { char b[16]; std::snprintf(b, sizeof(b), "%d%%", cfg_.engineVolPct); drawPanelRow(pi, ru ? "Громкость двигателя" : "Engine Volume", cfg_.engineVolPct <= 0 ? (ru ? "Выкл" : "Off") : b); } break;
+        case 2:  { char b[16]; std::snprintf(b, sizeof(b), "%d%%", cfg_.impactVolPct); drawPanelRow(pi, ru ? "Звуки ударов и треска" : "Impact / Crash Sounds", cfg_.impactVolPct <= 0 ? (ru ? "Выкл" : "Off") : b); } break;
+        case 3:  drawPanelRow(pi, ru ? "Музыка в меню" : "Main Menu Music", cfg_.menuMusic ? (ru ? "Вкл" : "Enabled") : (ru ? "Выкл" : "Off")); break;
+        case 4:  drawPanelRow(pi, ru ? "Настройки графики" : "Graphics Settings", gfxSum); break;
+        case 5:  drawPanelRow(pi, ru ? "Язык / Language" : "Language / Язык", ru ? "Русский (RU)" : "English (EN)"); break;
+        case 6:  drawPanelRow(pi, ru ? "Приборная панель" : "HUD Dashboard", cfg_.dashMode == 0 ? (ru ? "Текст" : "Compact") : (cfg_.dashMode == 1 ? (ru ? "Аналоговая RoR" : "RoR Analog") : (ru ? "Комбо RoR" : "RoR Combo"))); break;
+        case 7:  drawPanelRow(pi, ru ? "Тип кнопок HUD" : "HUD Buttons Mode", cfg_.radialHud ? (ru ? "Радиальное" : "Radial Wheel") : (ru ? "Классика" : "Classic")); break;
+        case 8:  drawPanelRow(pi, ru ? "Размер кнопок" : "Button Size", v1); break;
+        case 9:  drawPanelRow(pi, ru ? "Прозрачность кнопок" : "Button Opacity", v2); break;
+        case 10: drawPanelRow(pi, ru ? "Цвета кнопок" : "Button Colors", BtnThemeName(cfg_.btnTheme, ru)); break;
+        case 11: { static const char* pLbls[4] = {"Default", "Preset 1", "Preset 2", "Preset 3"}; drawPanelRow(pi, ru ? "Раскладка кнопок HUD" : "Touch Control Layout", pLbls[cfg_.hudPreset % 4]); } break;
+        case 12: drawPanelRow(pi, ru ? "Кнопка фона в меню" : "Menu BG Switch Button", cfg_.showBgSwitchBtn ? (ru ? "Показать" : "Visible") : (ru ? "Скрыть" : "Hidden")); break;
+        case 13: {
+            char bmVal[48];
+            if (cfg_.menuBgMode == 1) std::snprintf(bmVal, sizeof(bmVal), "%s (%zu)", ru ? "Свои" : "Custom", customWallpapers_.size());
+            else if (cfg_.menuBgMode == 2) std::snprintf(bmVal, sizeof(bmVal), "%s (%zu)", ru ? "Все" : "All", 23 + customWallpapers_.size());
+            else std::snprintf(bmVal, sizeof(bmVal), "%s (23)", ru ? "Официальные" : "Official");
+            drawPanelRow(pi, ru ? "Обои меню (wallpapers/)" : "Menu Wallpapers", bmVal);
+        } break;
+        case 14: { static const char *fR[4] = {"Выкл", "FPS", "FPS+Slow", "Всё"}, *fE[4] = {"Off", "FPS", "FPS+Slow", "All"}; drawPanelRow(pi, ru ? "Инфо FPS / нагрузка" : "FPS & Perf Info", ru ? fR[cfg_.hudFpsMode & 3] : fE[cfg_.hudFpsMode & 3]); } break;
+        case 15: drawPanelRow(pi, ru ? "Сломанные бимы" : "Broken Beams HUD", cfg_.showHudBeams ? (ru ? "Показать" : "Visible") : (ru ? "Скрыть" : "Hidden")); break;
+        case 16: drawPanelRow(pi, ru ? "Режим руля" : "Steering Mode", cfg_.steerMode == 0 ? (ru ? "Плавный" : "Direct") : (cfg_.steerMode == 1 ? (ru ? "От скорости RoR" : "RoR Speed") : (ru ? "Физика FFB" : "Physics FFB"))); break;
+        case 17: drawPanelRow(pi, ru ? "Переключение автомата" : "Auto Gear Buttons", cfg_.classicAutoGear ? (ru ? "1 кнопка (D/N/R)" : "Classic (1-Btn)") : (ru ? "Кнопки +/-" : "+/- Buttons")); break;
+        case 18: drawPanelRow(pi, ru ? "Клавиатура" : "Keyboard Controls", cfg_.enableKeyboard ? (ru ? "Вкл" : "Enabled") : (ru ? "Выкл" : "Disabled")); break;
+        case 19: drawPanelRow(pi, ru ? "Клавиши управления" : "Key Bindings", ru ? "Настроить" : "Customize"); break;
+        case 20: drawPanelRow(pi, ru ? "Персонаж (Боб)" : "Character (Bob)", cfg_.enableCharacter ? (ru ? "Вкл" : "Enabled") : (ru ? "Выкл" : "Disabled")); break;
+        case 21: drawPanelRow(pi, ru ? "Режим камеры" : "Camera Style", cfg_.originalCam ? (ru ? "Оригинал RoR" : "Original RoR") : (ru ? "Порт Chase" : "Port Chase")); break;
+        case 22: drawPanelRow(pi, ru ? "Инверсия камеры X" : "Camera Invert X", cfg_.camInvertX ? (ru ? "Да" : "Inverted") : (ru ? "Нет" : "Normal")); break;
+        case 23: drawPanelRow(pi, ru ? "Инверсия камеры Y" : "Camera Invert Y", cfg_.camInvertY ? (ru ? "Да" : "Inverted") : (ru ? "Нет" : "Normal")); break;
+        case 24: drawPanelRow(pi, ru ? "Мотор при спавне" : "Engine On Spawn", cfg_.spawnEngineOn ? (ru ? "Заведён" : "Running") : (ru ? "Заглушён" : "Off")); break;
+        case 25: drawPanelRow(pi, ru ? "Аэродинамика" : "Air Drag Model", cfg_.rorDrag ? (ru ? "Классика RoR" : "RoR Classic") : (ru ? "Реалистичная" : "Realistic")); break;
+        case 26: drawPanelRow(pi, ru ? "Авто Slow-Motion" : "Auto Slow-Motion", cfg_.autoSlowMo ? (ru ? "Вкл" : "On") : (ru ? "Выкл (1x)" : "Off (1x)")); break;
+        case 27: drawPanelRow(pi, ru ? "Режимы Slow-Motion" : "Slow-Motion Modes", cfg_.slowMoCycle ? (ru ? "Чередование" : "Cycle") : kSlowMoLabels[std::max(0, std::min(5, cfg_.slowMoSingleIdx))]); break;
+        case 28: drawPanelRow(pi, ru ? "Ящики и трамплин" : "Arena Crates & Ramp", cfg_.enableCourse ? (ru ? "Вкл" : "Enabled") : (ru ? "Выкл" : "Disabled")); break;
+        case 29: drawPanelRow(pi, ru ? "Штраф за сброс (гонка)" : "Race Reset Penalty", cfg_.raceResetPenalty ? (ru ? "Отмена гонки" : "Cancel Race") : (ru ? "Выкл" : "Off")); break;
+        case 30: drawPanelRow(pi, ru ? "Папка загрузок репо" : "Repo Download Folder", cfg_.repoUseModsDir ? (ru ? "Моды / SAF" : "Mods / SAF") : (ru ? "Кэш" : "App Cache")); break;
+        case 31: drawPanelRow(pi, ru ? "Выбрать SAF папку модов" : "Pick SAF Mods Folder", storageOk ? (ru ? "Выбрана" : "Active") : (ru ? "Выбрать" : "Pick")); break;
+        case 32: drawPanelRow(pi, ru ? "Автопроверка обновлений" : "Auto-Check Updates", cfg_.autoUpdate ? (ru ? "При запуске" : "On Startup") : (ru ? "Откл" : "Off")); break;
+        case 33: { std::string uVal = updater_.msg().empty() ? (std::string("v") + APP_VER_NAME) : updater_.msg(); drawPanelRow(pi, ru ? "Обновление (GitHub)" : "App Update (GitHub)", uVal.c_str()); } break;
+        case 34: drawPanelRow(pi, ru ? "GitHub порта (GPLv3)" : "Port GitHub (GPLv3)", "RoRAndroid/RoR-Android"); break;
+        case 35: drawPanelRow(pi, ru ? "GitHub оригинала (GPLv3)" : "Orig RoR GitHub", "RigsOfRods/rigs-of-rods"); break;
+        case 36: drawPanelRow(pi, ru ? "Детальный профайлер (G/SW)" : "Perf Profiler (G/SW)", cfg_.showHudProf ? (ru ? "Вкл" : "On") : (ru ? "Выкл" : "Off")); break;
+        case 37: drawPanelRow(pi, ru ? "Пресет руля (сброс)" : "Steering Preset", SteerPresetName(cfg_.steerPreset, ru)); break;
+        case 38: drawPanelRow(pi, ru ? "Скорость руля (кнопки)" : "Btn Steer Speed", vSpd); break;
+        case 39: drawPanelRow(pi, ru ? "Скорость возврата руля" : "Btn Steer Return", vRet); break;
+        case 40: drawPanelRow(pi, ru ? "Чувствительность руля" : "Steering Sensitivity", vSens); break;
+        case 41: drawPanelRow(pi, ru ? "Стиль оформления кнопок" : "Button Visual Style", BtnVisualStyleName(cfg_.btnVisualStyle, ru)); break;
+        case 42: drawPanelRow(pi, ru ? "Пак иконок кнопок HUD" : "HUD Icon Pack", BtnIconPackName(cfg_.btnIconPack, ru)); break;
+        case 43: drawPanelRow(pi, ru ? "Вид настроек" : "Settings Layout", cfg_.splitSettings ? (ru ? "Категории (2 кол.)" : "Split Categories") : (ru ? "Единый список" : "Single List")); break;
+        case 44: drawPanelRow(pi, ru ? "Плавная прокрутка меню" : "Smooth Menu Scroll", cfg_.smoothScroll ? (ru ? "Плавная" : "Smooth (Inertia)") : (ru ? "Как раньше" : "Classic")); break;
+        default: break;
+        }
     }
-    { static const char *fR[4] = {"Выкл", "Только FPS", "FPS + Slow-Mo", "FPS + Slow-Mo + P/G"}, *fE[4] = {"Off", "FPS Only", "FPS + Slow-Mo", "FPS + Slow-Mo + P/G"};
-      drawRow(listTop, 14, ru ? "Инфо FPS / нагрузка" : "FPS & Perf Info", ru ? fR[cfg_.hudFpsMode & 3] : fE[cfg_.hudFpsMode & 3]); }
-    drawRow(listTop, 15, ru ? "Сломанные бимы" : "Broken Beams HUD", cfg_.showHudBeams ? (ru ? "Показать" : "Visible") : (ru ? "Скрыть" : "Hidden"));
-    // Controls
-    drawRow(listTop, 16, ru ? "Режим руля" : "Steering Mode", cfg_.steerMode == 0 ? (ru ? "Плавный" : "Direct") : (cfg_.steerMode == 1 ? (ru ? "От скорости RoR" : "RoR Speed") : (ru ? "Физика FFB" : "Physics FFB")));
-    drawRow(listTop, 17, ru ? "Переключение автомата" : "Auto Gear Buttons", cfg_.classicAutoGear ? (ru ? "Классика (D/N/R)" : "Classic (1-Btn)") : (ru ? "Кнопки +/-" : "+/- Buttons"));
-    drawRow(listTop, 18, ru ? "Клавиатура" : "Keyboard Controls", cfg_.enableKeyboard ? (ru ? "Вкл" : "Enabled") : (ru ? "Выкл" : "Disabled"));
-    drawRow(listTop, 19, ru ? "Клавиши управления" : "Key Bindings", ru ? "Настроить" : "Customize");
-    drawRow(listTop, 20, ru ? "Персонаж (Боб)" : "Character (Bob)", cfg_.enableCharacter ? (ru ? "Вкл" : "Enabled") : (ru ? "Выкл" : "Disabled"));
-    // Camera
-    drawRow(listTop, 21, ru ? "Режим камеры" : "Camera Style", cfg_.originalCam ? (ru ? "Оригинал RoR" : "Original RoR") : (ru ? "Порт Chase" : "Port Chase"));
-    drawRow(listTop, 22, ru ? "Инверсия камеры X" : "Camera Invert X", cfg_.camInvertX ? (ru ? "Да" : "Inverted") : (ru ? "Нет" : "Normal"));
-    drawRow(listTop, 23, ru ? "Инверсия камеры Y" : "Camera Invert Y", cfg_.camInvertY ? (ru ? "Да" : "Inverted") : (ru ? "Нет" : "Normal"));
-    // Physics & Gameplay
-    drawRow(listTop, 24, ru ? "Мотор при спавне" : "Engine On Spawn", cfg_.spawnEngineOn ? (ru ? "Заведён" : "Running") : (ru ? "Заглушён" : "Off"));
-    drawRow(listTop, 25, ru ? "Аэродинамика" : "Air Drag Model", cfg_.rorDrag ? (ru ? "Классика RoR" : "RoR Classic") : (ru ? "Реалистичная" : "Realistic"));
-    drawRow(listTop, 26, ru ? "Авто Slow-Motion" : "Auto Slow-Motion", cfg_.autoSlowMo ? (ru ? "Вкл" : "On") : (ru ? "Выкл (1x)" : "Off (1x)"));
-    drawRow(listTop, 27, ru ? "Режимы Slow-Motion" : "Slow-Motion Modes", cfg_.slowMoCycle ? (ru ? "Чередование" : "Cycle") : kSlowMoLabels[std::max(0, std::min(5, cfg_.slowMoSingleIdx))]);
-    drawRow(listTop, 28, ru ? "Ящики и трамплин" : "Arena Crates & Ramp", cfg_.enableCourse ? (ru ? "Вкл" : "Enabled") : (ru ? "Выкл" : "Disabled"));
-    drawRow(listTop, 29, ru ? "Штраф за сброс (гонка)" : "Race Reset Penalty", cfg_.raceResetPenalty ? (ru ? "Отмена гонки" : "Cancel Race") : (ru ? "Выкл" : "Off"));
-    // Storage & Updates
-    drawRow(listTop, 30, ru ? "Папка загрузок репо" : "Repo Download Folder", cfg_.repoUseModsDir ? (ru ? "Папка модов/SAF" : "Mods / SAF Folder") : (ru ? "Кэш приложения" : "App Cache"));
-    drawRow(listTop, 31, ru ? "Выбрать SAF папку модов" : "Pick SAF Mods Folder", storageOk ? (ru ? "Выбрана" : "Active") : (ru ? "Выбрать" : "Pick"));
-    drawRow(listTop, 32, ru ? "Автопроверка обновлений" : "Auto-Check Updates", cfg_.autoUpdate ? (ru ? "При запуске" : "On Startup") : (ru ? "Откл" : "Off"));
-    std::string uVal = updater_.msg().empty() ? (std::string("v") + APP_VER_NAME) : updater_.msg();
-    drawRow(listTop, 33, ru ? "Обновление (GitHub)" : "App Update (GitHub)", uVal.c_str());
-    drawRow(listTop, 34, ru ? "GitHub нашего порта (GPLv3)" : "Port GitHub (GPLv3)", "RoRAndroid/RoR-Android");
-    drawRow(listTop, 35, ru ? "GitHub оригинала RoR (GPLv3)" : "Original RoR GitHub (GPLv3)", "RigsOfRods/rigs-of-rods");
-    drawRow(listTop, 36, ru ? "Детальный профайлер (G/SW)" : "Perf Profiler (G/SW)", cfg_.showHudProf ? (ru ? "Вкл" : "On") : (ru ? "Выкл" : "Off"));
 
-    float py = listTop + 37 * rowH + 6 * sc_ - scroll_;
-    if (py >= listTop && py + 50 * sc_ <= listBottom)
+    float curY = topY + (float)items.size() * rowH + 6.0f * sc_ - scroll_;
+    if (hasPreview)
     {
-        text(m, py, TrStr(ru, "Button Preview:", "Предпросмотр кнопки:"), 1.35f * sc_, 0.75f, 0.85f, 0.95f);
-        float pw = 90 * sc_ * cfg_.btnScale;
-        float ph = 42 * sc_ * std::min(1.2f, cfg_.btnScale);
-        Btn prev{{m + 175 * sc_, py - 4 * sc_, pw, ph}, "GAS", 0, ST_GAS};
-        float oldOp = cfg_.btnOpacity;
-        State oldSt = state_;
-        state_ = DRIVE;
-        drawButton(prev, false, false);
-        state_ = oldSt;
-        cfg_.btnOpacity = oldOp;
-        text(m, py + 48 * sc_,
-             ru ? "Лицензия: GNU GPL v3+ (БЕЗ ГАРАНТИЙ) | Исходники: ветка wip-driving (см. COPYING)"
-                : "License: GNU GPL v3 or later (NO WARRANTY) | Source: branch wip-driving (see COPYING)",
-             1.05f * sc_, 0.68f, 0.86f, 0.96f);
+        if (curY >= topY && curY + 50.0f * sc_ <= listBottom)
+        {
+            State oldSt = state_;
+            state_ = DRIVE;
+            float ph = std::min(46.0f * sc_, 44.0f * sc_);
+            float maxRowW = panelW - 16.0f * sc_;
+            float gap = 6.0f * sc_;
+            float pw = std::min(56.0f * sc_, std::max(36.0f * sc_, (maxRowW - gap * 4.0f) / 5.25f));
+            float px0 = panelX + 8.0f * sc_;
+            Btn pL{{px0, curY, pw, ph}, "<", B_LEFT, ST_DEFAULT};
+            Btn pR{{px0 + (pw + gap), curY, pw, ph}, ">", B_RIGHT, ST_DEFAULT};
+            Btn pB{{px0 + (pw + gap) * 2.0f, curY, pw * 1.12f, ph}, "BRAKE", B_BRAKE, ST_BRAKE};
+            Btn pG{{px0 + (pw + gap) * 2.0f + pw * 1.12f + gap, curY, pw * 1.12f, ph}, "GAS", B_GAS, ST_GAS};
+            Btn pH{{px0 + (pw + gap) * 2.0f + (pw * 1.12f + gap) * 2.0f, curY, pw * 1.02f, ph}, "HAND", B_HAND, ST_HAND};
+            drawButton(pL, false, false); drawButton(pR, false, false);
+            drawButton(pB, false, false); drawButton(pG, false, false); drawButton(pH, false, false);
+            state_ = oldSt;
+        }
+        curY += 60.0f * sc_;
+    }
+    if (hasLicense && curY >= topY && curY + 18.0f * sc_ <= listBottom)
+    {
+        text(panelX + 8.0f * sc_, curY + 4.0f * sc_,
+             ru ? "Лицензия: GNU GPL v3+ | Исходники: wip-driving (см. COPYING)"
+                : "License: GNU GPL v3+ (NO WARRANTY) | Branch: wip-driving",
+             1.02f * sc_, 0.68f, 0.86f, 0.96f);
     }
 
     if (maxScroll > 1.0f)
     {
         float trackH = viewH - 8 * sc_;
         float thumbH = std::max(24 * sc_, trackH * (viewH / contentH));
-        float thumbY = listTop + 4 * sc_ + (trackH - thumbH) * (scroll_ / maxScroll);
-        rect(W_ - m + 3 * sc_, listTop + 4 * sc_, 3 * sc_, trackH, 0.15f, 0.20f, 0.28f, 0.6f);
+        float thumbY = topY + 4 * sc_ + (trackH - thumbH) * (scroll_ / maxScroll);
+        rect(W_ - m + 3 * sc_, topY + 4 * sc_, 3 * sc_, trackH, 0.15f, 0.20f, 0.28f, 0.6f);
         rect(W_ - m + 3 * sc_, thumbY, 3 * sc_, thumbH, 0.35f, 0.80f, 0.96f, 0.9f);
     }
 }
+
 void Game::scanCustomWallpapers()
 {
     if (customWallpapersScanned_) return;
@@ -7067,7 +7741,7 @@ void Game::drawMenu()
         float listTop = 140 * sc_, rowH = 52 * sc_;
         float total = rowH * (float)scan_.entries.size();
         float maxScroll = std::max(0.0f, total - (listBottom - listTop));
-        scroll_ = std::min(std::max(scroll_, 0.0f), maxScroll);
+        scrollMax_ = maxScroll; scroll_ = std::min(std::max(scroll_, 0.0f), maxScroll);
         if (scan_.entries.empty())
         {
             std::string s = ru
@@ -7109,7 +7783,7 @@ void Game::drawMenu()
         int count = 1 + (int)scan_.terrains.size();
         float total = rowH * (float)count;
         float maxScroll = std::max(0.0f, total - (listBottom - listTop));
-        scroll_ = std::min(std::max(scroll_, 0.0f), maxScroll);
+        scrollMax_ = maxScroll; scroll_ = std::min(std::max(scroll_, 0.0f), maxScroll);
         for (int i = 0; i < count; i++)
         {
             float y = listTop + rowH * (float)i - scroll_;
@@ -7265,7 +7939,7 @@ void Game::drawRepoTab(float listTop, float listBottom, float m)
     float rowH = 58 * sc_;
     float total = rowH * (float)repo_.filtered_.size();
     float maxScroll = std::max(0.0f, total - std::max(1.0f, viewBottom - listTop));
-    scroll_ = std::min(std::max(scroll_, 0.0f), maxScroll);
+    scrollMax_ = maxScroll; scroll_ = std::min(std::max(scroll_, 0.0f), maxScroll);
 
     if (repo_.filtered_.empty())
     {
@@ -7309,7 +7983,7 @@ void Game::drawMultiTab(float listTop, float listBottom, float m)
     {
         float rowH = 54 * sc_;
         float maxScroll = std::max(0.0f, rowH * (float)net_.servers_.size() - std::max(1.0f, listBottom - listTop));
-        scroll_ = std::min(std::max(scroll_, 0.0f), maxScroll);
+        scrollMax_ = maxScroll; scroll_ = std::min(std::max(scroll_, 0.0f), maxScroll);
         if (net_.servers_.empty())
             text(m + 8 * sc_, listTop + 14 * sc_, net_.listBusy() ? "Fetching PC servers..." : net_.listStatus_, 1.5f * sc_, 0.85f, 0.9f, 0.95f);
         for (size_t i = 0; i < net_.servers_.size(); i++)
@@ -9184,6 +9858,13 @@ void Game::drawSurveyMap()
 
 void Game::frame(double dt)
 {
+    lastFrameDt_ = (float)std::max(0.001, std::min(0.05, dt));
+    if (state_ == MENU && cfg_.smoothScroll && !scrollDragging_ && std::fabs(scrollVel_) > 1.0f) {
+        scroll_ += scrollVel_ * lastFrameDt_;
+        scrollVel_ *= std::exp(-6.2f * lastFrameDt_);
+        if (scroll_ <= 0.0f) { scroll_ = 0.0f; scrollVel_ = 0.0f; }
+        else if (scrollMax_ >= 0.0f && scroll_ >= scrollMax_) { scroll_ = scrollMax_; scrollVel_ = 0.0f; }
+    } else if (!cfg_.smoothScroll) { scrollVel_ = 0.0f; }
     if (!gfxReady_)
     {
         glClearColor(0.3f, 0.0f, 0.0f, 1);
@@ -9219,7 +9900,7 @@ void Game::frame(double dt)
             else if (rid == 3) { cfg_.mpPass = val.substr(0, 40); saveSettings(); if (ev.submit) activeInputReq_ = 0; }
             else if (rid == 4) { cfg_.mpUser = val.substr(0, 32); saveSettings(); if (ev.submit) activeInputReq_ = 0; }
             else if (rid == 5) { cfg_.mpToken = val.substr(0, 64); saveSettings(); if (ev.submit) activeInputReq_ = 0; }
-            else if (rid == 6) { repo_.search_ = val.substr(0, 48); repo_.applyFilterAndSort(); scroll_ = 0; repoListScroll_ = 0; if (ev.submit) activeInputReq_ = 0; }
+            else if (rid == 6) { repo_.search_ = val.substr(0, 48); repo_.applyFilterAndSort(); { scroll_ = 0; scrollVel_ = 0.0f; } repoListScroll_ = 0; if (ev.submit) activeInputReq_ = 0; }
             else if (rid == 7) { if (!val.empty()) { net_.sendChat(val.substr(0, 200)); chatTimer_ = 8.0f; } if (ev.submit) activeInputReq_ = 0; }
             else if (rid == 8 && ev.submit) {
                 uint32_t hx = 0; bool okHx = ParseHexColor(val, hx);

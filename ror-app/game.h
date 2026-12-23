@@ -146,6 +146,11 @@ private:
         B_COL_BACK, B_COL_THEME, B_COL_TEXT, B_COL_TEXT_HEX, B_COL_RESET, B_HUD_COLOR, B_HUD_HEX,
         B_SLOWMO_MENU, B_SM_BACK, B_SM_MODE, B_SM_SINGLE, B_SM_BIT_BASE = 2600, B_SM_BIT_END = 2610,
         B_REP_FWD, B_REP_BACK, B_REP_LEFT, B_REP_RIGHT, B_REP_UP, B_REP_DN, B_REP_ROT_L, B_REP_ROT_R, B_REP_SNAP, B_REP_SPD, B_REP_SOFT, B_REP_LIVE, B_REP_DONE,
+        B_SET_STEER_PRESET, B_SET_STEER_SPD_M, B_SET_STEER_SPD_P,
+        B_SET_STEER_RET_M, B_SET_STEER_RET_P, B_SET_STEER_SENS_M, B_SET_STEER_SENS_P,
+        B_SET_BTN_STYLE, B_SET_BTN_ICON,
+        B_SET_SMOOTH_SCROLL, B_SET_SPLIT_SET,
+        B_SET_CAT_BASE = 1380,
         B_COL_ST_BASE = 1450,
         B_COL_HEX_BASE = 1460,
         B_REPO_DL_BASE = 1500,
@@ -179,6 +184,14 @@ private:
         bool camInvertX = false;
         bool camInvertY = false;
         int steerMode = 0; // 0=DIRECT, 1=ROR SPEED, 2=PHYSICS FFB
+        int steerPreset = 0;    // 0=DEFAULT(as before), 1=SMOOTH, 2=SPORT, 3=DRIFT, 4=CUSTOM
+        int steerSpeedPct = 0;  // 0=INSTANT(as before), else 40..200
+        int steerReturnPct = 0; // 0=INSTANT(as before), else 50..200
+        int steerSensPct = 100; // 50..150 (100=linear as before)
+        int btnVisualStyle = 0; // 0=CLASSIC, 1=ROUNDED, 2=OUTLINE, 3=GLASS, 4=TECH
+        int btnIconPack = 0;    // 0=TEXT, 1=ICONS, 2=ICON+TEXT, 3=RALLY, 4=CIRCLE
+        bool smoothScroll = true;
+        bool splitSettings = true;
         bool autoSlowMo = true;
         bool slowMoCycle = false;
         int slowMoSingleIdx = 2; // 0.25x
@@ -316,6 +329,7 @@ private:
     void triggerRadialItem(int menuId, int sector);
     unsigned getModThumb(const ModEntry& e);
     unsigned getRepoThumb(int itemId, const std::string& url);
+    void applySteerPreset(int preset);
     void buttonPressed(int id);
     void updateControls();
     void performRepairReset(bool softOnly);
@@ -475,6 +489,17 @@ private:
     std::string status_;
     std::string gfxError_;
     float scroll_ = 0;
+    float scrollVel_ = 0.0f;
+    float scrollMax_ = 0.0f;
+    double lastTouchMoveSec_ = 0.0;
+    bool scrollDragging_ = false;
+    bool scrollSuppressTap_ = false;
+    int settingsCat_ = 0;
+    float settingsCatScroll_ = 0.0f;
+    float settingsCatMaxScroll_ = 0.0f;
+    float lastFrameDt_ = 0.016f;
+    float btnSteerState_ = 0.0f;
+    double lastSteerSec_ = 0.0;
     std::vector<Btn> btns_;
     std::map<int, Touch> touches_;
     bool keys_[256] = {false};
