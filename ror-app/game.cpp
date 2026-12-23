@@ -601,6 +601,9 @@ void Game::loadSettings()
             else if (k == "steerSensPct") cfg_.steerSensPct = std::min(150, std::max(50, std::atoi(v.c_str())));
             else if (k == "btnVisualStyle") cfg_.btnVisualStyle = std::min(4, std::max(0, std::atoi(v.c_str())));
             else if (k == "btnIconPack") cfg_.btnIconPack = std::min(4, std::max(0, std::atoi(v.c_str())));
+            else if (k == "btnIconBoxMode") cfg_.btnIconBoxMode = std::min(2, std::max(0, std::atoi(v.c_str())));
+            else if (k == "btnScaleW") cfg_.btnScaleW = std::min(1.60f, std::max(0.50f, (float)std::atof(v.c_str())));
+            else if (k == "btnScaleH") cfg_.btnScaleH = std::min(1.60f, std::max(0.50f, (float)std::atof(v.c_str())));
             else if (k == "smoothScroll") cfg_.smoothScroll = (std::atoi(v.c_str()) != 0);
             else if (k == "splitSettings") cfg_.splitSettings = (std::atoi(v.c_str()) != 0);
             else if (k == "autoSlowMo") cfg_.autoSlowMo = (std::atoi(v.c_str()) != 0);
@@ -714,6 +717,9 @@ void Game::saveSettings() const
           << "steerSensPct=" << cfg_.steerSensPct << "\n"
           << "btnVisualStyle=" << cfg_.btnVisualStyle << "\n"
           << "btnIconPack=" << cfg_.btnIconPack << "\n"
+          << "btnIconBoxMode=" << cfg_.btnIconBoxMode << "\n"
+          << "btnScaleW=" << cfg_.btnScaleW << "\n"
+          << "btnScaleH=" << cfg_.btnScaleH << "\n"
           << "smoothScroll=" << (cfg_.smoothScroll ? 1 : 0) << "\n"
           << "splitSettings=" << (cfg_.splitSettings ? 1 : 0) << "\n"
           << "autoSlowMo=" << (cfg_.autoSlowMo ? 1 : 0) << "\n"
@@ -4286,7 +4292,7 @@ static std::vector<int> buildSettingsOrder(bool split, int cat)
 {
     static const std::vector<int> kCats[6] = {
         {16, 37, 38, 39, 40, 17, 18, 19, 20},
-        {6, 7, 41, 42, 8, 9, 10, 11},
+        {6, 7, 41, 42, 45, 8, 46, 47, 48, 9, 10, 11},
         {4, 21, 22, 23, 14, 15, 36},
         {0, 1, 2, 3},
         {24, 25, 26, 27, 28, 29},
@@ -4294,7 +4300,7 @@ static std::vector<int> buildSettingsOrder(bool split, int cat)
     };
     if (split) return kCats[std::max(0, std::min(5, cat))];
     std::vector<int> all;
-    all.reserve(45);
+    all.reserve(50);
     all.push_back(43); // View toggle right at the top in classic single-list mode
     for (int c = 0; c < 6; c++)
         for (int id : kCats[c])
@@ -4308,6 +4314,13 @@ static const char* BtnVisualStyleName(int s, bool ru)
     static const char* kRu[5] = {"КЛАССИКА", "СКРУГЛ.", "КОНТУР", "СТЕКЛО", "ТЕХНО"};
     int i = std::max(0, std::min(4, s));
     return ru ? kRu[i] : kEn[i];
+}
+
+static const char* BtnIconBoxName(int m, bool ru)
+{
+    static const char* kEn[3] = {"BOXES", "AUTO", "NO BOX"};
+    static const char* kRu[3] = {"С ФОНОМ", "АВТО", "БЕЗ РАМОК"};
+    return ru ? kRu[std::max(0, std::min(2, m))] : kEn[std::max(0, std::min(2, m))];
 }
 
 static const char* BtnIconPackName(int p, bool ru)
@@ -4369,28 +4382,32 @@ void Game::layout()
         }
         else
         {
+        float btnSW = std::max(0.50f, std::min(1.60f, cfg_.btnScaleW));
+        float btnSH = std::max(0.50f, std::min(1.60f, cfg_.btnScaleH));
+        float stW = S * btnSW, stH = S * btnSH;
         if (act && act->sim.isAircraft())
         {
-            float ey = H_ - m - S * 2.05f - pad * 0.6f;
-            float eh = S * 0.85f;
-            btns_.push_back({{m, ey, S, eh}, "DN", B_ELEV_DN, ST_ACCENT});
-            btns_.push_back({{m + S + pad * 0.8f, ey, S, eh}, "UP", B_ELEV_UP, ST_ACCENT});
+            float eh = S * 0.85f * btnSH;
+            float ey = H_ - m - stH - pad * 0.7f - eh;
+            btns_.push_back({{m, ey, stW, eh}, "DN", B_ELEV_DN, ST_ACCENT});
+            btns_.push_back({{m + stW + pad * 0.8f, ey, stW, eh}, "UP", B_ELEV_UP, ST_ACCENT});
             float ry = ey - eh * 0.82f - pad * 0.45f;
-            btns_.push_back({{m, ry, S, eh * 0.78f}, "RUD <", B_RUD_L, ST_GEAR});
-            btns_.push_back({{m + S + pad * 0.8f, ry, S, eh * 0.78f}, "RUD >", B_RUD_R, ST_GEAR});
+            btns_.push_back({{m, ry, stW, eh * 0.78f}, "RUD <", B_RUD_L, ST_GEAR});
+            btns_.push_back({{m + stW + pad * 0.8f, ry, stW, eh * 0.78f}, "RUD >", B_RUD_R, ST_GEAR});
         }
-        btns_.push_back({applyHudSlot(HS_LEFT,  {m, H_ - m - S, S, S}), "<", B_LEFT, ST_DEFAULT});
-        btns_.push_back({applyHudSlot(HS_RIGHT, {m + S + pad * 0.8f, H_ - m - S, S, S}), ">", B_RIGHT, ST_DEFAULT});
+        btns_.push_back({applyHudSlot(HS_LEFT,  {m, H_ - m - stH, stW, stH}), "<", B_LEFT, ST_DEFAULT});
+        btns_.push_back({applyHudSlot(HS_RIGHT, {m + stW + pad * 0.8f, H_ - m - stH, stW, stH}), ">", B_RIGHT, ST_DEFAULT});
 
-        float gw = S * 1.45f, gh = S * 1.65f;
-        float bw = S * 1.25f, bh = S * 1.15f;
-        float hw = S * 1.05f, hh = S * 0.78f;
+        float gw = S * 1.45f * btnSW, gh = S * 1.65f * btnSH;
+        float bw = S * 1.25f * btnSW, bh = S * 1.15f * btnSH;
+        float hw = S * 1.05f * btnSW, hh = S * 0.78f * btnSH;
         btns_.push_back({applyHudSlot(HS_GAS,   {W_ - m - gw, H_ - m - gh, gw, gh}), onFoot_ ? "WALK" : "GAS", B_GAS, ST_GAS});
         btns_.push_back({applyHudSlot(HS_BRAKE, {W_ - m - gw - pad - bw, H_ - m - bh, bw, bh}), onFoot_ ? "BACK" : "BRAKE", B_BRAKE, ST_BRAKE});
         if (!onFoot_)
         {
-            float gearY = H_ - m - bh - pad * 0.8f - S * 0.68f;
-            Rect gearR = applyHudSlot(HS_GEAR, {W_ - m - gw - pad - bw, gearY, bw, S * 0.68f});
+            float gearH = S * 0.68f * btnSH;
+            float gearY = H_ - m - bh - pad * 0.8f - gearH;
+            Rect gearR = applyHudSlot(HS_GEAR, {W_ - m - gw - pad - bw, gearY, bw, gearH});
             if ((gbMode == 0 && cfg_.classicAutoGear) || (editHudMode_ && cfg_.classicAutoGear))
             {
                 const char* gLabel = (act && act->gearMode > 0) ? "D" : ((act && act->gearMode == 0) ? "N" : "R");
@@ -4417,8 +4434,10 @@ void Game::layout()
         }
         }
 
-        float topH = std::max(26.0f * sc_, 34.0f * sc_ * std::min(1.1f, bs));
-        float topW = std::max(58.0f * sc_, 76.0f * sc_ * std::min(1.1f, bs));
+        float topWScale = std::max(0.70f, std::min(1.25f, cfg_.btnScaleW));
+        float topHScale = std::max(0.70f, std::min(1.25f, cfg_.btnScaleH));
+        float topH = std::max(22.0f * sc_, 34.0f * sc_ * std::min(1.1f, bs) * topHScale);
+        float topW = std::max(44.0f * sc_, 76.0f * sc_ * std::min(1.1f, bs) * topWScale);
         float row2y = m + topH + pad * 0.55f;
         float row3y = row2y + topH + pad * 0.55f;
         if (cfg_.radialHud && !editHudMode_)
@@ -4876,7 +4895,7 @@ void Game::layout()
             {
                 btns_.push_back({{m, listTop, 110*sc_, 32*sc_}, TrStr(ru,"< BACK","< НАЗАД"), B_COL_BACK, ST_DEFAULT});
                 btns_.push_back({{W_ - m - 110*sc_, listTop, 110*sc_, 32*sc_}, TrStr(ru,"RESET","СБРОС"), B_COL_RESET, ST_DANGER});
-                float cTop = listTop + 38*sc_, maxScroll = std::max(0.f, 11.f*rowH + 68*sc_ - std::max(1.f, listBottom - cTop));
+                float cTop = listTop + 38*sc_, maxScroll = std::max(0.f, 12.f*rowH + 74*sc_ - std::max(1.f, listBottom - cTop));
                 scrollMax_ = maxScroll; scroll_ = std::min(std::max(scroll_, 0.f), maxScroll);
                 float swW = 72*sc_, hxW = 54*sc_, bh2 = 25*sc_, rx = W_ - m - swW - hxW - 14*sc_;
                 auto addCTog = [&](int i, int id, const std::string& l, int stl) {
@@ -4902,6 +4921,7 @@ void Game::layout()
                 addCPair(8, B_COL_TEXT, tSw, B_COL_TEXT_HEX, tHx, ST_DEFAULT);
                 addCTog(9, B_SET_BTN_STYLE, BtnVisualStyleName(cfg_.btnVisualStyle, ru), ST_ACCENT);
                 addCTog(10, B_SET_BTN_ICON, BtnIconPackName(cfg_.btnIconPack, ru), ST_ACCENT);
+                addCTog(11, B_SET_BTN_BOX, BtnIconBoxName(cfg_.btnIconBoxMode, ru), ST_ACCENT);
             }
             else if (showSlowMoMenu_)
             {
@@ -4932,7 +4952,7 @@ void Game::layout()
 
                 if (split)
                 {
-                    float cBtnH = std::max(28.0f * sc_, std::min(38.0f * sc_, (listBottom - listTop - 42.0f * sc_) / 6.2f));
+                    float cBtnH = std::max(26.0f * sc_, std::min(36.0f * sc_, (listBottom - listTop - 52.0f * sc_) / 6.45f));
                     float cGap = 4.0f * sc_;
                     for (int c = 0; c < 6; c++)
                     {
@@ -5016,7 +5036,11 @@ void Game::layout()
                     case 41: addToggle(pi, B_SET_BTN_STYLE, BtnVisualStyleName(cfg_.btnVisualStyle, ru)); break;
                     case 42: addToggle(pi, B_SET_BTN_ICON, BtnIconPackName(cfg_.btnIconPack, ru)); break;
                     case 43: addToggle(pi, B_SET_SPLIT_SET, cfg_.splitSettings ? (ru ? "КАТЕГОР." : "SPLIT") : (ru ? "СПИСОК" : "LIST"), ST_GEAR); break;
-                    case 44: addToggle(pi, B_SET_SMOOTH_SCROLL, cfg_.smoothScroll ? (ru ? "ПЛАВНАЯ" : "SMOOTH") : (ru ? "КАК БЫЛО" : "CLASSIC")); break;
+                    case 44: addToggle(pi, B_SET_SMOOTH_SCROLL, cfg_.smoothScroll ? (ru ? "ПЛАВНАЯ" : "SMOOTH") : (ru ? "КЛАССИКА" : "CLASSIC")); break;
+                    case 45: addToggle(pi, B_SET_BTN_BOX, BtnIconBoxName(cfg_.btnIconBoxMode, ru)); break;
+                    case 46: addPair(pi, B_SET_SW_M, B_SET_SW_P); break;
+                    case 47: addPair(pi, B_SET_SH_M, B_SET_SH_P); break;
+                    case 48: addToggle(pi, B_SET_SWH_RST, ru ? "СБРОС 100%" : "RESET 100%", ST_GEAR); break;
                     default: break;
                     }
                 }
@@ -5450,6 +5474,24 @@ void Game::buttonPressed(int id)
         saveSettings(); break;
     case B_SET_BTN_ICON:
         cfg_.btnIconPack = (cfg_.btnIconPack + 1) % 5;
+        saveSettings(); break;
+    case B_SET_BTN_BOX:
+        cfg_.btnIconBoxMode = (cfg_.btnIconBoxMode + 1) % 3;
+        saveSettings(); break;
+    case B_SET_SW_M:
+        cfg_.btnScaleW = std::max(0.50f, std::round((cfg_.btnScaleW - 0.05f) * 20.0f) / 20.0f);
+        saveSettings(); break;
+    case B_SET_SW_P:
+        cfg_.btnScaleW = std::min(1.60f, std::round((cfg_.btnScaleW + 0.05f) * 20.0f) / 20.0f);
+        saveSettings(); break;
+    case B_SET_SH_M:
+        cfg_.btnScaleH = std::max(0.50f, std::round((cfg_.btnScaleH - 0.05f) * 20.0f) / 20.0f);
+        saveSettings(); break;
+    case B_SET_SH_P:
+        cfg_.btnScaleH = std::min(1.60f, std::round((cfg_.btnScaleH + 0.05f) * 20.0f) / 20.0f);
+        saveSettings(); break;
+    case B_SET_SWH_RST:
+        cfg_.btnScale = 1.0f; cfg_.btnScaleW = 1.0f; cfg_.btnScaleH = 1.0f;
         saveSettings(); break;
     case B_SET_SMOOTH_SCROLL:
         cfg_.smoothScroll = !cfg_.smoothScroll;
@@ -6890,29 +6932,6 @@ static void uiLine(std::vector<float>& out, float x0, float y0, float x1, float 
     uiQuad(out, x0+nx, y0+ny, x1+nx, y1+ny, x1-nx, y1-ny, x0-nx, y0-ny, r,g,b,a);
 }
 
-static void uiPolyFill(std::vector<float>& out, float cx, float cy, const UiPt* pts, int cnt,
-                       float r, float g, float b, float a)
-{
-    if (!pts || cnt < 3) return;
-    for (int i = 0; i < cnt; i++) {
-        const UiPt& p0 = pts[i];
-        const UiPt& p1 = pts[(i + 1) % cnt];
-        uiTri(out, cx, cy, p0.x, p0.y, p1.x, p1.y, r, g, b, a);
-    }
-}
-
-static void uiPolyStroke(std::vector<float>& out, const UiPt* pts, int cnt, float th,
-                         float r, float g, float b, float a, bool closed = true)
-{
-    if (!pts || cnt < 2) return;
-    int lim = closed ? cnt : (cnt - 1);
-    for (int i = 0; i < lim; i++) {
-        const UiPt& p0 = pts[i];
-        const UiPt& p1 = pts[(i + 1) % cnt];
-        uiLine(out, p0.x, p0.y, p1.x, p1.y, th, r, g, b, a);
-    }
-}
-
 static void uiCircleFill(std::vector<float>& out, float cx, float cy, float rad, int segs,
                          float r, float g, float b, float a)
 {
@@ -6926,15 +6945,99 @@ static void uiCircleFill(std::vector<float>& out, float cx, float cy, float rad,
     }
 }
 
+static void uiLineCap(std::vector<float>& out, float x0, float y0, float x1, float y1, float th,
+                      float r, float g, float b, float a)
+{
+    uiLine(out, x0, y0, x1, y1, th, r, g, b, a);
+    float rad = th * 0.48f;
+    uiCircleFill(out, x0, y0, rad, 8, r, g, b, a);
+    uiCircleFill(out, x1, y1, rad, 8, r, g, b, a);
+}
+
+static void uiPolyFill(std::vector<float>& out, float cx, float cy, const UiPt* pts, int cnt,
+                       float r, float g, float b, float a)
+{
+    if (!pts || cnt < 3) return;
+    for (int i = 0; i < cnt; i++) {
+        const UiPt& p0 = pts[i];
+        const UiPt& p1 = pts[(i + 1) % cnt];
+        uiTri(out, cx, cy, p0.x, p0.y, p1.x, p1.y, r, g, b, a);
+    }
+}
+
+static void uiPolyRingStroke(std::vector<float>& out, float cx, float cy,
+                             const UiPt* pts, int cnt, float th,
+                             float r, float g, float b, float a)
+{
+    if (!pts || cnt < 3 || cnt > 64) return;
+    float half = th * 0.5f;
+    float area = 0.0f;
+    for (int i = 0; i < cnt; i++) {
+        const UiPt& p0 = pts[i];
+        const UiPt& p1 = pts[(i + 1) % cnt];
+        area += (p0.x - cx) * (p1.y - cy) - (p1.x - cx) * (p0.y - cy);
+    }
+    float wSign = (area >= 0.0f) ? 1.0f : -1.0f;
+    auto edgeOutNorm = [&](const UiPt& aPt, const UiPt& bPt, float& nx, float& ny) -> bool {
+        float dx = bPt.x - aPt.x, dy = bPt.y - aPt.y;
+        float len = std::hypot(dx, dy);
+        if (len < 1e-4f) { nx = 0; ny = 0; return false; }
+        nx = (dy / len) * wSign;
+        ny = (-dx / len) * wSign;
+        return true;
+    };
+    UiPt inV[64], outV[64];
+    for (int i = 0; i < cnt; i++) {
+        const UiPt& prev = pts[(i + cnt - 1) % cnt];
+        const UiPt& cur  = pts[i];
+        const UiPt& next = pts[(i + 1) % cnt];
+        float n0x, n0y, n1x, n1y;
+        bool ok0 = edgeOutNorm(prev, cur, n0x, n0y);
+        bool ok1 = edgeOutNorm(cur, next, n1x, n1y);
+        float mx = 0.0f, my = 0.0f;
+        if (ok0 && ok1) {
+            mx = n0x + n1x; my = n0y + n1y;
+            float mlen = std::hypot(mx, my);
+            if (mlen < 1e-4f) { mx = n0x; my = n0y; }
+            else { mx /= mlen; my /= mlen; }
+            float dot = mx * n0x + my * n0y;
+            float scale = (dot > 0.35f) ? std::min(1.85f, 1.0f / dot) : 1.85f;
+            mx *= half * scale; my *= half * scale;
+        } else if (ok0) { mx = n0x * half; my = n0y * half; }
+        else if (ok1) { mx = n1x * half; my = n1y * half; }
+        inV[i]  = {cur.x - mx, cur.y - my};
+        outV[i] = {cur.x + mx, cur.y + my};
+    }
+    for (int i = 0; i < cnt; i++) {
+        int j = (i + 1) % cnt;
+        uiQuad(out, inV[i].x, inV[i].y, outV[i].x, outV[i].y,
+                    outV[j].x, outV[j].y, inV[j].x, inV[j].y, r, g, b, a);
+    }
+}
+
+static void uiPolyStrokeOpen(std::vector<float>& out, const UiPt* pts, int cnt, float th,
+                             float r, float g, float b, float a)
+{
+    if (!pts || cnt < 2) return;
+    for (int i = 0; i + 1 < cnt; i++)
+        uiLineCap(out, pts[i].x, pts[i].y, pts[i + 1].x, pts[i + 1].y, th, r, g, b, a);
+}
+
 static void uiArcStroke(std::vector<float>& out, float cx, float cy, float rad, float th,
                         float a0, float a1, int segs, float r, float g, float b, float a)
 {
-    float px = cx + std::cos(a0) * rad, py = cy + std::sin(a0) * rad;
+    if (segs < 2) segs = 2;
+    float rIn = std::max(0.0f, rad - th * 0.5f), rOut = rad + th * 0.5f;
+    float ca = std::cos(a0), sa = std::sin(a0);
+    float px0 = cx + ca * rIn, py0 = cy + sa * rIn;
+    float px1 = cx + ca * rOut, py1 = cy + sa * rOut;
     for (int i = 1; i <= segs; i++) {
         float ang = a0 + (a1 - a0) * ((float)i / (float)segs);
-        float nx = cx + std::cos(ang) * rad, ny = cy + std::sin(ang) * rad;
-        uiLine(out, px, py, nx, ny, th, r, g, b, a);
-        px = nx; py = ny;
+        float c = std::cos(ang), s = std::sin(ang);
+        float nx0 = cx + c * rIn, ny0 = cy + s * rIn;
+        float nx1 = cx + c * rOut, ny1 = cy + s * rOut;
+        uiQuad(out, px0, py0, px1, py1, nx1, ny1, nx0, ny0, r, g, b, a);
+        px0 = nx0; py0 = ny0; px1 = nx1; py1 = ny1;
     }
 }
 
@@ -6943,17 +7046,42 @@ static int uiRoundRectPts(float x, float y, float w, float h, float rad, UiPt* p
     if (!pts || maxPts < 4) return 0;
     rad = std::max(0.0f, std::min(rad, std::min(w, h) * 0.48f));
     static constexpr float kHalfPi = 1.570796327f;
-    const int cs = 4;
+    const int cs = 5;
     int n = 0;
     float cx[4] = {x + w - rad, x + w - rad, x + rad, x + rad};
     float cy[4] = {y + rad,     y + h - rad, y + h - rad, y + rad};
     float sa[4] = {-kHalfPi, 0.0f, kHalfPi, 2.0f * kHalfPi};
     for (int c = 0; c < 4; c++) {
         for (int k = 0; k <= cs; k++) {
-            float ang = sa[c] + kHalfPi * ((float)k / (float)cs);
             if (n >= maxPts) return n;
+            float ang = sa[c] + kHalfPi * ((float)k / (float)cs);
             pts[n++] = {cx[c] + std::cos(ang) * rad, cy[c] + std::sin(ang) * rad};
         }
+    }
+    return n;
+}
+
+static int uiTopHalfRoundRectPts(float x, float y, float w, float h, float rad, UiPt* pts, int maxPts)
+{
+    if (!pts || maxPts < 4) return 0;
+    rad = std::max(0.0f, std::min(rad, std::min(w * 0.48f, h * 0.90f)));
+    static constexpr float kHalfPi = 1.570796327f;
+    const int cs = 5;
+    int n = 0;
+    // Left-top arc (PI -> 3*PI/2), then right-top arc (-PI/2 -> 0)
+    for (int k = 0; k <= cs; k++) {
+        if (n >= maxPts) return n;
+        float ang = 2.0f * kHalfPi + kHalfPi * ((float)k / (float)cs);
+        pts[n++] = {x + rad + std::cos(ang) * rad, y + rad + std::sin(ang) * rad};
+    }
+    for (int k = 0; k <= cs; k++) {
+        if (n >= maxPts) return n;
+        float ang = -kHalfPi + kHalfPi * ((float)k / (float)cs);
+        pts[n++] = {x + w - rad + std::cos(ang) * rad, y + rad + std::sin(ang) * rad};
+    }
+    if (n + 2 <= maxPts) {
+        pts[n++] = {x + w, y + h};
+        pts[n++] = {x, y + h};
     }
     return n;
 }
@@ -6969,13 +7097,44 @@ static int uiChamferRectPts(float x, float y, float w, float h, float ch, UiPt* 
     return 8;
 }
 
+static void drawHandbrakeLeverIcon(std::vector<float>& out, float cx, float cy, float u, float th,
+                                   bool rally, float r, float g, float b, float a)
+{
+    // Base bracket & curved ratchet track
+    uiArcStroke(out, cx - u * 0.10f, cy + u * 0.12f, u * 0.68f, th * (rally ? 0.56f : 0.50f), 0.15f, 2.75f, 16, r,g,b,a * 0.72f);
+    // Main lever shaft
+    float x0 = cx - u * 0.46f, y0 = cy + u * 0.44f;
+    float x1 = cx + u * 0.48f, y1 = cy - u * 0.46f;
+    uiLineCap(out, x0, y0, x1, y1, th * (rally ? 1.05f : 0.90f), r,g,b,a);
+    // Grip sleeve on upper half
+    float gx0 = x0 + (x1 - x0) * 0.50f, gy0 = y0 + (y1 - y0) * 0.50f;
+    uiLineCap(out, gx0, gy0, x1, y1, th * (rally ? 1.65f : 1.45f), r,g,b,a);
+    // Pivot bolt
+    uiCircleFill(out, x0, y0, th * 0.95f, 12, r,g,b,a);
+    // Release button tip
+    uiCircleFill(out, x1 + u * 0.08f, y1 - u * 0.08f, th * 0.42f, 8, r,g,b,a);
+}
+
+static void drawParkBrakeIcon(std::vector<float>& out, float cx, float cy, float u, float th,
+                              float r, float g, float b, float a)
+{
+    uiArcStroke(out, cx, cy, u * 0.64f, th * 0.72f, 0.0f, 6.2831853f, 28, r,g,b,a);
+    uiArcStroke(out, cx, cy, u * 0.94f, th * 0.68f, -0.76f, 0.76f, 12, r,g,b,a);
+    uiArcStroke(out, cx, cy, u * 0.94f, th * 0.68f, 2.38f, 3.90f, 12, r,g,b,a);
+    float px = cx - u * 0.16f;
+    uiLineCap(out, px, cy - u * 0.34f, px, cy + u * 0.34f, th * 0.70f, r,g,b,a);
+    uiLineCap(out, px, cy - u * 0.34f, px + u * 0.22f, cy - u * 0.34f, th * 0.62f, r,g,b,a);
+    uiLineCap(out, px, cy - u * 0.03f, px + u * 0.22f, cy - u * 0.03f, th * 0.62f, r,g,b,a);
+    uiArcStroke(out, px + u * 0.21f, cy - u * 0.185f, u * 0.155f, th * 0.62f, -1.57f, 1.57f, 12, r,g,b,a);
+}
+
 static bool drawHudVectorIcon(std::vector<float>& out, int btnId, int pack,
                               float cx, float cy, float sz, float sc,
                               float r, float g, float b, float a)
 {
     bool rally = (pack == 3);
     float u = sz * 0.42f;
-    float th = std::max(1.5f * sc, u * 0.21f);
+    float th = std::max(1.5f * sc, u * 0.20f);
     switch (btnId)
     {
     case 3: // B_LEFT
@@ -6984,14 +7143,18 @@ static bool drawHudVectorIcon(std::vector<float>& out, int btnId, int pack,
         float dir = (btnId == 4) ? 1.0f : -1.0f;
         if (rally) {
             for (int k = 0; k < 2; k++) {
-                float ox = dir * ((k == 0 ? -0.34f : 0.24f) * u);
-                uiLine(out, cx + ox - dir * u * 0.36f, cy - u * 0.56f, cx + ox + dir * u * 0.20f, cy, th * 1.15f, r,g,b,a);
-                uiLine(out, cx + ox + dir * u * 0.20f, cy, cx + ox - dir * u * 0.36f, cy + u * 0.56f, th * 1.15f, r,g,b,a);
+                float ox = dir * ((k == 0 ? -0.34f : 0.22f) * u);
+                uiLineCap(out, cx + ox - dir * u * 0.32f, cy - u * 0.56f, cx + ox + dir * u * 0.22f, cy, th * 1.15f, r,g,b,a);
+                uiLineCap(out, cx + ox + dir * u * 0.22f, cy, cx + ox - dir * u * 0.32f, cy + u * 0.56f, th * 1.15f, r,g,b,a);
             }
         } else {
-            uiLine(out, cx - dir * u * 0.42f, cy - u * 0.58f, cx + dir * u * 0.16f, cy, th * 1.25f, r,g,b,a);
-            uiLine(out, cx + dir * u * 0.16f, cy, cx - dir * u * 0.42f, cy + u * 0.58f, th * 1.25f, r,g,b,a);
-            uiLine(out, cx + dir * u * 0.52f, cy, cx - dir * u * 0.58f, cy, th * 0.9f, r,g,b,a);
+            // Crisp solid arrow (shaft cleanly meets triangle head base, NO overhang!)
+            float sw = u * 0.21f;
+            float tailX = cx - dir * u * 0.64f;
+            float baseX = cx + dir * u * 0.04f;
+            float tipX  = cx + dir * u * 0.68f;
+            uiQuad(out, tailX, cy - sw, baseX, cy - sw, baseX, cy + sw, tailX, cy + sw, r,g,b,a);
+            uiTri(out, baseX, cy - u * 0.56f, tipX, cy, baseX, cy + u * 0.56f, r,g,b,a);
         }
         return true;
     }
@@ -7000,113 +7163,100 @@ static bool drawHudVectorIcon(std::vector<float>& out, int btnId, int pack,
         float pw = u * 0.66f, ph = u * 1.18f;
         UiPt pts[4] = {{cx - pw*0.72f, cy - ph*0.50f}, {cx + pw*0.72f, cy - ph*0.50f},
                        {cx + pw*0.92f, cy + ph*0.50f}, {cx - pw*0.92f, cy + ph*0.50f}};
-        uiPolyFill(out, cx, cy, pts, 4, r, g, b, a * (rally ? 0.28f : 0.18f));
-        uiPolyStroke(out, pts, 4, th * 0.85f, r, g, b, a, true);
+        uiPolyFill(out, cx, cy, pts, 4, r, g, b, a * (rally ? 0.26f : 0.16f));
+        uiPolyRingStroke(out, cx, cy, pts, 4, th * 0.85f, r, g, b, a);
         if (rally) {
             for (int row = 0; row < 3; row++) {
                 float ry = cy + (row - 1) * ph * 0.26f;
                 for (int col = -1; col <= 1; col += 2)
-                    uiCircleFill(out, cx + col * pw * 0.30f, ry, std::max(1.8f*sc, u*0.12f), 8, r,g,b,a);
+                    uiCircleFill(out, cx + col * pw * 0.30f, ry, std::max(1.8f*sc, u*0.12f), 10, r,g,b,a);
             }
         } else {
             for (int row = -1; row <= 1; row++) {
                 float ry = cy + row * ph * 0.26f;
-                uiLine(out, cx - pw * 0.48f, ry, cx + pw * 0.48f, ry, th * 0.65f, r,g,b,a);
+                uiLineCap(out, cx - pw * 0.46f, ry, cx + pw * 0.46f, ry, th * 0.62f, r,g,b,a);
             }
         }
         return true;
     }
     case 2: // B_BRAKE
     {
-        float pw = u * 0.98f, ph = u * 0.82f;
-        UiPt pts[24];
-        int np = uiRoundRectPts(cx - pw, cy - ph*0.62f, pw * 2.0f, ph * 1.24f, u * 0.18f, pts, 24);
-        uiPolyFill(out, cx, cy, pts, np, r, g, b, a * (rally ? 0.28f : 0.18f));
-        uiPolyStroke(out, pts, np, th * 0.85f, r, g, b, a, true);
+        float pw = u * 0.96f, ph = u * 0.80f;
+        UiPt pts[32];
+        int np = uiRoundRectPts(cx - pw, cy - ph*0.62f, pw * 2.0f, ph * 1.24f, u * 0.22f, pts, 32);
+        uiPolyFill(out, cx, cy, pts, np, r, g, b, a * (rally ? 0.26f : 0.16f));
+        uiPolyRingStroke(out, cx, cy, pts, np, th * 0.85f, r, g, b, a);
         if (rally) {
             for (int col = -1; col <= 1; col++)
                 for (int row = -1; row <= 1; row += 2)
-                    uiCircleFill(out, cx + col * pw * 0.42f, cy + row * ph * 0.24f, std::max(1.8f*sc, u*0.12f), 8, r,g,b,a);
+                    uiCircleFill(out, cx + col * pw * 0.44f, cy + row * ph * 0.24f, std::max(1.8f*sc, u*0.12f), 10, r,g,b,a);
         } else {
             for (int col = -1; col <= 1; col++) {
                 float rx = cx + col * pw * 0.42f;
-                uiLine(out, rx, cy - ph * 0.36f, rx, cy + ph * 0.36f, th * 0.68f, r,g,b,a);
+                uiLineCap(out, rx, cy - ph * 0.34f, rx, cy + ph * 0.34f, th * 0.66f, r,g,b,a);
             }
         }
         return true;
     }
-    case 14: // B_HAND
+    case 14: // B_HAND (handbrake lever — visually distinct from P.BRK!)
     {
-        if (rally) {
-            uiLine(out, cx - u * 0.58f, cy + u * 0.52f, cx + u * 0.58f, cy - u * 0.52f, th * 1.15f, r,g,b,a);
-            uiCircleFill(out, cx - u * 0.58f, cy + u * 0.52f, th * 0.95f, 10, r,g,b,a);
-            uiLine(out, cx + u * 0.42f, cy - u * 0.62f, cx + u * 0.72f, cy - u * 0.36f, th * 1.0f, r,g,b,a);
-            uiArcStroke(out, cx, cy, u * 0.92f, th * 0.65f, 0.2f, 2.94f, 14, r,g,b,a * 0.75f);
-        } else {
-            uiArcStroke(out, cx, cy, u * 0.66f, th * 0.78f, 0.0f, 6.2831853f, 20, r,g,b,a);
-            uiArcStroke(out, cx, cy, u * 0.96f, th * 0.72f, -0.78f, 0.78f, 8, r,g,b,a);
-            uiArcStroke(out, cx, cy, u * 0.96f, th * 0.72f, 2.36f, 3.92f, 8, r,g,b,a);
-            // Letter P
-            float px = cx - u * 0.16f;
-            uiLine(out, px, cy - u * 0.34f, px, cy + u * 0.34f, th * 0.72f, r,g,b,a);
-            uiLine(out, px, cy - u * 0.34f, px + u * 0.24f, cy - u * 0.34f, th * 0.65f, r,g,b,a);
-            uiLine(out, px, cy - u * 0.04f, px + u * 0.24f, cy - u * 0.04f, th * 0.65f, r,g,b,a);
-            uiArcStroke(out, px + u * 0.22f, cy - u * 0.19f, u * 0.15f, th * 0.65f, -1.57f, 1.57f, 8, r,g,b,a);
-        }
+        drawHandbrakeLeverIcon(out, cx, cy, u, th, rally, r, g, b, a);
         return true;
     }
     case 6: // B_MENU
     {
         for (int i = -1; i <= 1; i++)
-            uiLine(out, cx - u * 0.78f, cy + i * u * 0.46f, cx + u * 0.78f, cy + i * u * 0.46f, th * 0.85f, r,g,b,a);
+            uiLineCap(out, cx - u * 0.78f, cy + i * u * 0.46f, cx + u * 0.78f, cy + i * u * 0.46f, th * 0.82f, r,g,b,a);
         return true;
     }
     case 7: // B_RESET
     case 8: // B_RESET_POS
     {
-        uiArcStroke(out, cx, cy, u * 0.66f, th * 0.82f, -1.2f, 3.85f, 16, r,g,b,a);
-        float ax = cx + std::cos(-1.2f) * u * 0.66f, ay = cy + std::sin(-1.2f) * u * 0.66f;
-        uiTri(out, ax + u*0.26f, ay + u*0.02f, ax - u*0.18f, ay - u*0.28f, ax - u*0.18f, ay + u*0.26f, r,g,b,a);
+        uiArcStroke(out, cx, cy, u * 0.64f, th * 0.80f, -1.15f, 3.85f, 24, r,g,b,a);
+        float ax = cx + std::cos(-1.15f) * u * 0.64f, ay = cy + std::sin(-1.15f) * u * 0.64f;
+        uiTri(out, ax + u*0.28f, ay + u*0.02f, ax - u*0.18f, ay - u*0.28f, ax - u*0.16f, ay + u*0.26f, r,g,b,a);
         if (btnId == 8) {
-            uiLine(out, cx - u*0.24f, cy, cx + u*0.24f, cy, th*0.6f, r,g,b,a);
-            uiLine(out, cx, cy - u*0.24f, cx, cy + u*0.24f, th*0.6f, r,g,b,a);
+            uiLineCap(out, cx - u*0.24f, cy, cx + u*0.24f, cy, th*0.58f, r,g,b,a);
+            uiLineCap(out, cx, cy - u*0.24f, cx, cy + u*0.24f, th*0.58f, r,g,b,a);
         }
         return true;
     }
     case 9: // B_SLOWMO_TOG (hourglass)
     {
-        uiLine(out, cx - u*0.52f, cy - u*0.66f, cx + u*0.52f, cy - u*0.66f, th*0.7f, r,g,b,a);
-        uiLine(out, cx - u*0.52f, cy + u*0.66f, cx + u*0.52f, cy + u*0.66f, th*0.7f, r,g,b,a);
-        uiLine(out, cx - u*0.44f, cy - u*0.62f, cx + u*0.44f, cy + u*0.62f, th*0.65f, r,g,b,a);
-        uiLine(out, cx + u*0.44f, cy - u*0.62f, cx - u*0.44f, cy + u*0.62f, th*0.65f, r,g,b,a);
+        uiLineCap(out, cx - u*0.52f, cy - u*0.64f, cx + u*0.52f, cy - u*0.64f, th*0.70f, r,g,b,a);
+        uiLineCap(out, cx - u*0.52f, cy + u*0.64f, cx + u*0.52f, cy + u*0.64f, th*0.70f, r,g,b,a);
+        uiLineCap(out, cx - u*0.44f, cy - u*0.62f, cx + u*0.44f, cy + u*0.62f, th*0.62f, r,g,b,a);
+        uiLineCap(out, cx + u*0.44f, cy - u*0.62f, cx - u*0.44f, cy + u*0.62f, th*0.62f, r,g,b,a);
         return true;
     }
     case 15: // B_CAM
     {
-        UiPt pts[24];
-        int np = uiRoundRectPts(cx - u*0.78f, cy - u*0.44f, u*1.56f, u*0.92f, u*0.16f, pts, 24);
-        uiPolyStroke(out, pts, np, th*0.72f, r,g,b,a, true);
-        uiCircleFill(out, cx, cy + u*0.02f, u*0.26f, 12, r,g,b,a);
+        UiPt pts[32];
+        int np = uiRoundRectPts(cx - u*0.78f, cy - u*0.44f, u*1.56f, u*0.92f, u*0.18f, pts, 32);
+        uiPolyRingStroke(out, cx, cy + u*0.02f, pts, np, th*0.70f, r,g,b,a);
+        uiCircleFill(out, cx, cy + u*0.02f, u*0.25f, 14, r,g,b,a);
         uiQuad(out, cx - u*0.24f, cy - u*0.60f, cx + u*0.24f, cy - u*0.60f, cx + u*0.34f, cy - u*0.44f, cx - u*0.34f, cy - u*0.44f, r,g,b,a);
         return true;
     }
     case 16: // B_WIRE
     {
-        float s = u * 0.50f, off = u * 0.24f;
-        UiPt f[4] = {{cx-s-off*0.5f,cy-s+off*0.5f},{cx+s-off*0.5f,cy-s+off*0.5f},{cx+s-off*0.5f,cy+s+off*0.5f},{cx-s-off*0.5f,cy+s+off*0.5f}};
-        UiPt bk[4] = {{cx-s+off*0.5f,cy-s-off*0.5f},{cx+s+off*0.5f,cy-s-off*0.5f},{cx+s+off*0.5f,cy+s-off*0.5f},{cx-s+off*0.5f,cy+s-off*0.5f}};
-        uiPolyStroke(out, f, 4, th*0.55f, r,g,b,a, true);
-        uiPolyStroke(out, bk, 4, th*0.55f, r,g,b,a*0.7f, true);
-        for (int k = 0; k < 4; k++) uiLine(out, f[k].x, f[k].y, bk[k].x, bk[k].y, th*0.45f, r,g,b,a*0.85f);
+        float s = u * 0.48f, off = u * 0.24f;
+        float fx = cx - off*0.5f, fy = cy + off*0.5f;
+        float bx = cx + off*0.5f, by = cy - off*0.5f;
+        UiPt f[4]  = {{fx-s,fy-s},{fx+s,fy-s},{fx+s,fy+s},{fx-s,fy+s}};
+        UiPt bk[4] = {{bx-s,by-s},{bx+s,by-s},{bx+s,by+s},{bx-s,by+s}};
+        uiPolyRingStroke(out, fx, fy, f, 4, th*0.52f, r,g,b,a);
+        uiPolyRingStroke(out, bx, by, bk, 4, th*0.50f, r,g,b,a*0.72f);
+        for (int k = 0; k < 4; k++) uiLineCap(out, f[k].x, f[k].y, bk[k].x, bk[k].y, th*0.42f, r,g,b,a*0.85f);
         return true;
     }
     case 17: // B_GRAB
     {
-        uiArcStroke(out, cx, cy, u*0.48f, th*0.68f, 0.0f, 6.2831853f, 16, r,g,b,a);
-        uiLine(out, cx - u*0.84f, cy, cx - u*0.32f, cy, th*0.65f, r,g,b,a);
-        uiLine(out, cx + u*0.32f, cy, cx + u*0.84f, cy, th*0.65f, r,g,b,a);
-        uiLine(out, cx, cy - u*0.84f, cx, cy - u*0.32f, th*0.65f, r,g,b,a);
-        uiLine(out, cx, cy + u*0.32f, cx, cy + u*0.84f, th*0.65f, r,g,b,a);
+        uiArcStroke(out, cx, cy, u*0.48f, th*0.66f, 0.0f, 6.2831853f, 24, r,g,b,a);
+        uiLineCap(out, cx - u*0.84f, cy, cx - u*0.30f, cy, th*0.62f, r,g,b,a);
+        uiLineCap(out, cx + u*0.30f, cy, cx + u*0.84f, cy, th*0.62f, r,g,b,a);
+        uiLineCap(out, cx, cy - u*0.84f, cx, cy - u*0.30f, th*0.62f, r,g,b,a);
+        uiLineCap(out, cx, cy + u*0.30f, cx, cy + u*0.84f, th*0.62f, r,g,b,a);
         return true;
     }
     default: return false;
@@ -7120,47 +7270,46 @@ static bool hasHornOrExtraIcon(std::vector<float>& out, int btnId, int B_HORN_ID
                                float r, float g, float b, float a)
 {
     float u = sz * 0.42f;
-    float th = std::max(1.5f * sc, u * 0.21f);
+    float th = std::max(1.5f * sc, u * 0.20f);
     if (btnId == B_HORN_ID) {
         uiQuad(out, cx - u*0.68f, cy - u*0.24f, cx - u*0.28f, cy - u*0.24f, cx - u*0.28f, cy + u*0.24f, cx - u*0.68f, cy + u*0.24f, r,g,b,a);
         uiQuad(out, cx - u*0.28f, cy - u*0.24f, cx + u*0.18f, cy - u*0.58f, cx + u*0.18f, cy + u*0.58f, cx - u*0.28f, cy + u*0.24f, r,g,b,a);
-        uiArcStroke(out, cx + u*0.16f, cy, u*0.36f, th*0.62f, -0.82f, 0.82f, 8, r,g,b,a);
-        uiArcStroke(out, cx + u*0.16f, cy, u*0.62f, th*0.62f, -0.82f, 0.82f, 8, r,g,b,a*0.85f);
+        uiArcStroke(out, cx + u*0.16f, cy, u*0.36f, th*0.60f, -0.82f, 0.82f, 12, r,g,b,a);
+        uiArcStroke(out, cx + u*0.16f, cy, u*0.62f, th*0.60f, -0.82f, 0.82f, 12, r,g,b,a*0.85f);
         return true;
     }
     if (btnId == B_MAP_ID) {
-        UiPt pts[6] = {{cx-u*0.72f,cy-u*0.42f},{cx-u*0.22f,cy-u*0.60f},{cx+u*0.22f,cy-u*0.42f},{cx+u*0.72f,cy-u*0.60f},
-                       {cx+u*0.72f,cy+u*0.42f},{cx-u*0.72f,cy+u*0.60f}};
-        uiPolyStroke(out, pts, 4, th*0.65f, r,g,b,a, false);
-        uiLine(out, cx+u*0.72f, cy-u*0.60f, cx+u*0.72f, cy+u*0.42f, th*0.65f, r,g,b,a);
-        uiLine(out, cx+u*0.72f, cy+u*0.42f, cx+u*0.22f, cy+u*0.60f, th*0.65f, r,g,b,a);
-        uiLine(out, cx+u*0.22f, cy+u*0.60f, cx-u*0.22f, cy+u*0.42f, th*0.65f, r,g,b,a);
-        uiLine(out, cx-u*0.22f, cy+u*0.42f, cx-u*0.72f, cy+u*0.60f, th*0.65f, r,g,b,a);
-        uiLine(out, cx-u*0.72f, cy+u*0.60f, cx-u*0.72f, cy-u*0.42f, th*0.65f, r,g,b,a);
-        uiLine(out, cx-u*0.22f, cy-u*0.60f, cx-u*0.22f, cy+u*0.42f, th*0.48f, r,g,b,a*0.75f);
-        uiLine(out, cx+u*0.22f, cy-u*0.42f, cx+u*0.22f, cy+u*0.60f, th*0.48f, r,g,b,a*0.75f);
+        UiPt top[4] = {{cx-u*0.72f,cy-u*0.42f},{cx-u*0.22f,cy-u*0.60f},{cx+u*0.22f,cy-u*0.42f},{cx+u*0.72f,cy-u*0.60f}};
+        UiPt bot[4] = {{cx-u*0.72f,cy+u*0.60f},{cx-u*0.22f,cy+u*0.42f},{cx+u*0.22f,cy+u*0.60f},{cx+u*0.72f,cy+u*0.42f}};
+        uiPolyStrokeOpen(out, top, 4, th*0.62f, r,g,b,a);
+        uiPolyStrokeOpen(out, bot, 4, th*0.62f, r,g,b,a);
+        uiLineCap(out, top[0].x, top[0].y, bot[0].x, bot[0].y, th*0.62f, r,g,b,a);
+        uiLineCap(out, top[3].x, top[3].y, bot[3].x, bot[3].y, th*0.62f, r,g,b,a);
+        uiLineCap(out, top[1].x, top[1].y, bot[1].x, bot[1].y, th*0.46f, r,g,b,a*0.75f);
+        uiLineCap(out, top[2].x, top[2].y, bot[2].x, bot[2].y, th*0.46f, r,g,b,a*0.75f);
         return true;
     }
     if (btnId == B_SHIFT_UP_ID || btnId == B_SHIFT_DN_ID) {
         float dir = (btnId == B_SHIFT_UP_ID) ? -1.0f : 1.0f;
-        uiLine(out, cx - u*0.46f, cy - dir*u*0.22f, cx, cy + dir*u*0.36f, th*1.0f, r,g,b,a);
-        uiLine(out, cx, cy + dir*u*0.36f, cx + u*0.46f, cy - dir*u*0.22f, th*1.0f, r,g,b,a);
+        uiLineCap(out, cx - u*0.46f, cy - dir*u*0.22f, cx, cy + dir*u*0.36f, th*1.0f, r,g,b,a);
+        uiLineCap(out, cx, cy + dir*u*0.36f, cx + u*0.46f, cy - dir*u*0.22f, th*1.0f, r,g,b,a);
         return true;
     }
     if (btnId == B_PARK_ID) {
-        return drawHudVectorIcon(out, 14, 1, cx, cy, sz, sc, r, g, b, a);
+        drawParkBrakeIcon(out, cx, cy, u, th, r, g, b, a);
+        return true;
     }
     if (btnId == B_CHAR_ID) {
-        uiCircleFill(out, cx, cy - u*0.48f, u*0.24f, 10, r,g,b,a);
-        uiLine(out, cx, cy - u*0.22f, cx, cy + u*0.26f, th*0.85f, r,g,b,a);
-        uiLine(out, cx - u*0.40f, cy - u*0.04f, cx + u*0.40f, cy - u*0.04f, th*0.65f, r,g,b,a);
-        uiLine(out, cx, cy + u*0.24f, cx - u*0.34f, cy + u*0.72f, th*0.70f, r,g,b,a);
-        uiLine(out, cx, cy + u*0.24f, cx + u*0.34f, cy + u*0.72f, th*0.70f, r,g,b,a);
+        uiCircleFill(out, cx, cy - u*0.48f, u*0.24f, 12, r,g,b,a);
+        uiLineCap(out, cx, cy - u*0.22f, cx, cy + u*0.26f, th*0.82f, r,g,b,a);
+        uiLineCap(out, cx - u*0.40f, cy - u*0.04f, cx + u*0.40f, cy - u*0.04f, th*0.62f, r,g,b,a);
+        uiLineCap(out, cx, cy + u*0.24f, cx - u*0.34f, cy + u*0.72f, th*0.68f, r,g,b,a);
+        uiLineCap(out, cx, cy + u*0.24f, cx + u*0.34f, cy + u*0.72f, th*0.68f, r,g,b,a);
         return true;
     }
     if (btnId == B_CAM_CTR_ID) {
-        uiArcStroke(out, cx, cy, u*0.62f, th*0.65f, 0.0f, 6.2831853f, 16, r,g,b,a);
-        uiCircleFill(out, cx, cy, u*0.22f, 10, r,g,b,a);
+        uiArcStroke(out, cx, cy, u*0.62f, th*0.64f, 0.0f, 6.2831853f, 24, r,g,b,a);
+        uiCircleFill(out, cx, cy, u*0.22f, 12, r,g,b,a);
         return true;
     }
     (void)B_CLUTCH_ID; (void)pack;
@@ -7210,57 +7359,88 @@ void Game::drawButton(const Btn& b, bool pressed, bool active)
 
     int vStyle = std::max(0, std::min(4, cfg_.btnVisualStyle));
     int iPack  = isDriveBtn ? std::max(0, std::min(4, cfg_.btnIconPack)) : 0;
-    bool useCircle = (iPack == 4) && isDriveBtn && (b.r.w / std::max(1.0f, b.r.h) < 1.55f) && (b.r.h / std::max(1.0f, b.r.w) < 1.55f);
+    auto hasVecIcon = [&](int id) {
+        switch (id) {
+        case B_GAS: case B_BRAKE: case B_LEFT: case B_RIGHT: case B_MENU:
+        case B_RESET: case B_RESET_POS: case B_SLOWMO_TOG: case B_HAND:
+        case B_CAM: case B_WIRE: case B_GRAB: case B_HORN: case B_MAP_TOG:
+        case B_SHIFT_UP: case B_SHIFT_DN: case B_PARK_TOG: case B_CHAR_TOG:
+        case B_CAM_CTR: return true;
+        default: return false;
+        }
+    };
+    bool borderless = isDriveBtn && !editHudMode_ && (iPack > 0 && iPack != 2) && hasVecIcon(b.id) &&
+                      ((cfg_.btnIconBoxMode == 2) || (cfg_.btnIconBoxMode == 1 && (iPack == 1 || iPack == 3)));
+    bool roundAllowed = (b.id != B_DEL_CAR && b.id != B_ADD_CAR && b.id != B_CTRL_TOG && b.id != B_CMD_TOG && b.id != B_HUD_COMPACT);
+    bool useCircle = !borderless && (iPack == 4) && isDriveBtn && roundAllowed &&
+                     (b.r.w / std::max(1.0f, b.r.h) < 1.55f) && (b.r.h / std::max(1.0f, b.r.w) < 1.55f);
     float cx = b.r.x + b.r.w * 0.5f, cy = b.r.y + b.r.h * 0.5f;
     float minDim = std::min(b.r.w, b.r.h);
+    float textPadX = 10.0f * sc_;
 
-    if (useCircle) {
+    if (borderless) {
+        if (pressed || active) {
+            float hRad = minDim * 0.44f;
+            uiCircleFill(uiVerts_, cx, cy, hRad, 28, ar, ag, ab, pressed ? 0.34f : 0.22f);
+            uiArcStroke(uiVerts_, cx, cy, hRad, 1.6f * sc_, 0.0f, 6.2831853f, 28, ar, ag, ab, pressed ? 0.72f : 0.48f);
+        }
+    } else if (useCircle) {
         float rad = minDim * 0.49f;
-        float cFillA = (vStyle == 2 && !pressed && !active) ? (fillA * 0.24f) : ((vStyle == 3) ? fillA * 0.72f : fillA);
-        uiCircleFill(uiVerts_, cx + 2*sc_, cy + 3*sc_, rad, 24, 0.02f, 0.03f, 0.05f, fillA * 0.55f);
-        uiCircleFill(uiVerts_, cx, cy, rad, 24, br, bg, bb, cFillA);
-        if (vStyle == 3) uiArcStroke(uiVerts_, cx, cy, rad * 0.80f, std::max(1.5f*sc_, rad*0.14f), 3.6f, 5.8f, 12, 1.0f, 1.0f, 1.0f, fillA * 0.28f);
-        uiArcStroke(uiVerts_, cx, cy, rad, (vStyle == 2 ? 2.6f : 1.7f) * sc_, 0.0f, 6.2831853f, 24, ar, ag, ab, std::min(1.0f, fillA + 0.16f));
+        float cFillA = (vStyle == 2 && !pressed && !active) ? (fillA * 0.14f) : ((vStyle == 3) ? fillA * 0.70f : fillA);
+        uiCircleFill(uiVerts_, cx + 2*sc_, cy + 3*sc_, rad, 40, 0.02f, 0.03f, 0.05f, fillA * 0.52f);
+        uiCircleFill(uiVerts_, cx, cy, rad, 40, br, bg, bb, cFillA);
+        if (vStyle == 3) uiArcStroke(uiVerts_, cx, cy, rad * 0.78f, std::max(1.5f*sc_, rad*0.14f), 3.55f, 5.87f, 18, 1.0f, 1.0f, 1.0f, fillA * 0.28f);
+        uiArcStroke(uiVerts_, cx, cy, rad, (vStyle == 2 ? 2.6f : 1.8f) * sc_, 0.0f, 6.2831853f, 40, ar, ag, ab, std::min(1.0f, fillA + 0.18f));
+        textPadX = b.r.w * 0.22f;
     } else if (vStyle == 0) {
-        // Classic (exact original look)
         rect(b.r.x + 2 * sc_, b.r.y + 3 * sc_, b.r.w, b.r.h, 0.02f, 0.03f, 0.05f, fillA * 0.65f);
         rect(b.r.x, b.r.y, b.r.w, b.r.h, br, bg, bb, fillA);
         rect(b.r.x, b.r.y, b.r.w, 3.0f * sc_, ar, ag, ab, std::min(1.0f, fillA + 0.18f));
         drawOutlineRect(b.r.x, b.r.y, b.r.w, b.r.h, 1.5f * sc_, ar, ag, ab, std::min(1.0f, fillA + 0.12f));
     } else if (vStyle == 1 || vStyle == 3) {
-        // Rounded (1) or Glass (3)
         float rad = std::min(14.0f * sc_, minDim * 0.28f);
-        UiPt sh[24], pts[24];
-        int ns = uiRoundRectPts(b.r.x + 2*sc_, b.r.y + 3*sc_, b.r.w, b.r.h, rad, sh, 24);
-        int np = uiRoundRectPts(b.r.x, b.r.y, b.r.w, b.r.h, rad, pts, 24);
+        UiPt sh[32], pts[32];
+        int ns = uiRoundRectPts(b.r.x + 2*sc_, b.r.y + 3*sc_, b.r.w, b.r.h, rad, sh, 32);
+        int np = uiRoundRectPts(b.r.x, b.r.y, b.r.w, b.r.h, rad, pts, 32);
         uiPolyFill(uiVerts_, cx + 2*sc_, cy + 3*sc_, sh, ns, 0.02f, 0.03f, 0.05f, fillA * 0.50f);
-        float cFillA = (vStyle == 3) ? fillA * 0.68f : fillA;
+        float cFillA = (vStyle == 3) ? fillA * 0.66f : fillA;
         uiPolyFill(uiVerts_, cx, cy, pts, np, br, bg, bb, cFillA);
         if (vStyle == 3) {
-            rect(b.r.x + rad * 0.6f, b.r.y + 2*sc_, std::max(0.0f, b.r.w - rad * 1.2f), b.r.h * 0.40f, 1.0f, 1.0f, 1.0f, fillA * 0.16f);
+            UiPt hi[24];
+            float inset = 1.5f * sc_;
+            float hiH = b.r.h * 0.44f;
+            int nh = uiTopHalfRoundRectPts(b.r.x + inset, b.r.y + inset,
+                                           std::max(1.0f, b.r.w - inset * 2.0f), hiH,
+                                           std::max(0.0f, rad - inset), hi, 24);
+            uiPolyFill(uiVerts_, cx, b.r.y + inset + hiH * 0.5f, hi, nh, 1.0f, 1.0f, 1.0f, fillA * 0.15f);
         } else {
-            rect(b.r.x + rad * 0.7f, b.r.y + 1.5f*sc_, std::max(0.0f, b.r.w - rad * 1.4f), 2.5f*sc_, ar, ag, ab, std::min(1.0f, fillA + 0.20f));
+            rect(b.r.x + rad * 0.75f, b.r.y + 1.5f*sc_, std::max(0.0f, b.r.w - rad * 1.5f), 2.5f*sc_, ar, ag, ab, std::min(1.0f, fillA + 0.22f));
         }
-        uiPolyStroke(uiVerts_, pts, np, (vStyle == 3 ? 1.3f : 1.7f) * sc_, ar, ag, ab, std::min(1.0f, fillA + 0.14f), true);
+        uiPolyRingStroke(uiVerts_, cx, cy, pts, np, (vStyle == 3 ? 1.4f : 1.7f) * sc_, ar, ag, ab, std::min(1.0f, fillA + 0.16f));
+        textPadX = std::max(10.0f * sc_, rad * 0.85f);
     } else if (vStyle == 2) {
-        // Outline (neon border, light center)
         float rad = std::min(10.0f * sc_, minDim * 0.22f);
-        UiPt pts[24];
-        int np = uiRoundRectPts(b.r.x, b.r.y, b.r.w, b.r.h, rad, pts, 24);
-        float cFillA = (pressed || active) ? (fillA * 0.76f) : (fillA * 0.24f);
+        UiPt pts[32];
+        int np = uiRoundRectPts(b.r.x, b.r.y, b.r.w, b.r.h, rad, pts, 32);
+        float cFillA = (pressed || active) ? (fillA * 0.62f) : (fillA * 0.10f);
         uiPolyFill(uiVerts_, cx, cy, pts, np, br, bg, bb, cFillA);
-        uiPolyStroke(uiVerts_, pts, np, 2.5f * sc_, ar, ag, ab, std::min(1.0f, fillA + 0.24f), true);
+        uiPolyRingStroke(uiVerts_, cx, cy, pts, np, 2.5f * sc_, ar, ag, ab, std::min(1.0f, fillA + 0.26f));
+        textPadX = std::max(10.0f * sc_, rad * 0.80f);
     } else {
-        // Tech / Chamfered (4)
         float ch = std::min(12.0f * sc_, minDim * 0.24f);
         UiPt sh[8], pts[8];
         uiChamferRectPts(b.r.x + 2*sc_, b.r.y + 3*sc_, b.r.w, b.r.h, ch, sh, 8);
         uiChamferRectPts(b.r.x, b.r.y, b.r.w, b.r.h, ch, pts, 8);
         uiPolyFill(uiVerts_, cx + 2*sc_, cy + 3*sc_, sh, 8, 0.02f, 0.03f, 0.05f, fillA * 0.58f);
         uiPolyFill(uiVerts_, cx, cy, pts, 8, br, bg, bb, fillA * 0.94f);
-        rect(b.r.x + 2*sc_, b.r.y + ch, 3.0f*sc_, std::max(0.0f, b.r.h - ch*2.0f), ar, ag, ab, std::min(1.0f, fillA + 0.22f));
-        rect(b.r.x + b.r.w - 5*sc_, b.r.y + ch, 3.0f*sc_, std::max(0.0f, b.r.h - ch*2.0f), ar, ag, ab, std::min(1.0f, fillA + 0.22f));
-        uiPolyStroke(uiVerts_, pts, 8, 1.7f * sc_, ar, ag, ab, std::min(1.0f, fillA + 0.16f), true);
+        float barY = b.r.y + ch + 1.0f * sc_;
+        float barH = std::max(0.0f, b.r.h - ch * 2.0f - 2.0f * sc_);
+        if (barH > 1.0f) {
+            rect(b.r.x + 3.0f * sc_, barY, 2.6f * sc_, barH, ar, ag, ab, std::min(1.0f, fillA + 0.22f));
+            rect(b.r.x + b.r.w - 5.6f * sc_, barY, 2.6f * sc_, barH, ar, ag, ab, std::min(1.0f, fillA + 0.22f));
+        }
+        uiPolyRingStroke(uiVerts_, cx, cy, pts, 8, 1.7f * sc_, ar, ag, ab, std::min(1.0f, fillA + 0.18f));
+        textPadX = std::max(14.0f * sc_, ch + 10.0f * sc_);
     }
 
     static const float kTxtCols[5][3] = {{0.97f,0.98f,1.0f},{0.62f,0.95f,1.0f},{1.0f,0.92f,0.52f},{0.64f,1.0f,0.72f},{1.0f,0.72f,0.88f}};
@@ -7277,26 +7457,37 @@ void Game::drawButton(const Btn& b, bool pressed, bool active)
 
     bool drewIcon = false;
     if (isDriveBtn && iPack > 0) {
-        float iconSz = (iPack == 2) ? (minDim * 0.56f) : (minDim * 0.78f);
-        float iconCy = (iPack == 2) ? (b.r.y + b.r.h * 0.40f) : cy;
-        drewIcon = drawHudVectorIcon(uiVerts_, b.id, iPack, cx, iconCy, iconSz, sc_, tr, tg, tb, fgA);
+        float iconSz = (iPack == 2) ? (minDim * 0.48f) : (borderless ? (minDim * 0.86f) : (minDim * 0.74f));
+        float iconCy = (iPack == 2) ? (b.r.y + b.r.h * 0.35f) : cy;
+        if (borderless) {
+            float shOff = 1.8f * sc_;
+            float shA = std::min(0.65f, fgA * 0.58f);
+            if (!drawHudVectorIcon(uiVerts_, b.id, iPack, cx + shOff, iconCy + shOff, iconSz, sc_, 0.0f, 0.0f, 0.0f, shA))
+                hasHornOrExtraIcon(uiVerts_, b.id, B_HORN, B_MAP_TOG, B_SHIFT_UP, B_SHIFT_DN, B_PARK_TOG, B_CHAR_TOG, B_CLUTCH, B_CAM_CTR,
+                                   iPack, cx + shOff, iconCy + shOff, iconSz, sc_, 0.0f, 0.0f, 0.0f, shA);
+        }
+        float ir = tr, ig = tg, ib = tb;
+        if (borderless && (pressed || active)) { ir = ir * 0.45f + ar * 0.55f; ig = ig * 0.45f + ag * 0.55f; ib = ib * 0.45f + ab * 0.55f; }
+        float ia = borderless ? (pressed ? 1.0f : std::min(1.0f, baseA + 0.22f)) : fgA;
+        drewIcon = drawHudVectorIcon(uiVerts_, b.id, iPack, cx, iconCy, iconSz, sc_, ir, ig, ib, ia);
         if (!drewIcon)
             drewIcon = hasHornOrExtraIcon(uiVerts_, b.id, B_HORN, B_MAP_TOG, B_SHIFT_UP, B_SHIFT_DN, B_PARK_TOG, B_CHAR_TOG, B_CLUTCH, B_CAM_CTR,
-                                          iPack, cx, iconCy, iconSz, sc_, tr, tg, tb, fgA);
+                                          iPack, cx, iconCy, iconSz, sc_, ir, ig, ib, ia);
         if (drewIcon && iPack != 2) return;
     }
 
     float ts = (b.label.size() == 1 ? 3.2f : (state_ == MENU ? 1.48f : 1.65f)) * sc_;
     if (state_ == DRIVE) ts *= std::min(1.25f, std::max(0.70f, cfg_.btnScale));
-    if (drewIcon && iPack == 2) ts = std::min(ts, std::max(0.75f * sc_, b.r.h * 0.022f));
+    if (drewIcon && iPack == 2) ts = std::min(ts, std::max(0.70f * sc_, b.r.h * 0.020f));
     if (b.id >= B_TAB_VEH && b.id <= B_TAB_SET) ts = 1.40f * sc_;
     float maxHts = std::max(0.6f * sc_, (b.r.h - 8.0f * sc_) / 11.0f);
     if (ts > maxHts) ts = maxHts;
+    float maxTextW = std::max(8.0f * sc_, b.r.w - textPadX * 1.15f);
     float tw = textWidth(b.label, ts);
-    if (tw > b.r.w - 10 * sc_ && tw > 1.0f) ts *= (b.r.w - 10 * sc_) / tw;
+    if (tw > maxTextW && tw > 1.0f) ts *= maxTextW / tw;
     tw = textWidth(b.label, ts);
     float th = font_.ready() ? (8.2f * ts) : (8.0f * ts);
-    float ty = (drewIcon && iPack == 2) ? (b.r.y + b.r.h - th - 5.0f * sc_) : (b.r.y + (b.r.h - th) * 0.5f);
+    float ty = (drewIcon && iPack == 2) ? (b.r.y + b.r.h - th - 4.0f * sc_) : (b.r.y + (b.r.h - th) * 0.5f);
     text(b.r.x + (b.r.w - tw) * 0.5f, ty, b.label, ts, tr, tg, tb, fgA);
 }
 
@@ -7352,7 +7543,7 @@ void Game::drawSettingsTab(float listTop, float listBottom, float m)
         text(m + 120*sc_, listTop + 8*sc_,
              TrStr(ru, "Button Colors Customization", "Настройка цветов кнопок"),
              1.45f*sc_, 0.45f, 0.88f, 0.98f);
-        float cTop = listTop + 38*sc_, viewH = std::max(1.f, listBottom - cTop), contentH = 11.f*rowH + 68*sc_, maxScroll = std::max(0.f, contentH - viewH);
+        float cTop = listTop + 38*sc_, viewH = std::max(1.f, listBottom - cTop), contentH = 12.f*rowH + 74*sc_, maxScroll = std::max(0.f, contentH - viewH);
         scrollMax_ = maxScroll; scroll_ = std::min(std::max(scroll_, 0.f), maxScroll);
         drawRow(cTop, 0, ru ? "Общая цветовая тема" : "Color Theme", "");
         drawRow(cTop, 1, ru ? "Обычные (< >, MENU)" : "Default (< >, MENU)", "");
@@ -7365,16 +7556,19 @@ void Game::drawSettingsTab(float listTop, float listBottom, float m)
         drawRow(cTop, 8, ru ? "Цвет текста кнопок" : "Button Text Color", "");
         drawRow(cTop, 9, ru ? "Стиль оформления кнопок" : "Button Visual Style", "");
         drawRow(cTop, 10, ru ? "Пак иконок кнопок HUD" : "HUD Icon Pack", "");
+        drawRow(cTop, 11, ru ? "Фон иконок HUD" : "Icon Box Mode", "");
         {
-            float py = cTop + 11.f * rowH + 8 * sc_ - scroll_;
-            if (py >= cTop && py + 52 * sc_ <= listBottom) {
+            float py = cTop + 12.f * rowH + 8 * sc_ - scroll_;
+            if (py >= cTop && py + 58 * sc_ <= listBottom) {
                 State oldSt = state_; state_ = DRIVE;
-                float ph = 46 * sc_, pw = 56 * sc_, gap = 8 * sc_, px0 = m + 8 * sc_;
+                float ph = std::min(54.0f * sc_, std::max(26.0f * sc_, 44.0f * sc_ * cfg_.btnScaleH));
+                float pw = std::min(72.0f * sc_, std::max(30.0f * sc_, 54.0f * sc_ * cfg_.btnScaleW));
+                float gap = 8 * sc_, px0 = m + 8 * sc_;
                 Btn pL{{px0, py, pw, ph}, "<", B_LEFT, ST_DEFAULT};
                 Btn pR{{px0 + (pw+gap), py, pw, ph}, ">", B_RIGHT, ST_DEFAULT};
-                Btn pB{{px0 + (pw+gap)*2, py, pw*1.12f, ph}, "BRAKE", B_BRAKE, ST_BRAKE};
-                Btn pG{{px0 + (pw+gap)*2 + pw*1.12f + gap, py, pw*1.12f, ph}, "GAS", B_GAS, ST_GAS};
-                Btn pH{{px0 + (pw+gap)*2 + (pw*1.12f+gap)*2, py, pw*1.05f, ph}, "HAND", B_HAND, ST_HAND};
+                Btn pB{{px0 + (pw+gap)*2, py, pw*1.10f, ph}, "BRAKE", B_BRAKE, ST_BRAKE};
+                Btn pG{{px0 + (pw+gap)*2 + pw*1.10f + gap, py, pw*1.10f, ph}, "GAS", B_GAS, ST_GAS};
+                Btn pH{{px0 + (pw+gap)*2 + (pw*1.10f+gap)*2, py, pw*1.02f, ph}, "HAND", B_HAND, ST_HAND};
                 drawButton(pL, false, false); drawButton(pR, false, false);
                 drawButton(pB, false, false); drawButton(pG, false, false); drawButton(pH, false, false);
                 state_ = oldSt;
@@ -7553,7 +7747,11 @@ void Game::drawSettingsTab(float listTop, float listBottom, float m)
         case 41: drawPanelRow(pi, ru ? "Стиль оформления кнопок" : "Button Visual Style", BtnVisualStyleName(cfg_.btnVisualStyle, ru)); break;
         case 42: drawPanelRow(pi, ru ? "Пак иконок кнопок HUD" : "HUD Icon Pack", BtnIconPackName(cfg_.btnIconPack, ru)); break;
         case 43: drawPanelRow(pi, ru ? "Вид настроек" : "Settings Layout", cfg_.splitSettings ? (ru ? "Категории (2 кол.)" : "Split Categories") : (ru ? "Единый список" : "Single List")); break;
-        case 44: drawPanelRow(pi, ru ? "Плавная прокрутка меню" : "Smooth Menu Scroll", cfg_.smoothScroll ? (ru ? "Плавная" : "Smooth (Inertia)") : (ru ? "Как раньше" : "Classic")); break;
+        case 44: drawPanelRow(pi, ru ? "Плавная прокрутка меню" : "Smooth Menu Scroll", cfg_.smoothScroll ? (ru ? "Плавная" : "Smooth (Inertia)") : (ru ? "Классика" : "Classic")); break;
+        case 45: drawPanelRow(pi, ru ? "Фон иконок HUD" : "Icon Box Mode", BtnIconBoxName(cfg_.btnIconBoxMode, ru)); break;
+        case 46: { char bwLbl[16]; std::snprintf(bwLbl, sizeof(bwLbl), "%.0f%%", cfg_.btnScaleW * 100.0f); drawPanelRow(pi, ru ? "Ширина кнопок" : "Button Width", bwLbl); } break;
+        case 47: { char bhLbl[16]; std::snprintf(bhLbl, sizeof(bhLbl), "%.0f%%", cfg_.btnScaleH * 100.0f); drawPanelRow(pi, ru ? "Высота кнопок" : "Button Height", bhLbl); } break;
+        case 48: drawPanelRow(pi, ru ? "Сброс размеров кнопок" : "Reset Button Sizes", ru ? "100% / 100%" : "100% / 100%"); break;
         default: break;
         }
     }
@@ -7565,10 +7763,11 @@ void Game::drawSettingsTab(float listTop, float listBottom, float m)
         {
             State oldSt = state_;
             state_ = DRIVE;
-            float ph = std::min(46.0f * sc_, 44.0f * sc_);
+            float ph = std::min(56.0f * sc_, std::max(24.0f * sc_, 42.0f * sc_ * cfg_.btnScaleH));
             float maxRowW = panelW - 16.0f * sc_;
             float gap = 6.0f * sc_;
-            float pw = std::min(56.0f * sc_, std::max(36.0f * sc_, (maxRowW - gap * 4.0f) / 5.25f));
+            float maxPw = (maxRowW - gap * 4.0f) / 5.34f;
+            float pw = std::min(maxPw, std::max(28.0f * sc_, 50.0f * sc_ * cfg_.btnScaleW));
             float px0 = panelX + 8.0f * sc_;
             Btn pL{{px0, curY, pw, ph}, "<", B_LEFT, ST_DEFAULT};
             Btn pR{{px0 + (pw + gap), curY, pw, ph}, ">", B_RIGHT, ST_DEFAULT};
