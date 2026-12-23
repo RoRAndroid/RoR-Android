@@ -602,6 +602,7 @@ void Game::loadSettings()
             else if (k == "btnVisualStyle") cfg_.btnVisualStyle = std::min(4, std::max(0, std::atoi(v.c_str())));
             else if (k == "btnIconPack") cfg_.btnIconPack = std::min(4, std::max(0, std::atoi(v.c_str())));
             else if (k == "btnIconBoxMode") cfg_.btnIconBoxMode = std::min(2, std::max(0, std::atoi(v.c_str())));
+            else if (k == "btnIconLabels") cfg_.btnIconLabels = (std::atoi(v.c_str()) != 0);
             else if (k == "btnScaleW") cfg_.btnScaleW = std::min(1.60f, std::max(0.50f, (float)std::atof(v.c_str())));
             else if (k == "btnScaleH") cfg_.btnScaleH = std::min(1.60f, std::max(0.50f, (float)std::atof(v.c_str())));
             else if (k == "smoothScroll") cfg_.smoothScroll = (std::atoi(v.c_str()) != 0);
@@ -718,6 +719,7 @@ void Game::saveSettings() const
           << "btnVisualStyle=" << cfg_.btnVisualStyle << "\n"
           << "btnIconPack=" << cfg_.btnIconPack << "\n"
           << "btnIconBoxMode=" << cfg_.btnIconBoxMode << "\n"
+          << "btnIconLabels=" << (cfg_.btnIconLabels ? 1 : 0) << "\n"
           << "btnScaleW=" << cfg_.btnScaleW << "\n"
           << "btnScaleH=" << cfg_.btnScaleH << "\n"
           << "smoothScroll=" << (cfg_.smoothScroll ? 1 : 0) << "\n"
@@ -4292,7 +4294,7 @@ static std::vector<int> buildSettingsOrder(bool split, int cat)
 {
     static const std::vector<int> kCats[6] = {
         {16, 37, 38, 39, 40, 17, 18, 19, 20},
-        {6, 7, 41, 42, 45, 8, 46, 47, 48, 9, 10, 11},
+        {6, 7, 41, 42, 45, 49, 8, 46, 47, 48, 9, 10, 11},
         {4, 21, 22, 23, 14, 15, 36},
         {0, 1, 2, 3},
         {24, 25, 26, 27, 28, 29},
@@ -4895,7 +4897,7 @@ void Game::layout()
             {
                 btns_.push_back({{m, listTop, 110*sc_, 32*sc_}, TrStr(ru,"< BACK","< НАЗАД"), B_COL_BACK, ST_DEFAULT});
                 btns_.push_back({{W_ - m - 110*sc_, listTop, 110*sc_, 32*sc_}, TrStr(ru,"RESET","СБРОС"), B_COL_RESET, ST_DANGER});
-                float cTop = listTop + 38*sc_, maxScroll = std::max(0.f, 12.f*rowH + 74*sc_ - std::max(1.f, listBottom - cTop));
+                float cTop = listTop + 38*sc_, maxScroll = std::max(0.f, 13.f*rowH + 74*sc_ - std::max(1.f, listBottom - cTop));
                 scrollMax_ = maxScroll; scroll_ = std::min(std::max(scroll_, 0.f), maxScroll);
                 float swW = 72*sc_, hxW = 54*sc_, bh2 = 25*sc_, rx = W_ - m - swW - hxW - 14*sc_;
                 auto addCTog = [&](int i, int id, const std::string& l, int stl) {
@@ -4922,6 +4924,7 @@ void Game::layout()
                 addCTog(9, B_SET_BTN_STYLE, BtnVisualStyleName(cfg_.btnVisualStyle, ru), ST_ACCENT);
                 addCTog(10, B_SET_BTN_ICON, BtnIconPackName(cfg_.btnIconPack, ru), ST_ACCENT);
                 addCTog(11, B_SET_BTN_BOX, BtnIconBoxName(cfg_.btnIconBoxMode, ru), ST_ACCENT);
+                addCTog(12, B_SET_BTN_LABELS, cfg_.btnIconLabels ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"), ST_ACCENT);
             }
             else if (showSlowMoMenu_)
             {
@@ -5038,6 +5041,7 @@ void Game::layout()
                     case 43: addToggle(pi, B_SET_SPLIT_SET, cfg_.splitSettings ? (ru ? "КАТЕГОР." : "SPLIT") : (ru ? "СПИСОК" : "LIST"), ST_GEAR); break;
                     case 44: addToggle(pi, B_SET_SMOOTH_SCROLL, cfg_.smoothScroll ? (ru ? "ПЛАВНАЯ" : "SMOOTH") : (ru ? "КЛАССИКА" : "CLASSIC")); break;
                     case 45: addToggle(pi, B_SET_BTN_BOX, BtnIconBoxName(cfg_.btnIconBoxMode, ru)); break;
+                    case 49: addToggle(pi, B_SET_BTN_LABELS, cfg_.btnIconLabels ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF")); break;
                     case 46: addPair(pi, B_SET_SW_M, B_SET_SW_P); break;
                     case 47: addPair(pi, B_SET_SH_M, B_SET_SH_P); break;
                     case 48: addToggle(pi, B_SET_SWH_RST, ru ? "СБРОС 100%" : "RESET 100%", ST_GEAR); break;
@@ -5477,6 +5481,9 @@ void Game::buttonPressed(int id)
         saveSettings(); break;
     case B_SET_BTN_BOX:
         cfg_.btnIconBoxMode = (cfg_.btnIconBoxMode + 1) % 3;
+        saveSettings(); break;
+    case B_SET_BTN_LABELS:
+        cfg_.btnIconLabels = !cfg_.btnIconLabels;
         saveSettings(); break;
     case B_SET_SW_M:
         cfg_.btnScaleW = std::max(0.50f, std::round((cfg_.btnScaleW - 0.05f) * 20.0f) / 20.0f);
@@ -7550,10 +7557,23 @@ void Game::drawButton(const Btn& b, bool pressed, bool active)
     const ExtraIconIds eIds{B_HORN, B_MAP_TOG, B_SHIFT_UP, B_SHIFT_DN, B_PARK_TOG, B_CHAR_TOG, B_CLUTCH, B_CAM_CTR,
                             B_ADD_CAR, B_DEL_CAR, B_CTRL_TOG, B_CMD_TOG, B_ZOOMIN, B_ZOOMOUT, B_HUD_COMPACT, B_CHAR_JUMP,
                             B_ELEV_UP, B_ELEV_DN, B_RUD_L, B_RUD_R};
+    auto isFuncLabelBtn = [&](int id) {
+        switch (id) {
+        case B_MENU: case B_RESET: case B_RESET_POS: case B_CAM: case B_CAM_CTR:
+        case B_WIRE: case B_CHAR_TOG: case B_ADD_CAR: case B_DEL_CAR: case B_CTRL_TOG:
+        case B_MAP_TOG: case B_CMD_TOG: case B_SLOWMO_TOG: case B_GRAB: case B_PARK_TOG:
+        case B_CLUTCH: case B_SHIFT_UP: case B_SHIFT_DN: case B_CHAR_JUMP:
+        case B_ELEV_UP: case B_ELEV_DN: case B_RUD_L: case B_RUD_R: return true;
+        default: return false;
+        }
+    };
+    bool wantIconLbl = isDriveBtn && iPack > 0 && ((iPack == 2) || (cfg_.btnIconLabels && isFuncLabelBtn(b.id)));
     bool drewIcon = false;
     if (isDriveBtn && iPack > 0) {
-        float iconSz = (iPack == 2) ? (minDim * 0.48f) : (borderless ? (minDim * 0.86f) : (minDim * 0.74f));
-        float iconCy = (iPack == 2) ? (b.r.y + b.r.h * 0.35f) : cy;
+        bool shiftUpForLbl = wantIconLbl && !isGearBadge;
+        float iconSz = shiftUpForLbl ? (borderless ? (minDim * 0.58f) : (minDim * 0.50f))
+                                     : (borderless ? (minDim * 0.86f) : (minDim * 0.74f));
+        float iconCy = shiftUpForLbl ? (b.r.y + b.r.h * 0.36f) : cy;
         if (borderless && !isGearBadge) {
             float shOff = 2.0f * sc_;
             float shA = std::min(0.75f, fgA * 0.68f);
@@ -7566,23 +7586,25 @@ void Game::drawButton(const Btn& b, bool pressed, bool active)
         drewIcon = drawHudVectorIcon(uiVerts_, b.id, iPack, cx, iconCy, iconSz, sc_, ir, ig, ib, ia);
         if (!drewIcon)
             drewIcon = hasHornOrExtraIcon(uiVerts_, b.id, eIds, b.label, cx, iconCy, iconSz, sc_, ir, ig, ib, ia);
-        if (drewIcon && iPack != 2) return;
+        if (drewIcon && !wantIconLbl) return;
     }
 
     float ts = (b.label.size() == 1 ? 3.2f : (state_ == MENU ? 1.48f : 1.65f)) * sc_;
     if (state_ == DRIVE) ts *= std::min(1.25f, std::max(0.70f, cfg_.btnScale));
-    if (drewIcon && iPack == 2) ts = std::min(ts, std::max(0.70f * sc_, b.r.h * 0.020f));
+    if (drewIcon && wantIconLbl) ts = std::min(1.18f * sc_, std::max(0.64f * sc_, b.r.h * 0.021f));
     if (b.id >= B_TAB_VEH && b.id <= B_TAB_SET) ts = 1.40f * sc_;
     float maxHts = std::max(0.6f * sc_, (b.r.h - 8.0f * sc_) / 11.0f);
     if (ts > maxHts) ts = maxHts;
     float maxTextW = std::max(8.0f * sc_, b.r.w - textPadX * 1.15f);
+    if (useCircle && drewIcon && wantIconLbl) maxTextW = std::max(8.0f * sc_, b.r.w * 0.68f);
     float tw = textWidth(b.label, ts);
     if (tw > maxTextW && tw > 1.0f) ts *= maxTextW / tw;
     tw = textWidth(b.label, ts);
     float th = font_.ready() ? (8.2f * ts) : (8.0f * ts);
-    float ty = (drewIcon && iPack == 2) ? (b.r.y + b.r.h - th - 4.0f * sc_) : (b.r.y + (b.r.h - th) * 0.5f);
+    float ty = (drewIcon && wantIconLbl) ? (b.r.y + b.r.h - th - (useCircle ? 6.0f : 3.5f) * sc_) : (b.r.y + (b.r.h - th) * 0.5f);
     float tx = b.r.x + (b.r.w - tw) * 0.5f;
-    if (borderless && isGearBadge) text(tx + 1.8f * sc_, ty + 2.0f * sc_, b.label, ts, 0.0f, 0.0f, 0.0f, 0.65f);
+    if (borderless && (isGearBadge || (drewIcon && wantIconLbl)))
+        text(tx + 1.6f * sc_, ty + 1.8f * sc_, b.label, ts, 0.0f, 0.0f, 0.0f, 0.72f);
     text(tx, ty, b.label, ts, tr, tg, tb, fgA);
 }
 
@@ -7638,7 +7660,7 @@ void Game::drawSettingsTab(float listTop, float listBottom, float m)
         text(m + 120*sc_, listTop + 8*sc_,
              TrStr(ru, "Button Colors Customization", "Настройка цветов кнопок"),
              1.45f*sc_, 0.45f, 0.88f, 0.98f);
-        float cTop = listTop + 38*sc_, viewH = std::max(1.f, listBottom - cTop), contentH = 12.f*rowH + 74*sc_, maxScroll = std::max(0.f, contentH - viewH);
+        float cTop = listTop + 38*sc_, viewH = std::max(1.f, listBottom - cTop), contentH = 13.f*rowH + 74*sc_, maxScroll = std::max(0.f, contentH - viewH);
         scrollMax_ = maxScroll; scroll_ = std::min(std::max(scroll_, 0.f), maxScroll);
         drawRow(cTop, 0, ru ? "Общая цветовая тема" : "Color Theme", "");
         drawRow(cTop, 1, ru ? "Обычные (< >, MENU)" : "Default (< >, MENU)", "");
@@ -7652,8 +7674,9 @@ void Game::drawSettingsTab(float listTop, float listBottom, float m)
         drawRow(cTop, 9, ru ? "Стиль оформления кнопок" : "Button Visual Style", "");
         drawRow(cTop, 10, ru ? "Пак иконок кнопок HUD" : "HUD Icon Pack", "");
         drawRow(cTop, 11, ru ? "Фон иконок HUD" : "Icon Box Mode", "");
+        drawRow(cTop, 12, ru ? "Подписи под иконками" : "Icon Labels", "");
         {
-            float py = cTop + 12.f * rowH + 8 * sc_ - scroll_;
+            float py = cTop + 13.f * rowH + 8 * sc_ - scroll_;
             if (py >= cTop && py + 58 * sc_ <= listBottom) {
                 State oldSt = state_; state_ = DRIVE;
                 float ph = std::min(54.0f * sc_, std::max(26.0f * sc_, 44.0f * sc_ * cfg_.btnScaleH));
@@ -7844,6 +7867,7 @@ void Game::drawSettingsTab(float listTop, float listBottom, float m)
         case 43: drawPanelRow(pi, ru ? "Вид настроек" : "Settings Layout", cfg_.splitSettings ? (ru ? "Категории (2 кол.)" : "Split Categories") : (ru ? "Единый список" : "Single List")); break;
         case 44: drawPanelRow(pi, ru ? "Плавная прокрутка меню" : "Smooth Menu Scroll", cfg_.smoothScroll ? (ru ? "Плавная" : "Smooth (Inertia)") : (ru ? "Классика" : "Classic")); break;
         case 45: drawPanelRow(pi, ru ? "Фон иконок HUD" : "Icon Box Mode", BtnIconBoxName(cfg_.btnIconBoxMode, ru)); break;
+        case 49: drawPanelRow(pi, ru ? "Подписи под иконками" : "Icon Labels", cfg_.btnIconLabels ? (ru ? "Вкл" : "On") : (ru ? "Выкл" : "Off")); break;
         case 46: { char bwLbl[16]; std::snprintf(bwLbl, sizeof(bwLbl), "%.0f%%", cfg_.btnScaleW * 100.0f); drawPanelRow(pi, ru ? "Ширина кнопок" : "Button Width", bwLbl); } break;
         case 47: { char bhLbl[16]; std::snprintf(bhLbl, sizeof(bhLbl), "%.0f%%", cfg_.btnScaleH * 100.0f); drawPanelRow(pi, ru ? "Высота кнопок" : "Button Height", bhLbl); } break;
         case 48: drawPanelRow(pi, ru ? "Сброс размеров кнопок" : "Reset Button Sizes", ru ? "100% / 100%" : "100% / 100%"); break;

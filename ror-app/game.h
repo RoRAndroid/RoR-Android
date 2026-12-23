@@ -148,7 +148,7 @@ private:
         B_REP_FWD, B_REP_BACK, B_REP_LEFT, B_REP_RIGHT, B_REP_UP, B_REP_DN, B_REP_ROT_L, B_REP_ROT_R, B_REP_SNAP, B_REP_SPD, B_REP_SOFT, B_REP_LIVE, B_REP_DONE,
         B_SET_STEER_PRESET, B_SET_STEER_SPD_M, B_SET_STEER_SPD_P,
         B_SET_STEER_RET_M, B_SET_STEER_RET_P, B_SET_STEER_SENS_M, B_SET_STEER_SENS_P,
-        B_SET_BTN_STYLE, B_SET_BTN_ICON, B_SET_BTN_BOX,
+        B_SET_BTN_STYLE, B_SET_BTN_ICON, B_SET_BTN_BOX, B_SET_BTN_LABELS,
         B_SET_SW_M, B_SET_SW_P, B_SET_SH_M, B_SET_SH_P, B_SET_SWH_RST,
         B_SET_SMOOTH_SCROLL, B_SET_SPLIT_SET,
         B_SET_CAT_BASE = 1380,
@@ -192,6 +192,7 @@ private:
         int btnVisualStyle = 0; // 0=CLASSIC, 1=ROUNDED, 2=OUTLINE, 3=GLASS, 4=TECH
         int btnIconPack = 0;    // 0=TEXT, 1=ICONS, 2=ICON+TEXT, 3=RALLY, 4=CIRCLE
         int btnIconBoxMode = 1; // 0=BOXES, 1=AUTO(no box for VECTOR/RALLY), 2=NO BOX
+        bool btnIconLabels = true;
         float btnScaleW = 1.0f; // 0.50..1.60
         float btnScaleH = 1.0f; // 0.50..1.60
         bool smoothScroll = true;
