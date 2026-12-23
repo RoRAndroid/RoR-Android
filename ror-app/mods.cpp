@@ -203,34 +203,76 @@ void CollectZipFilesByExt(const std::string& zipPath, const std::string& ext, st
     std::lock_guard<std::mutex> lk(g_zipCache.mtx);
     ZipSlot* slot = g_zipCache.ensureOpen(zipPath);
     if (!slot) return;
+    std::vector<std::pair<std::string, mz_uint>> matches;
     for (const auto& kv : slot->byPath)
+        if (EndsWith(kv.first, ext)) matches.emplace_back(kv.first, kv.second);
+    std::sort(matches.begin(), matches.end(), [](const auto& a, const auto& b){ return a.first < b.first; });
+    for (const auto& kv : matches)
     {
-        if (!EndsWith(kv.first, ext)) continue;
         size_t sz = 0;
         void* p = mz_zip_reader_extract_to_heap(&slot->zip, kv.second, &sz, 0);
         if (p) { outScripts.emplace_back((const char*)p, sz); mz_free(p); }
     }
 }
 
+bool FindFileCaseInsensitiveRec(const std::string& dir, const std::string& targetBase, int depth, std::string& outPath)
+{
+    if (depth > 4) return false;
+    DIR* d = opendir(dir.c_str());
+    if (!d) return false;
+    std::vector<std::string> subdirs;
+    while (dirent* de = readdir(d))
+    {
+        std::string n = de->d_name;
+        if (n == "." || n == "..") continue;
+        std::string full = dir + "/" + n;
+        struct stat st;
+        if (stat(full.c_str(), &st) != 0) continue;
+        if (S_ISDIR(st.st_mode)) { subdirs.push_back(full); continue; }
+        if (Lower(n) == targetBase) { outPath = full; closedir(d); return true; }
+    }
+    closedir(d);
+    std::sort(subdirs.begin(), subdirs.end());
+    for (const auto& sd : subdirs)
+        if (FindFileCaseInsensitiveRec(sd, targetBase, depth + 1, outPath)) return true;
+    return false;
+}
+
 bool ReadFromDiskDir(const std::string& dir, const std::string& assetName, std::string& outData)
 {
-    std::string cand = dir.empty() ? assetName : (dir + "/" + assetName);
+    std::string normAsset = assetName;
+    for (char& c : normAsset) if (c == '\\') c = '/';
+    std::string cand = dir.empty() ? normAsset : (dir + "/" + normAsset);
     std::ifstream f(cand, std::ios::binary);
     if (!f && !dir.empty())
     {
-        std::string targetBase = Lower(BaseName(assetName));
-        DIR* d = opendir(dir.c_str());
-        if (d)
+        // Try case-insensitive component-by-component walk first, then recursive basename search
+        std::string cur = dir;
+        bool ok = true;
+        size_t p0 = 0;
+        while (p0 < normAsset.size())
         {
+            while (p0 < normAsset.size() && normAsset[p0] == '/') p0++;
+            if (p0 >= normAsset.size()) break;
+            size_t p1 = normAsset.find('/', p0);
+            if (p1 == std::string::npos) p1 = normAsset.size();
+            std::string seg = Lower(normAsset.substr(p0, p1 - p0));
+            p0 = p1;
+            DIR* d = opendir(cur.c_str());
+            if (!d) { ok = false; break; }
+            std::string found;
             while (dirent* de = readdir(d))
-            {
-                if (Lower(de->d_name) == targetBase)
-                {
-                    f.open(dir + "/" + de->d_name, std::ios::binary);
-                    break;
-                }
-            }
+                if (Lower(de->d_name) == seg) { found = de->d_name; break; }
             closedir(d);
+            if (found.empty()) { ok = false; break; }
+            cur += "/" + found;
+        }
+        if (ok && cur != dir) f.open(cur, std::ios::binary);
+        if (!f)
+        {
+            std::string foundPath;
+            if (FindFileCaseInsensitiveRec(dir, Lower(BaseName(normAsset)), 0, foundPath))
+                f.open(foundPath, std::ios::binary);
         }
     }
     if (!f) return false;
@@ -239,18 +281,35 @@ bool ReadFromDiskDir(const std::string& dir, const std::string& assetName, std::
     return !outData.empty();
 }
 
-void CollectDirFilesByExt(const std::string& dir, const std::string& ext, std::vector<std::string>& outScripts)
+void CollectDirFilesByExtRec(const std::string& dir, const std::string& ext, int depth, std::vector<std::string>& outPaths)
 {
-    std::string dpath = dir.empty() ? "." : dir;
-    DIR* d = opendir(dpath.c_str());
+    if (depth > 4) return;
+    DIR* d = opendir(dir.c_str());
     if (!d) return;
     while (dirent* de = readdir(d))
     {
-        if (!EndsWith(Lower(de->d_name), ext)) continue;
-        std::ifstream f(dpath + "/" + de->d_name, std::ios::binary);
-        if (f) { std::stringstream ss; ss << f.rdbuf(); outScripts.push_back(ss.str()); }
+        std::string n = de->d_name;
+        if (n == "." || n == "..") continue;
+        std::string full = dir + "/" + n;
+        struct stat st;
+        if (stat(full.c_str(), &st) != 0) continue;
+        if (S_ISDIR(st.st_mode)) CollectDirFilesByExtRec(full, ext, depth + 1, outPaths);
+        else if (EndsWith(Lower(n), ext)) outPaths.push_back(full);
     }
     closedir(d);
+}
+
+void CollectDirFilesByExt(const std::string& dir, const std::string& ext, std::vector<std::string>& outScripts)
+{
+    std::string dpath = dir.empty() ? "." : dir;
+    std::vector<std::string> paths;
+    CollectDirFilesByExtRec(dpath, ext, 0, paths);
+    std::sort(paths.begin(), paths.end());
+    for (const auto& fp : paths)
+    {
+        std::ifstream f(fp, std::ios::binary);
+        if (f) { std::stringstream ss; ss << f.rdbuf(); outScripts.push_back(ss.str()); }
+    }
 }
 
 bool ReadBuiltinFile(const std::string& relPath, std::string& outData)
@@ -285,6 +344,7 @@ bool ReadBuiltinAssetByName(const std::string& assetName, std::string& outData)
     std::string lbn = Lower(bn);
     static const char* prefixes[] = {
         "ror_res/", "ror_res/meshes/", "ror_res/textures/", "ror_res/materials/",
+        "ror_res/managed_materials/", "ror_res/managed_materials/texture/",
         "ror_res/paged/", "ror_res/icons/", "ror_res/dashboards/", "ror_res/config/", "ror_res/airfoils/"
     };
     for (const char* p : prefixes)
@@ -1233,7 +1293,20 @@ void ReadModMaterials(const ModEntry& e, std::vector<std::string>& outScripts)
         if (!loaded.insert(Lower(rel)).second) return;
         std::string txt; if (ReadBuiltinFile(rel, txt)) outScripts.push_back(std::move(txt));
     };
-    static const char* bm[] = {"ror_res/materials/ror.material","ror_res/materials/general.material","ror_res/materials/runway.material","ror_res/materials/eurosigns.material","ror_res/materials/trafficlights.material","ror_res/managed_materials/texture/texture_manager.material"};
+    static const char* bm[] = {
+        "ror_res/managed_materials/managed_mats.material",
+        "ror_res/managed_materials/managed_mats_vehicles.material",
+        "ror_res/managed_materials/managed_mats_vehicles_nicemetal.material",
+        "ror_res/managed_materials/managed_mats_vehicles_transparent.material",
+        "ror_res/managed_materials/managed_mats_vehicles_transparent_nicemetal.material",
+        "ror_res/managed_materials/managed_submesh.material",
+        "ror_res/managed_materials/texture/texture_manager.material",
+        "ror_res/materials/ror.material",
+        "ror_res/materials/general.material",
+        "ror_res/materials/runway.material",
+        "ror_res/materials/eurosigns.material",
+        "ror_res/materials/trafficlights.material"
+    };
     for (const char* p : bm) addB(p);
     static const char* bDirs[] = {"ror_res/materials","ror_res/managed_materials","ror_res/managed_materials/texture","ror_res/managed_materials/flexmesh","ror_res/managed_materials/mesh"};
 #ifdef __ANDROID__

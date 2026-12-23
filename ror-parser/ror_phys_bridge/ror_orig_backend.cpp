@@ -286,7 +286,10 @@ static void PopulateGroundModels(RoR::Collisions& col) {
     if (gms.count("gravel"))   col.defaultgroundgm = &gms["gravel"];
 }
 
+static std::vector<RoR::ground_model_t*> g_tfGmPtrs;
+
 void ClearTerrain() {
+    g_tfGmPtrs.clear();
     g_col.reset();
     g_wave.reset();
     if (g_terrain) {
@@ -327,12 +330,47 @@ void SyncTerrain(const mini::TerrainField* tf) {
     g_col = std::make_unique<RoR::Collisions>(Ogre::Vector3(wx, wy, wz));
     PopulateGroundModels(*g_col);
 
+    // Register terrain-loaded ground models (ground_models.cfg / .odef frictionconfig)
+    g_tfGmPtrs.clear();
+    if (g_tf && !g_tf->groundModels.empty() && g_tf->groundModels.size() == g_tf->groundModelNames.size()) {
+        auto& gmMap = *g_col->getGroundModels();
+        g_tfGmPtrs.resize(g_tf->groundModels.size(), g_col->defaultgm);
+        for (size_t gi = 0; gi < g_tf->groundModels.size(); gi++) {
+            const std::string& nm = g_tf->groundModelNames[gi];
+            const mini::GroundModel& src = g_tf->groundModels[gi];
+            if (nm.empty()) continue;
+            auto it = gmMap.find(nm);
+            if (it == gmMap.end()) {
+                RoR::ground_model_t gm;
+                std::memset(&gm, 0, sizeof(gm));
+                std::strncpy(gm.name, nm.c_str(), sizeof(gm.name) - 1);
+                gm.fx_type = RoR::Collisions::FX_HARD;
+                if (nm.find("grass") != std::string::npos || nm.find("gravel") != std::string::npos ||
+                    nm.find("dirt") != std::string::npos || nm.find("sand") != std::string::npos ||
+                    nm.find("mud") != std::string::npos) gm.fx_type = RoR::Collisions::FX_DUSTY;
+                else if (nm.find("snow") != std::string::npos) gm.fx_type = RoR::Collisions::FX_CLUMPY;
+                else if (nm.find("ice") != std::string::npos || nm.find("water") != std::string::npos) gm.fx_type = RoR::Collisions::FX_NONE;
+                gm.va = src.va; gm.ms = src.ms; gm.mc = src.mc; gm.t2 = src.t2; gm.vs = src.vs;
+                gm.alpha = src.alpha; gm.strength = src.strength; gm.solid_ground_level = src.solid_ground_level;
+                gm.fluid_density = src.fluid_density; gm.flow_consistency_index = src.flow_consistency_index;
+                gm.flow_behavior_index = src.flow_behavior_index; gm.drag_anisotropy = src.drag_anisotropy;
+                gm.fx_particle_amount = 20.0f; gm.fx_particle_min_velo = 5.0f; gm.fx_particle_max_velo = 99999.0f;
+                gm.fx_particle_fade = -1.0f; gm.fx_particle_timedelta = 1.0f; gm.fx_particle_velo_factor = 0.7f;
+                gm.fx_colour = Ogre::ColourValue(0.8f, 0.7f, 0.5f, 1.0f);
+                gmMap[nm] = gm;
+                it = gmMap.find(nm);
+            }
+            g_tfGmPtrs[gi] = &it->second;
+        }
+    }
+
     size_t added = 0;
     if (g_tf && totalTris > 0) {
         for (const auto& t : g_tf->colTris) {
             Ogre::Vector3 a(t.a.x, t.a.y, t.a.z), b(t.b.x, t.b.y, t.b.z), c(t.c.x, t.c.y, t.c.z);
             if ((b - a).crossProduct(c - a).squaredLength() < 1e-10f) continue;
-            g_col->addCollisionTri(a, b, c, g_col->defaultgm);
+            RoR::ground_model_t* gm = (t.gmIdx < g_tfGmPtrs.size() && g_tfGmPtrs[t.gmIdx]) ? g_tfGmPtrs[t.gmIdx] : g_col->defaultgm;
+            g_col->addCollisionTri(a, b, c, gm);
             added++;
         }
     }
@@ -348,7 +386,7 @@ void SyncTerrain(const mini::TerrainField* tf) {
     g_terrain->m_collisions = g_col.get();
     g_terrain->m_wavefield = g_wave.get();
     g_terrain->m_water_height = waterLvl;
-    g_terrain->m_cur_gravity = DEFAULT_GRAVITY;
+    g_terrain->m_cur_gravity = (g_tf && std::isfinite(g_tf->gravity) && std::fabs(g_tf->gravity) > 0.01f) ? g_tf->gravity : DEFAULT_GRAVITY;
     ROR_LOGI("SyncTerrain DONE: added=%zu/%zu water=%.2f", added, totalTris, waterLvl);
 }
 
@@ -1205,6 +1243,18 @@ extern "C" void ror_fast_normal(float x, float z, float* out3) {
     float y = 0.0f; mini::V3 n{0, 1, 0};
     ror_orig::g_tf->sample(x, z, y, n);
     out3[0] = n.x; out3[1] = n.y; out3[2] = n.z;
+}
+extern "C" void* ror_fast_ground_model(float x, float z) {
+    if (!ror_orig::g_col) return nullptr;
+    const mini::TerrainField* tf = ror_orig::g_tf;
+    if (tf && tf->active && tf->landuseW > 0 && tf->landuseH > 0 && !tf->landuseIdx.empty() && !ror_orig::g_tfGmPtrs.empty()) {
+        int ix = std::max(0, std::min(tf->landuseW - 1, (int)(x / std::fmax(1.0f, tf->worldX) * (float)tf->landuseW)));
+        int iz = std::max(0, std::min(tf->landuseH - 1, (int)(z / std::fmax(1.0f, tf->worldZ) * (float)tf->landuseH)));
+        uint8_t gi = tf->landuseIdx[(size_t)iz * (size_t)tf->landuseW + (size_t)ix];
+        if (gi < ror_orig::g_tfGmPtrs.size() && ror_orig::g_tfGmPtrs[gi])
+            return ror_orig::g_tfGmPtrs[gi];
+    }
+    return ror_orig::g_col->defaultgroundgm;
 }
 float Terrain::getHeightAt(float x, float z) {
     return ror_fast_height(x, z);

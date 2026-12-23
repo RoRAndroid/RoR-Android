@@ -329,6 +329,11 @@ private:
     void updateRenderdashFBO(Actor& a);
     void updateVideoCamerasFBO(Actor& a);
     void stepAndDrawParticles(double dt);
+    struct SkyState;
+    void drawTerrainLights(const SkyState& sky);
+    void spawnPredefinedMapActors();
+    void updateTerrainEventBoxes();
+    const rorterr::TerrainLocalizer* nearestLocalizer(int type, float x, float z) const;
     void drawTuneOverlay();
     void drawRadialMenu();
     void triggerRadialItem(int menuId, int sector);
@@ -457,6 +462,10 @@ private:
     int selectedMapIdx_ = -1; // -1 = Flat Arena, >=0 = index in scan_.terrains
     sound::SoundEngine sound_;
     rorterr::LoadedTerrain terrain_;
+    int lastEventBoxIdx_ = -1;
+    float terrEmitAccum_ = 0.0f;
+    bool hasSpawnOv_ = false;
+    float spawnOvX_ = 0.0f, spawnOvY_ = -1e9f, spawnOvZ_ = 0.0f, spawnOvYaw_ = 0.0f;
     bool terrainDirty_ = false;
     std::atomic<bool> mapLoading_{false};
     std::atomic<bool> mapLoadDone_{false};

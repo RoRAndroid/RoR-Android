@@ -39,7 +39,8 @@ file(READ ${ROR_MAIN}/physics/collision/Collisions.cpp _COL_CPP)
 string(REPLACE "bool Collisions::nodeCollision(node_t *node, float dt)\n{\n    // find the correct cell" "bool Collisions::nodeCollision(node_t *node, float dt)\n{\n    if (m_collision_tris.empty() && m_collision_boxes.empty()) return false;\n    // find the correct cell" _COL_CPP "${_COL_CPP}")
 string(REPLACE "Real v = App::GetGameContext()->GetTerrain()->getHeightAt(node->AbsPosition.x, node->AbsPosition.z);" "Real v = ror_fast_height(node->AbsPosition.x, node->AbsPosition.z);" _COL_CPP "${_COL_CPP}")
 string(REPLACE "Ogre::Vector3 normal = App::GetGameContext()->GetTerrain()->GetNormalAt(node->AbsPosition.x, v, node->AbsPosition.z);" "float _fn[3]; ror_fast_normal(node->AbsPosition.x, node->AbsPosition.z, _fn); Ogre::Vector3 normal(_fn[0], _fn[1], _fn[2]);" _COL_CPP "${_COL_CPP}")
-file(WRITE ${CMAKE_BINARY_DIR}/gen_col/Collisions.cpp "extern \"C\" { float ror_fast_height(float x, float z); void ror_fast_normal(float x, float z, float* out3); }\n${_COL_CPP}")
+string(REPLACE "ground_model_t* ogm = landuse ? landuse->getGroundModelAt(node->AbsPosition.x, node->AbsPosition.z) : nullptr;\n        // when landuse fails or we don't have it, use the default value\n        if (!ogm) ogm = defaultgroundgm;" "ground_model_t* ogm = static_cast<ground_model_t*>(ror_fast_ground_model(node->AbsPosition.x, node->AbsPosition.z));\n        if (!ogm) ogm = defaultgroundgm;" _COL_CPP "${_COL_CPP}")
+file(WRITE ${CMAKE_BINARY_DIR}/gen_col/Collisions.cpp "extern \"C\" { float ror_fast_height(float x, float z); void ror_fast_normal(float x, float z, float* out3); void* ror_fast_ground_model(float x, float z); }\n${_COL_CPP}")
 
 
 # Build-local ActorSpawner.h: zero-initialize uninitialized airplane/wing/material flags

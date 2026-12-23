@@ -64,6 +64,7 @@ struct ColTri
 {
     V3 a, b, c, n;
     float minX, maxX, minY, maxY, minZ, maxZ;
+    uint8_t gmIdx = 0;
 };
 
 static inline V3 closestPointTri(V3 p, V3 a, V3 b, V3 c)
@@ -112,10 +113,12 @@ struct TerrainField
     bool active = false;
     int gridW = 0, gridH = 0;
     float worldX = 2000.0f, worldZ = 2000.0f;
+    float gravity = -9.81f;
     bool hasWater = false;
     float waterY = 0.0f;
     std::vector<float> heights;
     std::vector<GroundModel> groundModels;
+    std::vector<std::string> groundModelNames;
     int landuseW = 0, landuseH = 0;
     std::vector<uint8_t> landuseIdx;
 

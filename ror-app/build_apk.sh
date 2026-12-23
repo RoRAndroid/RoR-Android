@@ -77,10 +77,12 @@ for mt in "$ROR_SRC/resources/sounds/main_menu_tune.wav" "$ROR_SRC/resources/mai
   if [ -f "$mt" ]; then cp "$mt" "$WORK/assets/sounds/main_menu_tune.wav"; break; fi
 done
 
-mkdir -p "$WORK/assets/ror_res/materials" "$WORK/assets/ror_res/meshes" "$WORK/assets/ror_res/textures" \
+mkdir -p "$WORK/assets/ror_res/materials" "$WORK/assets/ror_res/managed_materials" "$WORK/assets/ror_res/managed_materials/texture" "$WORK/assets/ror_res/meshes" "$WORK/assets/ror_res/textures" \
          "$WORK/assets/ror_res/wallpapers" "$WORK/assets/ror_res/dashboards" "$WORK/assets/ror_res/icons" \
          "$WORK/assets/ror_res/paged" "$WORK/assets/ror_res/config" "$WORK/assets/ror_res/fonts" "$WORK/assets/ror_res/airfoils"
 cp "$ROR_SRC/resources/materials/"*.material "$WORK/assets/ror_res/materials/" 2>/dev/null || true
+cp "$ROR_SRC/resources/managed_materials/"*.material "$WORK/assets/ror_res/managed_materials/" 2>/dev/null || true
+cp "$ROR_SRC/resources/managed_materials/texture/"*.material "$WORK/assets/ror_res/managed_materials/texture/" 2>/dev/null || true
 cp "$ROR_SRC/resources/meshes/"*.mesh "$WORK/assets/ror_res/meshes/" 2>/dev/null || true
 cp "$ROR_SRC/resources/meshes/"*.skeleton "$WORK/assets/ror_res/meshes/" 2>/dev/null || true
 cp "$ROR_SRC/resources/meshes/"*.odef "$WORK/assets/ror_res/meshes/" 2>/dev/null || true

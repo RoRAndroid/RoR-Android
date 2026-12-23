@@ -463,7 +463,12 @@ inline void ParseOgreMaterialScript(const std::string& script, std::map<std::str
             uEnv = (curUnit.find("env")!=std::string::npos || curUnit.find("cube")!=std::string::npos);
             uSpec = (curUnit.find("spec")!=std::string::npos);
             uNonDiff = uEnv || uSpec || curUnit.find("norm")!=std::string::npos || curUnit.find("bump")!=std::string::npos || curUnit.find("aomap")!=std::string::npos || curUnit=="ao";
-        } else if (kw == "texture_alias" && toks.size() >= 2) curAlias = LowerStr(toks[1]);
+        } else if (kw == "texture_alias" && toks.size() >= 2) {
+            curAlias = LowerStr(toks[1]);
+            if (curAlias.find("env")!=std::string::npos || curAlias.find("cube")!=std::string::npos) { uEnv = uNonDiff = true; }
+            else if (curAlias.find("spec")!=std::string::npos) { uSpec = uNonDiff = true; }
+            else if (curAlias.find("norm")!=std::string::npos || curAlias.find("bump")!=std::string::npos || curAlias.find("aomap")!=std::string::npos || curAlias=="ao" || curAlias.find("height")!=std::string::npos) { uNonDiff = true; }
+        }
         else if (kw == "cubic_texture" || kw == "env_map") { uEnv = uNonDiff = true; cur.hasEnvMap = true; }
         else if (kw == "scroll_anim" && toks.size() >= 3 && !uNonDiff) { cur.scrollU = (float)std::atof(toks[1].c_str()); cur.scrollV = (float)std::atof(toks[2].c_str()); }
         else if (kw == "texture" && toks.size() >= 2) {
@@ -539,6 +544,7 @@ inline void ResolveMaterialNode(std::map<std::string, MaterialInfo>& mats, std::
         if (pit != mats.end()) {
             ResolveMaterialNode(mats, st, pk, dep + 1);
             const MaterialInfo& p = pit->second;
+            for (const auto& pak : p.aliases) if (m.aliases.find(pak.first) == m.aliases.end()) m.aliases[pak.first] = pak.second;
             if (!m.hasOwnDiffuseTex && m.diffuseTex.empty()) { m.diffuseTex = p.diffuseTex; m.diffuseTexOn = p.diffuseTexOn; }
             if (m.diffuseAlias.empty()) m.diffuseAlias = p.diffuseAlias;
             if (!m.hasOwnSpecTex && m.specTex.empty()) m.specTex = p.specTex;

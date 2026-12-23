@@ -61,7 +61,72 @@ struct StaticObjectInst
     int protoIdx = -1;
     float cx = 0, cy = 0, cz = 0;
     float boundR = 25.0f;
+    float tintR = 1.0f, tintG = 1.0f, tintB = 1.0f;
     float modelMat[16];
+};
+
+struct TerrainLight
+{
+    bool isSpot = false;
+    float x = 0, y = 0, z = 0;
+    float dx = 0, dy = -1, dz = 0;
+    float r = 1, g = 1, b = 1;
+    float range = 10.0f;
+    float innerDeg = 20.0f, outerDeg = 40.0f;
+};
+
+struct TerrainEmitter
+{
+    float x = 0, y = 0, z = 0;
+    float scale = 1.0f;
+    std::string instanceName, templateName;
+};
+
+struct TerrainSound
+{
+    float x = 0, y = 0, z = 0;
+    std::string name;
+};
+
+struct TerrainLocalizer
+{
+    int type = 0; // 0=VOR, 1=NDB, 2=V, 3=H
+    float x = 0, y = 0, z = 0;
+    float fx = 0, fy = 0, fz = 1;
+};
+
+struct TerrainEventBox
+{
+    std::string eventName, instanceName, reverbPreset;
+    int filter = 0;
+    float x = 0, y = 0, z = 0;
+    float minX = 0, maxX = 0, minY = 0, maxY = 0, minZ = 0, maxZ = 0;
+    bool virt = true;
+};
+
+struct TerrainAnimRef
+{
+    int instIdx = -1;
+    float speedMin = 1.0f, speedMax = 1.0f;
+    std::string animName;
+};
+
+struct TerrainTexPrint
+{
+    int instIdx = -1;
+    float x = 0, y = 0, w = 1, h = 1;
+    float r = 1, g = 1, b = 1, a = 1;
+    char option = 'l';
+    int fontSize = 24, fontDpi = 96;
+    std::string fontName, text;
+};
+
+struct PredefinedActor
+{
+    int type = 0; // 0=truck, 1=truck2, 2=load, 3=machine, 4=boat
+    float x = 0, y = 0, z = 0;
+    float yawDeg = 0.0f;
+    std::string filename;
 };
 
 struct Telepoint
@@ -85,6 +150,8 @@ struct LoadedTerrain
     float startX = 0.0f, startY = 0.5f, startZ = 0.0f;
     float startYaw = 0.0f;
     float waterBottomY = -100.0f;
+    float ambR = 1.0f, ambG = 1.0f, ambB = 1.0f;
+    bool hasCustomAmbient = false;
     mini::TerrainField field;
 
     unsigned vbo = 0, ibo = 0;
@@ -105,6 +172,14 @@ struct LoadedTerrain
     std::vector<StaticObjectInst> objects;
     std::vector<Telepoint> telepoints;
     std::vector<RaceDef> races;
+    std::vector<TerrainLight> lights;
+    std::vector<TerrainEmitter> emitters;
+    std::vector<TerrainSound> objSounds;
+    std::vector<TerrainLocalizer> localizers;
+    std::vector<TerrainEventBox> eventBoxes;
+    std::vector<TerrainAnimRef> anims;
+    std::vector<TerrainTexPrint> texPrints;
+    std::vector<PredefinedActor> predefinedActors;
 
     void destroyGL()
     {
@@ -127,6 +202,14 @@ struct LoadedTerrain
         texIds.clear();
         protos.clear();
         objects.clear();
+        lights.clear();
+        emitters.clear();
+        objSounds.clear();
+        localizers.clear();
+        eventBoxes.clear();
+        anims.clear();
+        texPrints.clear();
+        predefinedActors.clear();
         idxCount = 0;
     }
 };
@@ -174,12 +257,23 @@ struct PreparedTerrain
     std::vector<uint8_t> surveyRgba;
     bool hasCustomTex = false;
 
+    std::map<std::string, mini::GroundModel> gmDict;
+    float ambR = 1.0f, ambG = 1.0f, ambB = 1.0f;
+    bool hasCustomAmbient = false;
     int dbgMatsLoaded = 0, dbgTexOk = 0, dbgTexFail = 0;
     std::vector<Tex> texList;
     std::vector<Proto> protos;
     std::vector<StaticObjectInst> objects;
     std::vector<Telepoint> telepoints;
     std::vector<RaceDef> races;
+    std::vector<TerrainLight> lights;
+    std::vector<TerrainEmitter> emitters;
+    std::vector<TerrainSound> objSounds;
+    std::vector<TerrainLocalizer> localizers;
+    std::vector<TerrainEventBox> eventBoxes;
+    std::vector<TerrainAnimRef> anims;
+    std::vector<TerrainTexPrint> texPrints;
+    std::vector<PredefinedActor> predefinedActors;
 };
 
 inline std::vector<std::string> SplitCSV(const std::string& s)
@@ -430,7 +524,29 @@ inline int ResolveMapMaterialCPU(const ModEntry& e, const std::string& baseDir, 
     return idx;
 }
 
-inline void PushColTriangle(mini::TerrainField& tf, mini::V3 p0, mini::V3 p1, mini::V3 p2)
+inline void ParseGroundModelsTxt(const std::string& txt, std::map<std::string, mini::GroundModel>& outMap);
+
+inline uint8_t EnsureFieldGroundModel(PreparedTerrain& out, const std::string& rawName, const char* fallback = "concrete")
+{
+    std::string nm = tex::LowerStr(tex::TrimStr(rawName.empty() ? fallback : rawName));
+    if (nm.empty()) nm = fallback;
+    for (size_t i = 0; i < out.field.groundModelNames.size(); i++)
+        if (out.field.groundModelNames[i] == nm) return (uint8_t)i;
+    auto it = out.gmDict.find(nm);
+    if (it == out.gmDict.end()) it = out.gmDict.find(fallback);
+    if (it == out.gmDict.end()) it = out.gmDict.find("concrete");
+    if (it == out.gmDict.end()) it = out.gmDict.begin();
+    mini::GroundModel gm = (it != out.gmDict.end()) ? it->second : mini::GroundModel{};
+    if (out.field.groundModels.size() < 250)
+    {
+        out.field.groundModels.push_back(gm);
+        out.field.groundModelNames.push_back(nm);
+        return (uint8_t)(out.field.groundModels.size() - 1);
+    }
+    return 0;
+}
+
+inline void PushColTriangle(mini::TerrainField& tf, mini::V3 p0, mini::V3 p1, mini::V3 p2, uint8_t gmIdx = 0)
 {
     if (!std::isfinite(p0.x) || !std::isfinite(p0.y) || !std::isfinite(p0.z) ||
         !std::isfinite(p1.x) || !std::isfinite(p1.y) || !std::isfinite(p1.z) ||
@@ -439,7 +555,7 @@ inline void PushColTriangle(mini::TerrainField& tf, mini::V3 p0, mini::V3 p1, mi
     mini::V3 n = mini::norm(mini::cross(p1 - p0, p2 - p0));
     if (mini::dot(n, n) < 0.5f) return;
     mini::ColTri ct;
-    ct.a = p0; ct.b = p1; ct.c = p2; ct.n = n;
+    ct.a = p0; ct.b = p1; ct.c = p2; ct.n = n; ct.gmIdx = gmIdx;
     ct.minX = std::fmin(p0.x, std::fmin(p1.x, p2.x)); ct.maxX = std::fmax(p0.x, std::fmax(p1.x, p2.x));
     ct.minY = std::fmin(p0.y, std::fmin(p1.y, p2.y)); ct.maxY = std::fmax(p0.y, std::fmax(p1.y, p2.y));
     ct.minZ = std::fmin(p0.z, std::fmin(p1.z, p2.z)); ct.maxZ = std::fmax(p0.z, std::fmax(p1.z, p2.z));
@@ -470,6 +586,7 @@ struct ProcRoadObj
 {
     bool collision = true;
     std::string customMat;
+    std::string customGroundModel;
     std::vector<ProcRoadPt> pts;
 };
 
@@ -484,6 +601,7 @@ inline void BuildProceduralRoadsCPU(const ModEntry& e, const std::string& baseDi
     for (const ProcRoadObj& ro : roads)
     {
         if (ro.pts.size() < 2) continue;
+        uint8_t roadGmIdx = EnsureFieldGroundModel(out, ro.customGroundModel.empty() ? "asphalt" : ro.customGroundModel, "asphalt");
         int texIdx = -1;
         if (!ro.customMat.empty())
         {
@@ -605,7 +723,7 @@ inline void BuildProceduralRoadsCPU(const ModEntry& e, const std::string& baseDi
             auto pushT = [&](uint32_t a, uint32_t b, uint32_t c) {
                 tris.push_back(a); tris.push_back(b); tris.push_back(c);
                 if (ro.collision && out.field.colTris.size() < 1200000)
-                    PushColTriangle(out.field, verts[a].p, verts[b].p, verts[c].p);
+                    PushColTriangle(out.field, verts[a].p, verts[b].p, verts[c].p, roadGmIdx);
             };
             if (flip) { pushT(base, base+1, base+3); pushT(base+1, base+2, base+3); }
             else      { pushT(base, base+1, base+2); pushT(base, base+2, base+3); }
@@ -791,7 +909,12 @@ inline void LoadTerrainObjectsCPU(const ModEntry& e, const std::string& baseDir,
     out.dbgMatsLoaded = (int)mats.size();
     if (progress) *progress = 20;
 
-    struct ODefColBox { float x0, x1, y0, y1, z0, z1, rx, ry, rz; bool virt = false; };
+    struct ODefColBox { float x0, x1, y0, y1, z0, z1, rx, ry, rz; bool virt = false; bool isRot = false; std::string eventName, reverbPreset; int eventFilter = 0; };
+    struct ODefColMesh { std::string name; std::string groundModel = "concrete"; };
+    struct ODefLight { bool isSpot = false; float x, y, z, dx, dy, dz, r, g, b, range, innerDeg, outerDeg; };
+    struct ODefParticle { float scale, x, y, z; std::string instanceName, templateName; };
+    struct ODefAnim { float speedMin, speedMax; std::string name; };
+    struct ODefTexPrint { float x, y, w, h, r, g, b, a; char option; int fontSize, fontDpi; std::string fontName, text; };
     struct ODefData
     {
         int protoIdx = -1;
@@ -799,8 +922,14 @@ inline void LoadTerrainObjectsCPU(const ModEntry& e, const std::string& baseDir,
         float sx = 1, sy = 1, sz = 1;
         bool modeStandard = false;
         std::string overrideMat;
-        std::vector<std::string> colMeshNames;
+        std::vector<ODefColMesh> colMeshes;
         std::vector<ODefColBox> colBoxes;
+        std::vector<ODefLight> lights;
+        std::vector<ODefParticle> particles;
+        std::vector<std::string> sounds;
+        std::vector<int> localizers;
+        std::vector<ODefAnim> anims;
+        std::vector<ODefTexPrint> texPrints;
     };
     std::map<std::string, ODefData> odefCache;
     std::map<std::string, ogremesh::RawMesh> colMeshCache;
@@ -881,9 +1010,9 @@ inline void LoadTerrainObjectsCPU(const ModEntry& e, const std::string& baseDir,
         std::string l;
         while (std::getline(iss, l))
         {
-            size_t sc = l.find("//"); if (sc != std::string::npos) l.resize(sc);
             std::string t = tex::TrimStr(l);
-            if (!t.empty()) lines.push_back(t);
+            if (t.empty() || t[0] == '/' || t[0] == ';') continue;
+            lines.push_back(t);
         }
         if (lines.empty()) { odefCache[key] = od; return nullptr; }
         size_t hdrIdx = 0;
@@ -899,25 +1028,134 @@ inline void LoadTerrainObjectsCPU(const ModEntry& e, const std::string& baseDir,
             { od.sx = tx; od.sy = ty; od.sz = tz; }
         }
 
-        bool inBox = false;
+        bool inBox = false, inMesh = false;
         ODefColBox curBox{};
-        for (size_t li = hdrIdx + 1; li < lines.size(); li++)
+        std::string curMeshName, curMeshGm = "concrete";
+        for (size_t li = hdrIdx + 2; li < lines.size(); li++)
         {
             std::string lt = tex::LowerStr(lines[li]);
             if (lt == "end") break;
             if (lt == "standard") { od.modeStandard = true; continue; }
+            if (lt.rfind("localizer-", 0) == 0)
+            {
+                std::string ls = lt.substr(10);
+                if (ls.rfind("vor", 0) == 0) od.localizers.push_back(0);
+                else if (ls.rfind("ndb", 0) == 0) od.localizers.push_back(1);
+                else if (ls.rfind("v", 0) == 0) od.localizers.push_back(2);
+                else if (ls.rfind("h", 0) == 0) od.localizers.push_back(3);
+                continue;
+            }
+            if (lt.rfind("sound", 0) == 0 && lt.size() > 5 && (unsigned char)lt[5] <= ' ')
+            {
+                char tmp[201] = "";
+                if (std::sscanf(lines[li].c_str() + 5, " %200s", tmp) == 1) od.sounds.push_back(tmp);
+                continue;
+            }
+            if (lt.rfind("particlesystem", 0) == 0 && lt.size() > 14 && (unsigned char)lt[14] <= ' ')
+            {
+                ODefParticle ps{}; char in[201] = "", tn[201] = "";
+                if (std::sscanf(lines[li].c_str() + 14, " %f, %f, %f, %f, %200s %200s",
+                                &ps.scale, &ps.x, &ps.y, &ps.z, in, tn) == 6)
+                { ps.instanceName = in; ps.templateName = tn; od.particles.push_back(ps); }
+                continue;
+            }
+            if (lt.rfind("playanimation", 0) == 0 && lt.size() > 13 && (unsigned char)lt[13] <= ' ')
+            {
+                ODefAnim an{}; char nm[201] = "";
+                if (std::sscanf(lines[li].c_str() + 13, " %f, %f, %200s", &an.speedMin, &an.speedMax, nm) == 3)
+                { an.name = nm; od.anims.push_back(an); }
+                continue;
+            }
+            if (lt.rfind("drawtextonmeshtexture", 0) == 0 && lt.size() > 21 && (unsigned char)lt[21] <= ' ')
+            {
+                ODefTexPrint tp{}; char fn[201] = "", tx[501] = "";
+                if (std::sscanf(lines[li].c_str() + 21, " %f, %f, %f, %f, %f, %f, %f, %f, %c, %d, %d, %200s %500s",
+                                &tp.x, &tp.y, &tp.w, &tp.h, &tp.r, &tp.g, &tp.b, &tp.a,
+                                &tp.option, &tp.fontSize, &tp.fontDpi, fn, tx) == 13)
+                { tp.fontName = fn; tp.text = tx; od.texPrints.push_back(tp); }
+                continue;
+            }
+            if (lt.rfind("spotlight", 0) == 0 && lt.size() > 9 && (unsigned char)lt[9] <= ' ')
+            {
+                ODefLight sl{}; sl.isSpot = true;
+                if (std::sscanf(lines[li].c_str() + 9, " %f, %f, %f, %f, %f, %f, %f, %f, %f, %f, %f, %f",
+                                &sl.x, &sl.y, &sl.z, &sl.dx, &sl.dy, &sl.dz,
+                                &sl.r, &sl.g, &sl.b, &sl.range, &sl.innerDeg, &sl.outerDeg) == 12)
+                    od.lights.push_back(sl);
+                continue;
+            }
+            if (lt.rfind("pointlight", 0) == 0 && lt.size() > 10 && (unsigned char)lt[10] <= ' ')
+            {
+                ODefLight pl{}; pl.isSpot = false;
+                if (std::sscanf(lines[li].c_str() + 10, " %f, %f, %f, %f, %f, %f, %f, %f, %f, %f",
+                                &pl.x, &pl.y, &pl.z, &pl.dx, &pl.dy, &pl.dz,
+                                &pl.r, &pl.g, &pl.b, &pl.range) == 10)
+                    od.lights.push_back(pl);
+                continue;
+            }
             if (lt.rfind("setmeshmaterial", 0) == 0 && lt.size() > 15 && (unsigned char)lt[15] <= ' ')
             {
                 od.overrideMat = tex::TrimStr(lines[li].substr(15));
                 continue;
             }
+            if (lt.rfind("frictionconfig", 0) == 0 && lt.size() > 14 && (unsigned char)lt[14] <= ' ')
+            {
+                std::string fcfg = tex::TrimStr(lines[li].substr(14));
+                std::string ftxt;
+                if (!fcfg.empty() && ReadMapAssetRel(e, baseDir, fcfg, ftxt))
+                    ParseGroundModelsTxt(ftxt, out.gmDict);
+                continue;
+            }
+            if ((lt.rfind("stdfriction", 0) == 0 || lt.rfind("usefriction", 0) == 0) && lt.size() > 11 && (unsigned char)lt[11] <= ' ')
+            {
+                std::istringstream fis(lines[li].substr(11));
+                std::string gmName;
+                if (fis >> gmName) curMeshGm = tex::LowerStr(gmName);
+                continue;
+            }
+            if (lt == "beginmesh") { inMesh = true; curMeshName.clear(); curMeshGm = "concrete"; continue; }
+            if (lt == "endmesh")
+            {
+                if (inMesh && !curMeshName.empty()) od.colMeshes.push_back({curMeshName, curMeshGm});
+                inMesh = false; curMeshName.clear(); curMeshGm = "concrete";
+                continue;
+            }
             if (lt.rfind("mesh", 0) == 0 && lt.size() > 4 && (unsigned char)lt[4] <= ' ')
             {
-                std::string cm = tex::TrimStr(lines[li].substr(4));
-                if (!cm.empty()) od.colMeshNames.push_back(cm);
+                std::istringstream mis(lines[li].substr(4));
+                std::string cm;
+                if (mis >> cm && !cm.empty())
+                {
+                    if (inMesh) curMeshName = cm;
+                    else od.colMeshes.push_back({cm, curMeshGm});
+                }
             }
             else if (lt == "beginbox") { inBox = true; curBox = ODefColBox{}; }
-            else if (lt == "endbox") { if (inBox && !curBox.virt) od.colBoxes.push_back(curBox); inBox = false; }
+            else if (lt == "endbox")
+            {
+                if (inBox && curBox.x0 <= curBox.x1 && curBox.y0 <= curBox.y1 && curBox.z0 <= curBox.z1 &&
+                    (!curBox.virt || !curBox.eventName.empty()))
+                    od.colBoxes.push_back(curBox);
+                inBox = false;
+            }
+            else if (inBox && lt.rfind("event", 0) == 0 && lt.size() > 5 && (unsigned char)lt[5] <= ' ')
+            {
+                char en[201] = "", et[101] = "";
+                std::sscanf(lines[li].c_str() + 5, " %200s %100s", en, et);
+                curBox.eventName = en;
+                std::string let = tex::LowerStr(et);
+                if (let.rfind("avatar", 0) == 0) curBox.eventFilter = 1;
+                else if (let.rfind("truck_wheels", 0) == 0) curBox.eventFilter = 2;
+                else if (let.rfind("truck", 0) == 0) curBox.eventFilter = 3;
+                else if (let.rfind("airplane", 0) == 0) curBox.eventFilter = 4;
+                else if (let.rfind("boat", 0) == 0) curBox.eventFilter = 5;
+                else curBox.eventFilter = 0;
+            }
+            else if (inBox && lt.rfind("reverb_preset", 0) == 0 && lt.size() > 13 && (unsigned char)lt[13] <= ' ')
+            {
+                char rp[128] = "";
+                if (std::sscanf(lines[li].c_str() + 13, " %127s", rp) == 1) curBox.reverbPreset = rp;
+            }
             else if (inBox && lt.rfind("boxcoords", 0) == 0)
             {
                 std::string rest = lines[li].substr(9);
@@ -928,6 +1166,7 @@ inline void LoadTerrainObjectsCPU(const ModEntry& e, const std::string& baseDir,
             else if (inBox && lt.rfind("rotate", 0) == 0)
             {
                 ParseVec3Str(lines[li].substr(6), curBox.rx, curBox.ry, curBox.rz);
+                curBox.isRot = true;
             }
             else if (inBox && lt == "virtual")
             {
@@ -942,7 +1181,7 @@ inline void LoadTerrainObjectsCPU(const ModEntry& e, const std::string& baseDir,
             if (ReadMapAssetRel(e, baseDir, visMesh, mraw) && ogremesh::ParseOgreMesh((const uint8_t*)mraw.data(), mraw.size(), rm))
                 od.protoIdx = uploadRawMeshProto(rm, od.sx, od.sy, od.sz, od.overrideMat);
         }
-        od.valid = (od.protoIdx >= 0 || !od.colMeshNames.empty() || !od.colBoxes.empty());
+        od.valid = (od.protoIdx >= 0 || !od.colMeshes.empty() || !od.colBoxes.empty());
         odefCache[key] = od;
         return odefCache[key].valid ? &odefCache[key] : nullptr;
     };
@@ -950,10 +1189,20 @@ inline void LoadTerrainObjectsCPU(const ModEntry& e, const std::string& baseDir,
     struct ObjLine { std::string line; bool rotYXZ; };
     struct RawTobjCp { int num; float x, y, z; };
     std::map<std::string, std::vector<RawTobjCp>> tobjRaces;
-    struct TreeSpec { float yaw0, yaw1, sc0, sc1, hd, grid; std::string mesh, dens, col; };
+    struct TreeSpec { float yaw0, yaw1, sc0, sc1, hd, grid; std::string mesh, cmap, dens, col; };
+    struct GrassSpec {
+        int range = 80;
+        float swaySpeed = 0, swayLen = 0, swayDist = 0, density = 1.0f;
+        float minX = 0.5f, minY = 0.5f, maxX = 1.5f, maxY = 1.5f;
+        int fadeTech = 0; float minH = -1000.0f, maxH = 10000.0f; int tech = 0;
+        std::string mat, cmap, dens;
+    };
+    struct GridSpec { float x = 0, y = 0, z = 0; };
     std::vector<ObjLine> allObjs;
     std::vector<ProcRoadObj> procRoads;
     std::vector<TreeSpec> trees;
+    std::vector<GrassSpec> grasses;
+    std::vector<GridSpec> grids;
 
     auto roadTypeFromStr = [](const std::string& s) -> int {
         std::string l = tex::LowerStr(s);
@@ -994,10 +1243,8 @@ inline void LoadTerrainObjectsCPU(const ModEntry& e, const std::string& baseDir,
 
         while (std::getline(tiss, line))
         {
-            size_t sc = line.find("//"); if (sc != std::string::npos) line.resize(sc);
-            size_t semi = line.find(';'); if (semi != std::string::npos) line.resize(semi);
             std::string t = tex::TrimStr(line);
-            if (t.empty()) continue;
+            if (t.empty() || t[0] == '/' || t[0] == ';') continue;
             std::string lt = tex::LowerStr(t);
             if (lt == "end") break;
             if (lt.rfind("rot_yxz", 0) == 0) { rotYXZ = true; continue; }
@@ -1010,7 +1257,13 @@ inline void LoadTerrainObjectsCPU(const ModEntry& e, const std::string& baseDir,
             }
             if (inProcRoad)
             {
-                if (lt.rfind("smoothing_num_splits", 0) == 0 || lt.rfind("custom_groundmodel", 0) == 0) continue;
+                if (lt.rfind("smoothing_num_splits", 0) == 0) continue;
+                if (lt.rfind("custom_groundmodel", 0) == 0 && lt.size() > 18 && (unsigned char)lt[18] <= ' ')
+                {
+                    std::istringstream gis(t.substr(18));
+                    gis >> curProc.customGroundModel;
+                    continue;
+                }
                 if (lt.rfind("collision_enabled", 0) == 0)
                 {
                     std::string v = tex::LowerStr(tex::TrimStr(t.substr(17)));
@@ -1038,9 +1291,33 @@ inline void LoadTerrainObjectsCPU(const ModEntry& e, const std::string& baseDir,
                 }
                 continue;
             }
-            if (lt.rfind("collision-tris", 0) == 0 || lt.rfind("grass", 0) == 0 || lt.rfind("grid", 0) == 0 ||
-                lt.rfind("set_default_rendering_distance", 0) == 0) continue;
-            if (lt.rfind("trees", 0) == 0)
+            if (lt.rfind("collision-tris", 0) == 0 || lt.rfind("set_default_rendering_distance", 0) == 0) continue;
+            if (lt.rfind("grid", 0) == 0 && lt.size() > 4 && (unsigned char)lt[4] <= ' ')
+            {
+                GridSpec gs{};
+                ParseVec3Str(t.substr(4), gs.x, gs.y, gs.z);
+                grids.push_back(gs);
+                continue;
+            }
+            if (lt.rfind("grass2", 0) == 0 && lt.size() > 6 && (unsigned char)lt[6] <= ' ')
+            {
+                GrassSpec g{}; char m[201]="", cm[201]="", dm[201]="";
+                if (std::sscanf(t.c_str() + 6, " %d, %f, %f, %f, %f, %f, %f, %f, %f, %d, %f, %f, %d, %200s %200s %200s",
+                                &g.range, &g.swaySpeed, &g.swayLen, &g.swayDist, &g.density,
+                                &g.minX, &g.minY, &g.maxX, &g.maxY, &g.fadeTech, &g.minH, &g.maxH, &g.tech, m, cm, dm) >= 14)
+                { g.mat = m; g.cmap = cm; g.dens = dm; grasses.push_back(g); }
+                continue;
+            }
+            if (lt.rfind("grass", 0) == 0 && lt.size() > 5 && (unsigned char)lt[5] <= ' ')
+            {
+                GrassSpec g{}; char m[201]="", cm[201]="", dm[201]="";
+                if (std::sscanf(t.c_str() + 5, " %d, %f, %f, %f, %f, %f, %f, %f, %f, %d, %f, %f, %200s %200s %200s",
+                                &g.range, &g.swaySpeed, &g.swayLen, &g.swayDist, &g.density,
+                                &g.minX, &g.minY, &g.maxX, &g.maxY, &g.fadeTech, &g.minH, &g.maxH, m, cm, dm) >= 13)
+                { g.mat = m; g.cmap = cm; g.dens = dm; grasses.push_back(g); }
+                continue;
+            }
+            if (lt.rfind("trees", 0) == 0 && lt.size() > 5 && (unsigned char)lt[5] <= ' ')
             {
                 auto cols = SplitCSV(t.substr(5));
                 if (cols.size() >= 8)
@@ -1050,8 +1327,7 @@ inline void LoadTerrainObjectsCPU(const ModEntry& e, const std::string& baseDir,
                     ts.sc0 = (float)std::atof(cols[2].c_str());  ts.sc1 = (float)std::atof(cols[3].c_str());
                     ts.hd = (float)std::atof(cols[4].c_str());
                     std::istringstream sis(cols[7]);
-                    std::string cmap;
-                    sis >> ts.mesh >> cmap >> ts.dens >> ts.grid >> ts.col;
+                    sis >> ts.mesh >> ts.cmap >> ts.dens >> ts.grid >> ts.col;
                     trees.push_back(ts);
                 }
                 continue;
@@ -1064,7 +1340,24 @@ inline void LoadTerrainObjectsCPU(const ModEntry& e, const std::string& baseDir,
                 std::istringstream ois(cols[6]);
                 ois >> objName >> objType;
                 std::string lon = tex::LowerStr(objName);
-                if (lon == "truck" || lon == "truck2" || lon == "load" || lon == "machine" || lon == "boat") continue;
+                if (lon == "truck" || lon == "truck2" || lon == "load" || lon == "machine" || lon == "boat")
+                {
+                    if (!objType.empty())
+                    {
+                        PredefinedActor pa;
+                        pa.type = (lon == "truck") ? 0 : (lon == "truck2") ? 1 : (lon == "load") ? 2 : (lon == "machine") ? 3 : 4;
+                        pa.x = (float)std::atof(cols[0].c_str());
+                        pa.y = (float)std::atof(cols[1].c_str());
+                        pa.z = (float)std::atof(cols[2].c_str());
+                        float rx = (float)std::atof(cols[3].c_str()), ry = (float)std::atof(cols[4].c_str()), rz = (float)std::atof(cols[5].c_str());
+                        ogremesh::M3 rm = CalcTobjRotM3(rx, ry, rz, rotYXZ);
+                        // Extract yaw in degrees (RoR forward = -X)
+                        pa.yawDeg = std::atan2(rm.c0.z, rm.c0.x) * 57.2957795f;
+                        pa.filename = objType;
+                        out.predefinedActors.push_back(pa);
+                    }
+                    continue;
+                }
                 if (lon == "road" || lon == "roadborderleft" || lon == "roadborderright" ||
                     lon == "roadborderboth" || lon == "roadbridge" || lon == "roadbridgenopillar")
                 {
@@ -1087,12 +1380,13 @@ inline void LoadTerrainObjectsCPU(const ModEntry& e, const std::string& baseDir,
         flushLegacy();
     }
 
-    auto spawnOneInst = [&](const ODefData* od, float ox, float oy, float oz, float rx, float ry, float rz, bool rotYXZ) {
-        ogremesh::M3 rotM = CalcTobjRotM3(rx, ry, rz, rotYXZ);
-        if (!od->modeStandard)
-            rotM = ogremesh::MulM3(rotM, ogremesh::EulerDegXYZ(-90.0f, 0.0f, 0.0f));
+    auto spawnOneInst = [&](const ODefData* od, float ox, float oy, float oz, float rx, float ry, float rz, bool /*rotYXZ*/, const std::string& instName = "") {
+        // Original TerrainObjectManager::LoadTerrainObject always uses XYZ Euler (rot_yxz only affects roads/actors).
+        ogremesh::M3 objRot = ogremesh::EulerDegXYZ(rx, ry, rz);
+        ogremesh::M3 rotM = od->modeStandard ? objRot : ogremesh::MulM3(objRot, ogremesh::EulerDegXYZ(-90.0f, 0.0f, 0.0f));
         mini::V3 c0 = rotM.c0 * od->sx, c1 = rotM.c1 * od->sy, c2 = rotM.c2 * od->sz;
 
+        int spawnedInstIdx = -1;
         if (od->protoIdx >= 0)
         {
             StaticObjectInst inst;
@@ -1105,14 +1399,39 @@ inline void LoadTerrainObjectsCPU(const ModEntry& e, const std::string& baseDir,
             inst.modelMat[4]  = c1.x; inst.modelMat[5]  = c1.y; inst.modelMat[6]  = c1.z; inst.modelMat[7]  = 0;
             inst.modelMat[8]  = c2.x; inst.modelMat[9]  = c2.y; inst.modelMat[10] = c2.z; inst.modelMat[11] = 0;
             inst.modelMat[12] = ox;   inst.modelMat[13] = oy;   inst.modelMat[14] = oz;   inst.modelMat[15] = 1;
+            spawnedInstIdx = (int)out.objects.size();
             out.objects.push_back(inst);
         }
-
-        for (const std::string& cmName : od->colMeshNames)
+        // Export ODef effects (matches TerrainObjectManager.cpp)
+        for (const auto& ol : od->lights)
         {
-            const ogremesh::RawMesh* cm = getColMesh(cmName);
+            mini::V3 wp = c0 * ol.x + c1 * ol.y + c2 * ol.z + mini::V3{ox, oy, oz};
+            mini::V3 wd = mini::norm(rotM.mul({ol.dx, ol.dy, ol.dz}));
+            out.lights.push_back({ol.isSpot, wp.x, wp.y, wp.z, wd.x, wd.y, wd.z, ol.r, ol.g, ol.b, ol.range, ol.innerDeg, ol.outerDeg});
+        }
+        for (const auto& op : od->particles)
+        {
+            mini::V3 wp = c0 * op.x + c1 * op.y + c2 * op.z + mini::V3{ox, oy, oz};
+            out.emitters.push_back({wp.x, wp.y, wp.z, op.scale, instName.empty() ? op.instanceName : instName, op.templateName});
+        }
+        for (const auto& sn : od->sounds)
+            out.objSounds.push_back({ox, oy, oz, sn});
+        for (int lt : od->localizers)
+        {
+            mini::V3 fw = objRot.mul({0, 0, 1});
+            out.localizers.push_back({lt, ox, oy, oz, fw.x, fw.y, fw.z});
+        }
+        for (const auto& an : od->anims)
+            if (spawnedInstIdx >= 0) out.anims.push_back({spawnedInstIdx, an.speedMin, an.speedMax, an.name});
+        for (const auto& tp : od->texPrints)
+            if (spawnedInstIdx >= 0) out.texPrints.push_back({spawnedInstIdx, tp.x, tp.y, tp.w, tp.h, tp.r, tp.g, tp.b, tp.a, tp.option, tp.fontSize, tp.fontDpi, tp.fontName, tp.text == "{{argument1}}" ? instName : tp.text});
+
+        for (const ODefColMesh& cme : od->colMeshes)
+        {
+            const ogremesh::RawMesh* cm = getColMesh(cme.name);
             if (cm && out.field.colTris.size() < 1200000)
             {
+                uint8_t gmIdx = EnsureFieldGroundModel(out, cme.groundModel, "concrete");
                 for (const auto& sm : cm->subs)
                 {
                     for (size_t k = 0; k + 2 < sm.indices.size(); k += 3)
@@ -1123,28 +1442,44 @@ inline void LoadTerrainObjectsCPU(const ModEntry& e, const std::string& baseDir,
                         mini::V3 p0 = c0 * v0.x + c1 * v0.y + c2 * v0.z + mini::V3{ox, oy, oz};
                         mini::V3 p1 = c0 * v1.x + c1 * v1.y + c2 * v1.z + mini::V3{ox, oy, oz};
                         mini::V3 p2 = c0 * v2.x + c1 * v2.y + c2 * v2.z + mini::V3{ox, oy, oz};
-                        PushColTriangle(out.field, p0, p1, p2);
+                        PushColTriangle(out.field, p0, p1, p2, gmIdx);
                     }
                 }
             }
         }
+        // Original Collisions::addCollisionBox: scale first, self-rotate XYZ around selfcenter, then global objRot (NO pitch(-90)!).
+        uint8_t boxGmIdx = EnsureFieldGroundModel(out, "concrete", "concrete");
         for (const auto& bx : od->colBoxes)
         {
-            ogremesh::M3 bRot = ogremesh::EulerDegZYX(bx.rx, bx.ry, bx.rz);
+            mini::V3 relo{bx.x0 * od->sx, bx.y0 * od->sy, bx.z0 * od->sz};
+            mini::V3 rehi{bx.x1 * od->sx, bx.y1 * od->sy, bx.z1 * od->sz};
+            mini::V3 selfC = (relo + rehi) * 0.5f;
+            ogremesh::M3 bRot = ogremesh::EulerDegXYZ(bx.rx, bx.ry, bx.rz);
             auto xf = [&](float x, float y, float z) {
-                mini::V3 lp = bRot.mul({x, y, z});
-                return c0 * lp.x + c1 * lp.y + c2 * lp.z + mini::V3{ox, oy, oz};
+                mini::V3 lp{x * od->sx, y * od->sy, z * od->sz};
+                if (bx.isRot) lp = bRot.mul(lp - selfC) + selfC;
+                return objRot.mul(lp) + mini::V3{ox, oy, oz};
             };
             mini::V3 v000 = xf(bx.x0, bx.y0, bx.z0), v100 = xf(bx.x1, bx.y0, bx.z0);
+            if (!bx.eventName.empty())
+            {
+                TerrainEventBox eb;
+                eb.eventName = bx.eventName; eb.instanceName = instName; eb.reverbPreset = bx.reverbPreset;
+                eb.filter = bx.eventFilter; eb.virt = bx.virt;
+                eb.x = ox; eb.y = oy; eb.z = oz;
+                eb.minX = relo.x; eb.maxX = rehi.x; eb.minY = relo.y; eb.maxY = rehi.y; eb.minZ = relo.z; eb.maxZ = rehi.z;
+                out.eventBoxes.push_back(eb);
+            }
+            if (bx.virt) continue;
             mini::V3 v010 = xf(bx.x0, bx.y1, bx.z0), v110 = xf(bx.x1, bx.y1, bx.z0);
             mini::V3 v001 = xf(bx.x0, bx.y0, bx.z1), v101 = xf(bx.x1, bx.y0, bx.z1);
             mini::V3 v011 = xf(bx.x0, bx.y1, bx.z1), v111 = xf(bx.x1, bx.y1, bx.z1);
-            PushColTriangle(out.field, v010, v011, v111); PushColTriangle(out.field, v010, v111, v110);
-            PushColTriangle(out.field, v000, v101, v001); PushColTriangle(out.field, v000, v100, v101);
-            PushColTriangle(out.field, v001, v101, v111); PushColTriangle(out.field, v001, v111, v011);
-            PushColTriangle(out.field, v100, v000, v010); PushColTriangle(out.field, v100, v010, v110);
-            PushColTriangle(out.field, v101, v100, v110); PushColTriangle(out.field, v101, v110, v111);
-            PushColTriangle(out.field, v000, v001, v011); PushColTriangle(out.field, v000, v011, v010);
+            PushColTriangle(out.field, v010, v011, v111, boxGmIdx); PushColTriangle(out.field, v010, v111, v110, boxGmIdx);
+            PushColTriangle(out.field, v000, v101, v001, boxGmIdx); PushColTriangle(out.field, v000, v100, v101, boxGmIdx);
+            PushColTriangle(out.field, v001, v101, v111, boxGmIdx); PushColTriangle(out.field, v001, v111, v011, boxGmIdx);
+            PushColTriangle(out.field, v100, v000, v010, boxGmIdx); PushColTriangle(out.field, v100, v010, v110, boxGmIdx);
+            PushColTriangle(out.field, v101, v100, v110, boxGmIdx); PushColTriangle(out.field, v101, v110, v111, boxGmIdx);
+            PushColTriangle(out.field, v000, v001, v011, boxGmIdx); PushColTriangle(out.field, v000, v011, v010, boxGmIdx);
         }
     };
 
@@ -1189,7 +1524,7 @@ inline void LoadTerrainObjectsCPU(const ModEntry& e, const std::string& baseDir,
         }
         else
         {
-            spawnOneInst(od, ox, oy, oz, rx, ry, rz, allObjs[li].rotYXZ);
+            spawnOneInst(od, ox, oy, oz, rx, ry, rz, allObjs[li].rotYXZ, objInst);
         }
     }
 
@@ -1215,44 +1550,239 @@ inline void LoadTerrainObjectsCPU(const ModEntry& e, const std::string& baseDir,
 
         float scMid = std::max(0.1f, (ts.sc0 + ts.sc1) * 0.5f);
         int pIdx = uploadRawMeshProto(rm, scMid, scMid, scMid);
-        float step = std::max(ts.grid > 1.0f ? ts.grid : 24.0f, 24.0f);
-        float minStep = std::sqrt(out.field.worldX * out.field.worldZ / 800.0f);
+        int cw = 0, ch = 0; bool ca = false; std::vector<uint8_t> crgba;
+        bool hasCmap = false;
+        if (!ts.cmap.empty() && tex::LowerStr(ts.cmap) != "none")
+        {
+            std::string cbytes;
+            if (ReadMapAssetRel(e, baseDir, ts.cmap, cbytes) && tex::DecodeImage(cbytes.data(), cbytes.size(), cw, ch, ca, crgba) && cw > 0 && ch > 0)
+                hasCmap = true;
+        }
+        const ogremesh::RawMesh* treeCol = (!ts.col.empty() && tex::LowerStr(ts.col) != "none") ? getColMesh(ts.col) : nullptr;
+        uint8_t treeGmIdx = EnsureFieldGroundModel(out, "concrete", "concrete");
+        bool gridMode = (ts.grid > 0.0f);
+        float step = gridMode ? ts.grid : ((ts.grid < 0.0f) ? -ts.grid : 10.0f);
+        float minStep = std::sqrt(std::max(1.0f, out.field.worldX * out.field.worldZ) / 900.0f);
         if (step < minStep) step = minStep;
 
         uint32_t rng = 9876543u;
         auto frand = [&]() { rng = rng * 1664525u + 1013904223u; return (float)(rng >> 8) / 16777216.0f; };
+        auto placeTree = [&](float nx, float nz, float yaw, float sc) {
+            float ny = 0; mini::V3 gn;
+            out.field.sample(nx, nz, ny, gn);
+            ogremesh::M3 rm3 = ogremesh::EulerDegXYZ(0.0f, yaw, 0.0f);
+            mini::V3 c0 = rm3.c0 * sc, c1 = rm3.c1 * sc, c2 = rm3.c2 * sc;
+            mini::V3 lc = out.protos[pIdx].localCenter;
+            mini::V3 wc = c0 * lc.x + c1 * lc.y + c2 * lc.z + mini::V3{nx, ny, nz};
+            StaticObjectInst inst;
+            inst.protoIdx = pIdx;
+            inst.cx = wc.x; inst.cy = wc.y; inst.cz = wc.z;
+            inst.boundR = out.protos[pIdx].boundRadius * (sc / scMid);
+            if (hasCmap)
+            {
+                int cx = std::max(0, std::min(cw - 1, (int)(nx / std::max(1.0f, out.field.worldX) * cw)));
+                int cz = std::max(0, std::min(ch - 1, (int)(nz / std::max(1.0f, out.field.worldZ) * ch)));
+                const uint8_t* cp = &crgba[(size_t)(cz * cw + cx) * 4];
+                inst.tintR = cp[0] / 255.0f; inst.tintG = cp[1] / 255.0f; inst.tintB = cp[2] / 255.0f;
+            }
+            inst.modelMat[0]  = c0.x; inst.modelMat[1]  = c0.y; inst.modelMat[2]  = c0.z; inst.modelMat[3]  = 0;
+            inst.modelMat[4]  = c1.x; inst.modelMat[5]  = c1.y; inst.modelMat[6]  = c1.z; inst.modelMat[7]  = 0;
+            inst.modelMat[8]  = c2.x; inst.modelMat[9]  = c2.y; inst.modelMat[10] = c2.z; inst.modelMat[11] = 0;
+            inst.modelMat[12] = nx;   inst.modelMat[13] = ny;   inst.modelMat[14] = nz;   inst.modelMat[15] = 1;
+            out.objects.push_back(inst);
+            if (treeCol && out.field.colTris.size() < 1200000)
+            {
+                float csc = gridMode ? (sc * 0.1f) : sc;
+                mini::V3 cc0 = rm3.c0 * csc, cc1 = rm3.c1 * csc, cc2 = rm3.c2 * csc;
+                for (const auto& sm : treeCol->subs)
+                    for (size_t k = 0; k + 2 < sm.indices.size(); k += 3)
+                    {
+                        const auto& v0 = sm.verts[sm.indices[k + 0]];
+                        const auto& v1 = sm.verts[sm.indices[k + 1]];
+                        const auto& v2 = sm.verts[sm.indices[k + 2]];
+                        PushColTriangle(out.field,
+                            cc0 * v0.x + cc1 * v0.y + cc2 * v0.z + mini::V3{nx, ny, nz},
+                            cc0 * v1.x + cc1 * v1.y + cc2 * v1.z + mini::V3{nx, ny, nz},
+                            cc0 * v2.x + cc1 * v2.y + cc2 * v2.z + mini::V3{nx, ny, nz}, treeGmIdx);
+                    }
+            }
+            totalTreesPlaced++;
+        };
 
         for (float x = 0; x < out.field.worldX && totalTreesPlaced < 1200; x += step)
         {
             for (float z = 0; z < out.field.worldZ && totalTreesPlaced < 1200; z += step)
             {
-                int px = std::max(0, std::min(dw - 1, (int)(x / out.field.worldX * dw)));
-                int py = std::max(0, std::min(dh - 1, (int)(z / out.field.worldZ * dh)));
+                int px = std::max(0, std::min(dw - 1, (int)(x / std::max(1.0f, out.field.worldX) * dw)));
+                int py = std::max(0, std::min(dh - 1, (int)(z / std::max(1.0f, out.field.worldZ) * dh)));
                 float dens = drgba[(size_t)(py * dw + px) * 4] / 255.0f;
-                if (dens < 0.55f) continue;
-
-                float nx = x + (frand() - 0.5f) * step * 0.6f;
-                float nz = z + (frand() - 0.5f) * step * 0.6f;
-                float ny = 0; mini::V3 gn;
-                out.field.sample(nx, nz, ny, gn);
-                float yaw = ts.yaw0 + frand() * (ts.yaw1 - ts.yaw0);
-                float sc = std::max(0.1f, ts.sc0 + frand() * (ts.sc1 - ts.sc0));
-                ogremesh::M3 rm3 = ogremesh::EulerDegXYZ(0.0f, yaw, 0.0f);
-                mini::V3 c0 = rm3.c0 * sc, c1 = rm3.c1 * sc, c2 = rm3.c2 * sc;
-                mini::V3 lc = out.protos[pIdx].localCenter;
-                mini::V3 wc = c0 * lc.x + c1 * lc.y + c2 * lc.z + mini::V3{nx, ny, nz};
-
-                StaticObjectInst inst;
-                inst.protoIdx = pIdx;
-                inst.cx = wc.x; inst.cy = wc.y; inst.cz = wc.z;
-                inst.boundR = out.protos[pIdx].boundRadius * (sc / scMid);
-                inst.modelMat[0]  = c0.x; inst.modelMat[1]  = c0.y; inst.modelMat[2]  = c0.z; inst.modelMat[3]  = 0;
-                inst.modelMat[4]  = c1.x; inst.modelMat[5]  = c1.y; inst.modelMat[6]  = c1.z; inst.modelMat[7]  = 0;
-                inst.modelMat[8]  = c2.x; inst.modelMat[9]  = c2.y; inst.modelMat[10] = c2.z; inst.modelMat[11] = 0;
-                inst.modelMat[12] = nx;   inst.modelMat[13] = ny;   inst.modelMat[14] = nz;   inst.modelMat[15] = 1;
-                out.objects.push_back(inst);
-                totalTreesPlaced++;
+                if (gridMode)
+                {
+                    if (dens < 0.8f) continue;
+                    placeTree(x + step * 0.5f, z + step * 0.5f, ts.yaw0 + frand() * (ts.yaw1 - ts.yaw0), std::max(0.1f, ts.sc0 + frand() * (ts.sc1 - ts.sc0)));
+                }
+                else
+                {
+                    float hd = (ts.hd < 0.0f) ? (frand() * (-ts.hd)) : (ts.hd > 0.0f ? ts.hd : 1.0f);
+                    int num = std::min(4, (int)(hd * dens));
+                    for (int k = 0; k < num && totalTreesPlaced < 1200; k++)
+                        placeTree(x + frand() * step, z + frand() * step, ts.yaw0 + frand() * (ts.yaw1 - ts.yaw0), std::max(0.1f, ts.sc0 + frand() * (ts.sc1 - ts.sc0)));
+                }
             }
+        }
+    }
+
+    // Reference grids from TObj 'grid X, Y, Z' (matches GenerateGridAndPutToScene in TerrainObjectManager.cpp)
+    for (const GridSpec& gs : grids)
+    {
+        PreparedTerrain::Proto gp;
+        gp.localCenter = {0, 0.05f, 0}; gp.boundRadius = 36.0f;
+        PreparedTerrain::Sub sub;
+        sub.texIdx = -1; sub.doubleSided = true; sub.vertexColor = true;
+        auto pushStrip = [&](float x0, float z0, float x1, float z1, float hw, float r, float g, float b) {
+            float dx = x1 - x0, dz = z1 - z0, l = std::sqrt(dx * dx + dz * dz);
+            if (l < 1e-4f) return;
+            float nx = -dz / l * hw, nz = dx / l * hw, y = 0.05f;
+            uint16_t base = (uint16_t)(sub.vbuf.size() / 12);
+            float pts[4][2] = {{x0 - nx, z0 - nz}, {x0 + nx, z0 + nz}, {x1 + nx, z1 + nz}, {x1 - nx, z1 - nz}};
+            for (int k = 0; k < 4; k++)
+            {
+                sub.vbuf.push_back(pts[k][0]); sub.vbuf.push_back(y); sub.vbuf.push_back(pts[k][1]);
+                sub.vbuf.push_back(0); sub.vbuf.push_back(1); sub.vbuf.push_back(0);
+                sub.vbuf.push_back(0); sub.vbuf.push_back(0);
+                sub.vbuf.push_back(r); sub.vbuf.push_back(g); sub.vbuf.push_back(b); sub.vbuf.push_back(1);
+            }
+            sub.ibuf.push_back(base); sub.ibuf.push_back(base + 1); sub.ibuf.push_back(base + 2);
+            sub.ibuf.push_back(base); sub.ibuf.push_back(base + 2); sub.ibuf.push_back(base + 3);
+        };
+        const float half = 25.0f;
+        for (int i = 0; i <= 50; i++)
+        {
+            float c = -half + (float)i;
+            bool mid = (i == 25);
+            pushStrip(-half, c, half, c, mid ? 0.08f : 0.03f, mid ? 1.0f : 0.25f, mid ? 0.1f : 0.25f, mid ? 0.1f : 0.25f);
+            pushStrip(c, -half, c, half, mid ? 0.08f : 0.03f, mid ? 0.1f : 0.25f, mid ? 0.1f : 0.25f, mid ? 1.0f : 0.25f);
+        }
+        gp.subs.push_back(std::move(sub));
+        int pIdx = (int)out.protos.size();
+        out.protos.push_back(std::move(gp));
+        StaticObjectInst inst;
+        inst.protoIdx = pIdx; inst.cx = gs.x; inst.cy = gs.y + 0.05f; inst.cz = gs.z; inst.boundR = 36.0f;
+        std::memset(inst.modelMat, 0, sizeof(inst.modelMat));
+        inst.modelMat[0] = inst.modelMat[5] = inst.modelMat[10] = inst.modelMat[15] = 1.0f;
+        inst.modelMat[12] = gs.x; inst.modelMat[13] = gs.y; inst.modelMat[14] = gs.z;
+        out.objects.push_back(inst);
+    }
+
+    // Chunked grass / grass2 cross-quads (matches TObj GrassSpec, no collisions, mobile-friendly cap)
+    int totalGrassPlaced = 0;
+    const int kMaxGrassTotal = 6000;
+    for (const GrassSpec& gs : grasses)
+    {
+        if (totalGrassPlaced >= kMaxGrassTotal || gs.mat.empty()) continue;
+        bool at=false, tr=false, db=false, vc=false; float su=0, sv=0, cr=1, cg=1, cb=1, ca=1;
+        int texIdx = ResolveMapMaterialCPU(e, baseDir, out, mats, texMap, gs.mat, {}, at, tr, db, vc, su, sv, cr, cg, cb, ca);
+        if (texIdx < 0) continue;
+        int dw = 0, dh = 0; bool da = false; std::vector<uint8_t> drgba;
+        bool hasDens = false;
+        if (!gs.dens.empty() && tex::LowerStr(gs.dens) != "none")
+        {
+            std::string b;
+            if (ReadMapAssetRel(e, baseDir, gs.dens, b) && tex::DecodeImage(b.data(), b.size(), dw, dh, da, drgba) && dw > 0 && dh > 0)
+                hasDens = true;
+        }
+        int cw = 0, ch = 0; bool ca2 = false; std::vector<uint8_t> crgba;
+        bool hasCol = false;
+        if (!gs.cmap.empty() && tex::LowerStr(gs.cmap) != "none")
+        {
+            std::string b;
+            if (ReadMapAssetRel(e, baseDir, gs.cmap, b) && tex::DecodeImage(b.data(), b.size(), cw, ch, ca2, crgba) && cw > 0 && ch > 0)
+                hasCol = true;
+        }
+        float step = std::max(3.0f, std::sqrt(std::max(1.0f, out.field.worldX * out.field.worldZ) / 3500.0f));
+        const float chunkSz = 100.0f;
+        struct ChunkBuf { float minX=1e9f, minY=1e9f, minZ=1e9f, maxX=-1e9f, maxY=-1e9f, maxZ=-1e9f; std::vector<float> vbuf; std::vector<uint16_t> ibuf; };
+        std::map<std::pair<int,int>, ChunkBuf> chunks;
+        uint32_t rng = 1357911u;
+        auto frand = [&]() { rng = rng * 1664525u + 1013904223u; return (float)(rng >> 8) / 16777216.0f; };
+        for (float x = 0; x < out.field.worldX && totalGrassPlaced < kMaxGrassTotal; x += step)
+        {
+            for (float z = 0; z < out.field.worldZ && totalGrassPlaced < kMaxGrassTotal; z += step)
+            {
+                if (hasDens)
+                {
+                    int px = std::max(0, std::min(dw - 1, (int)(x / std::max(1.0f, out.field.worldX) * dw)));
+                    int pz = std::max(0, std::min(dh - 1, (int)(z / std::max(1.0f, out.field.worldZ) * dh)));
+                    if (drgba[(size_t)(pz * dw + px) * 4] < 96) continue;
+                }
+                float gx = x + (frand() - 0.5f) * step * 0.8f;
+                float gz = z + (frand() - 0.5f) * step * 0.8f;
+                float gy = 0; mini::V3 gn; out.field.sample(gx, gz, gy, gn);
+                if (gy < gs.minH || gy > gs.maxH) continue;
+                if (out.field.hasWater && gy < out.field.waterY) continue;
+                float gw = std::max(0.2f, gs.minX + frand() * (gs.maxX - gs.minX));
+                float gh = std::max(0.2f, gs.minY + frand() * (gs.maxY - gs.minY));
+                float r = cr, g = cg, b = cb;
+                if (hasCol)
+                {
+                    int cx = std::max(0, std::min(cw - 1, (int)(gx / std::max(1.0f, out.field.worldX) * cw)));
+                    int cz = std::max(0, std::min(ch - 1, (int)(gz / std::max(1.0f, out.field.worldZ) * ch)));
+                    const uint8_t* cp = &crgba[(size_t)(cz * cw + cx) * 4];
+                    r *= cp[0] / 255.0f; g *= cp[1] / 255.0f; b *= cp[2] / 255.0f;
+                }
+                auto& cbk = chunks[{(int)(gx / chunkSz), (int)(gz / chunkSz)}];
+                if (cbk.vbuf.size() / 12 + 8 > 60000) continue;
+                float yaw = frand() * 3.14159265f;
+                for (int q = 0; q < 2; q++)
+                {
+                    float a = yaw + q * 1.5707963f;
+                    float dx = std::cos(a) * gw * 0.5f, dz = std::sin(a) * gw * 0.5f;
+                    uint16_t base = (uint16_t)(cbk.vbuf.size() / 12);
+                    float vp[4][5] = {
+                        {gx - dx, gy,      gz - dz, 0.0f, 1.0f},
+                        {gx + dx, gy,      gz + dz, 1.0f, 1.0f},
+                        {gx + dx, gy + gh, gz + dz, 1.0f, 0.0f},
+                        {gx - dx, gy + gh, gz - dz, 0.0f, 0.0f}
+                    };
+                    for (int k = 0; k < 4; k++)
+                    {
+                        cbk.vbuf.push_back(vp[k][0]); cbk.vbuf.push_back(vp[k][1]); cbk.vbuf.push_back(vp[k][2]);
+                        cbk.vbuf.push_back(0); cbk.vbuf.push_back(1); cbk.vbuf.push_back(0);
+                        cbk.vbuf.push_back(vp[k][3]); cbk.vbuf.push_back(vp[k][4]);
+                        cbk.vbuf.push_back(r); cbk.vbuf.push_back(g); cbk.vbuf.push_back(b); cbk.vbuf.push_back(1.0f);
+                        cbk.minX = std::fmin(cbk.minX, vp[k][0]); cbk.maxX = std::fmax(cbk.maxX, vp[k][0]);
+                        cbk.minY = std::fmin(cbk.minY, vp[k][1]); cbk.maxY = std::fmax(cbk.maxY, vp[k][1]);
+                        cbk.minZ = std::fmin(cbk.minZ, vp[k][2]); cbk.maxZ = std::fmax(cbk.maxZ, vp[k][2]);
+                    }
+                    cbk.ibuf.push_back(base); cbk.ibuf.push_back(base + 1); cbk.ibuf.push_back(base + 2);
+                    cbk.ibuf.push_back(base); cbk.ibuf.push_back(base + 2); cbk.ibuf.push_back(base + 3);
+                }
+                totalGrassPlaced++;
+            }
+        }
+        for (auto& kv : chunks)
+        {
+            if (kv.second.ibuf.empty()) continue;
+            PreparedTerrain::Proto gp;
+            float cx = (kv.second.minX + kv.second.maxX) * 0.5f;
+            float cy = (kv.second.minY + kv.second.maxY) * 0.5f;
+            float cz = (kv.second.minZ + kv.second.maxZ) * 0.5f;
+            float hx = (kv.second.maxX - kv.second.minX) * 0.5f;
+            float hy = (kv.second.maxY - kv.second.minY) * 0.5f;
+            float hz = (kv.second.maxZ - kv.second.minZ) * 0.5f;
+            gp.localCenter = {cx, cy, cz};
+            gp.boundRadius = std::sqrt(hx*hx + hy*hy + hz*hz) + 1.0f;
+            PreparedTerrain::Sub sub;
+            sub.texIdx = texIdx; sub.alphaTest = true; sub.doubleSided = true; sub.vertexColor = true;
+            sub.vbuf = std::move(kv.second.vbuf); sub.ibuf = std::move(kv.second.ibuf);
+            gp.subs.push_back(std::move(sub));
+            int pIdx = (int)out.protos.size();
+            out.protos.push_back(std::move(gp));
+            StaticObjectInst inst;
+            inst.protoIdx = pIdx; inst.cx = cx; inst.cy = cy; inst.cz = cz; inst.boundR = out.protos[pIdx].boundRadius;
+            std::memset(inst.modelMat, 0, sizeof(inst.modelMat));
+            inst.modelMat[0] = inst.modelMat[5] = inst.modelMat[10] = inst.modelMat[15] = 1.0f;
+            out.objects.push_back(inst);
         }
     }
 
@@ -1399,21 +1929,10 @@ inline void LoadGroundModelsAndLanduse(const ModEntry& e, const std::string& bas
         gmDict["asphalt"] = mini::GroundModel{};
         mini::GroundModel gr; gr.ms = 0.85f; gr.mc = 0.60f; gr.t2 = 0.05f; gmDict["grass"] = gr;
     }
+    for (const auto& kv : gmDict) out.gmDict[kv.first] = kv.second;
 
     auto getGmIdx = [&](const std::string& name) -> uint8_t {
-        std::string lk = tex::LowerStr(name);
-        auto it = gmDict.find(lk);
-        if (it == gmDict.end()) it = gmDict.find("asphalt");
-        if (it == gmDict.end()) it = gmDict.begin();
-        const mini::GroundModel& gm = it->second;
-        for (size_t i = 0; i < out.field.groundModels.size(); i++)
-            if (std::memcmp(&out.field.groundModels[i], &gm, sizeof(gm)) == 0) return (uint8_t)i;
-        if (out.field.groundModels.size() < 250)
-        {
-            out.field.groundModels.push_back(gm);
-            return (uint8_t)(out.field.groundModels.size() - 1);
-        }
-        return 0;
+        return EnsureFieldGroundModel(out, name, "asphalt");
     };
 
     if (!tractionCfg.empty())
@@ -1529,6 +2048,8 @@ inline bool PrepareTerrn2Map(const ModEntry& e, PreparedTerrain& out, std::strin
 
     std::string otcFile, navMapImg, tractionMapFile;
     std::vector<std::string> tobjFiles, raceFiles, scriptFiles;
+    std::map<int, Telepoint> numberedTps;
+    std::map<int, bool> numberedTpHasPos;
     std::string curSection;
     std::istringstream iss(terrnTxt);
     std::string line;
@@ -1569,9 +2090,33 @@ inline bool PrepareTerrn2Map(const ModEntry& e, PreparedTerrain& out, std::strin
             size_t eq = t.find('=');
             if (eq != std::string::npos)
             {
-                std::string k = tex::LowerStr(tex::TrimStr(t.substr(0, eq)));
+                std::string rawK = tex::TrimStr(t.substr(0, eq));
+                std::string k = tex::LowerStr(rawK);
                 std::string v = tex::TrimStr(t.substr(eq + 1));
                 if (k == "navigationmapimage") { navMapImg = v; continue; }
+                int tpNum = 0; char tpProp[32] = {};
+                if (std::sscanf(k.c_str(), "telepoint%d/%31s", &tpNum, tpProp) == 2 && tpNum >= 1)
+                {
+                    std::string prop(tpProp);
+                    if (prop == "position")
+                    {
+                        float x = 0, y = 0, z = 0;
+                        std::string clean = v; for (char& c : clean) if (c == ',') c = ' ';
+                        std::istringstream pis(clean);
+                        if (pis >> x >> y >> z)
+                        {
+                            auto& tp = numberedTps[tpNum];
+                            tp.x = x; tp.y = y; tp.z = z;
+                            if (tp.name.empty()) tp.name = "Telepoint " + std::to_string(tpNum);
+                            numberedTpHasPos[tpNum] = true;
+                        }
+                    }
+                    else if (prop == "name")
+                    {
+                        numberedTps[tpNum].name = v;
+                    }
+                    continue;
+                }
                 auto cols = SplitCSV(v);
                 if (cols.size() >= 3)
                 {
@@ -1579,7 +2124,7 @@ inline bool PrepareTerrn2Map(const ModEntry& e, PreparedTerrain& out, std::strin
                     tp.x = (float)std::atof(cols[0].c_str());
                     tp.y = (float)std::atof(cols[1].c_str());
                     tp.z = (float)std::atof(cols[2].c_str());
-                    tp.name = (cols.size() >= 4 && !cols[3].empty()) ? cols[3] : tex::TrimStr(t.substr(0, eq));
+                    tp.name = (cols.size() >= 4 && !cols[3].empty()) ? cols[3] : rawK;
                     out.telepoints.push_back(tp);
                 }
             }
@@ -1600,10 +2145,22 @@ inline bool PrepareTerrn2Map(const ModEntry& e, PreparedTerrain& out, std::strin
             float sr = (std::fabs(ry) > 1e-4f) ? ry : rx;
             out.startYaw = 180.0f - sr;
         }
+        else if (k == "gravity")
+        {
+            float gv = (float)std::atof(v.c_str());
+            if (std::isfinite(gv) && std::fabs(gv) > 0.01f) out.field.gravity = gv;
+        }
+        else if (k == "ambientcolor")
+        {
+            ParseVec3Str(v, out.ambR, out.ambG, out.ambB);
+            out.hasCustomAmbient = true;
+        }
         else if (k == "water") out.field.hasWater = (v == "1" || tex::LowerStr(v) == "true" || tex::LowerStr(v) == "yes");
         else if (k == "waterline") out.field.waterY = (float)std::atof(v.c_str());
         else if (k == "waterbottomline") out.waterBottomY = (float)std::atof(v.c_str());
     }
+    for (const auto& kv : numberedTps)
+        if (numberedTpHasPos[kv.first]) out.telepoints.push_back(kv.second);
     if (otcFile.empty()) { CloseModZipCache(); outErr = "no GeometryConfig in .terrn2"; return false; }
 
     std::string otcTxt;
@@ -1670,8 +2227,8 @@ inline bool PrepareTerrn2Map(const ModEntry& e, PreparedTerrain& out, std::strin
     struct LayerSpec { float worldSize = 24.0f; std::string diffTex, blendTex; char blendMode = 'R'; float alpha = 1.0f; };
     struct PageSpec { std::string hmName; std::vector<LayerSpec> layers; };
     std::map<std::pair<int, int>, PageSpec> pages;
-    int maxPx = 0, maxPz = 0;
 
+    int maxPx = pagesX, maxPz = pagesZ;
     for (int pz = 0; pz <= pagesZ; pz++)
     {
         for (int px = 0; px <= pagesX; px++)
@@ -1684,10 +2241,9 @@ inline bool PrepareTerrn2Map(const ModEntry& e, PreparedTerrain& out, std::strin
             std::istringstream piss(pTxt);
             while (std::getline(piss, line))
             {
-                size_t sc = line.find_first_of(";#"); if (sc != std::string::npos) line.resize(sc);
-                size_t sl = line.find("//"); if (sl != std::string::npos) line.resize(sl);
                 std::string t = tex::TrimStr(line);
-                if (!t.empty()) lines.push_back(t);
+                if (t.empty() || t[0] == ';' || t[0] == '/') continue;
+                lines.push_back(t);
             }
             if (!lines.empty()) ps.hmName = lines[0];
             for (size_t li = 2; li < lines.size(); li++)
@@ -1869,7 +2425,7 @@ inline bool PrepareTerrn2Map(const ModEntry& e, PreparedTerrain& out, std::strin
             return decCache[k].w > 0 ? &decCache[k] : nullptr;
         };
 
-        const int S = (numPagesX > 1 || numPagesZ > 1) ? 1024 : 512;
+        const int S = (numPagesX > 1 || numPagesZ > 1) ? 2048 : 512;
         out.groundW = S; out.groundH = S;
         out.groundRgba.assign((size_t)S * S * 4, 255);
         int cellS_X = std::max(1, S / numPagesX);
@@ -2128,6 +2684,8 @@ inline void UploadTerrn2MapGL(PreparedTerrain&& prep, LoadedTerrain& out)
     out.startX = prep.startX; out.startY = prep.startY; out.startZ = prep.startZ;
     out.startYaw = prep.startYaw;
     out.waterBottomY = prep.waterBottomY;
+    out.ambR = prep.ambR; out.ambG = prep.ambG; out.ambB = prep.ambB;
+    out.hasCustomAmbient = prep.hasCustomAmbient;
     out.field = std::move(prep.field);
     out.hasCustomTex = prep.hasCustomTex;
     out.dbgMatsLoaded = prep.dbgMatsLoaded;
@@ -2135,6 +2693,14 @@ inline void UploadTerrn2MapGL(PreparedTerrain&& prep, LoadedTerrain& out)
     out.dbgTexFail = prep.dbgTexFail;
     out.telepoints = std::move(prep.telepoints);
     out.races = std::move(prep.races);
+    out.lights = std::move(prep.lights);
+    out.emitters = std::move(prep.emitters);
+    out.objSounds = std::move(prep.objSounds);
+    out.localizers = std::move(prep.localizers);
+    out.eventBoxes = std::move(prep.eventBoxes);
+    out.anims = std::move(prep.anims);
+    out.texPrints = std::move(prep.texPrints);
+    out.predefinedActors = std::move(prep.predefinedActors);
 
     if (!prep.terrVerts.empty() && !prep.terrIdx.empty())
     {
@@ -2246,6 +2812,8 @@ inline bool StepTerrn2UploadGL(TerrainUploadState& st, LoadedTerrain& out,
         out.startX = prep.startX; out.startY = prep.startY; out.startZ = prep.startZ;
         out.startYaw = prep.startYaw;
         out.waterBottomY = prep.waterBottomY;
+        out.ambR = prep.ambR; out.ambG = prep.ambG; out.ambB = prep.ambB;
+        out.hasCustomAmbient = prep.hasCustomAmbient;
         out.field = std::move(prep.field);
         out.hasCustomTex = prep.hasCustomTex;
         out.dbgMatsLoaded = prep.dbgMatsLoaded;
@@ -2253,6 +2821,14 @@ inline bool StepTerrn2UploadGL(TerrainUploadState& st, LoadedTerrain& out,
         out.dbgTexFail = prep.dbgTexFail;
         out.telepoints = std::move(prep.telepoints);
         out.races = std::move(prep.races);
+        out.lights = std::move(prep.lights);
+        out.emitters = std::move(prep.emitters);
+        out.objSounds = std::move(prep.objSounds);
+        out.localizers = std::move(prep.localizers);
+        out.eventBoxes = std::move(prep.eventBoxes);
+        out.anims = std::move(prep.anims);
+        out.texPrints = std::move(prep.texPrints);
+        out.predefinedActors = std::move(prep.predefinedActors);
 
         if (!prep.terrVerts.empty() && !prep.terrIdx.empty())
         {

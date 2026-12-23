@@ -1497,6 +1497,13 @@ Game::SkyState Game::computeSkyState() const
         s.sunDir[0]=-s.sunDir[0]; s.sunDir[1]=std::max(0.20f,-s.sunDir[1]); s.sunDir[2]=-s.sunDir[2];
         std::memcpy(s.lightDir, s.sunDir, 12); s.headBoost = 1.15f;
     }
+    if (terrain_.loaded && terrain_.hasCustomAmbient) {
+        float dayK = std::max(0.0f, std::min(1.0f, (el + 0.05f) / 0.45f));
+        float mixK = 0.45f * dayK;
+        s.ambCol[0] = s.ambCol[0] * (1.0f - mixK) + (s.ambCol[0] * terrain_.ambR * 1.1f) * mixK;
+        s.ambCol[1] = s.ambCol[1] * (1.0f - mixK) + (s.ambCol[1] * terrain_.ambG * 1.1f) * mixK;
+        s.ambCol[2] = s.ambCol[2] * (1.0f - mixK) + (s.ambCol[2] * terrain_.ambB * 1.1f) * mixK;
+    }
     std::memcpy(s.fogCol, s.skyHor, 12);
     static const float kFogs[5] = {320.f, 750.f, 1650.f, 3600.f, 11000.f}; s.fogDist = kFogs[std::min(4, std::max(0, cfg_.gfxDistMode))];
     if (terrain_.loaded && terrain_.field.hasWater && camEye_[1] < terrain_.field.waterY) {
@@ -2040,10 +2047,11 @@ void Game::drawTerrain(const SkyState& sky, const float* skyProjP)
                     mul4(mvp_, inst.modelMat, om);
                     glUniformMatrix4fv(uMvp,1,GL_FALSE,om); glUniformMatrix4fv(uMod,1,GL_FALSE,inst.modelMat);
                 }
+                float cr = sub.cr * inst.tintR, cg = sub.cg * inst.tintG, cb = sub.cb * inst.tintB;
                 float ca = tr ? std::min(sub.ca, 0.985f) : sub.ca;
-                if (sub.cr != lastCR || sub.cg != lastCG || sub.cb != lastCB || ca != lastCA) {
-                    lastCR = sub.cr; lastCG = sub.cg; lastCB = sub.cb; lastCA = ca;
-                    glUniform4f(uCol, sub.cr, sub.cg, sub.cb, ca);
+                if (cr != lastCR || cg != lastCG || cb != lastCB || ca != lastCA) {
+                    lastCR = cr; lastCG = cg; lastCB = cb; lastCA = ca;
+                    glUniform4f(uCol, cr, cg, cb, ca);
                 }
                 int uvc = sub.vertexColor ? 1 : 0;
                 if (pVC >= 0 && uUVC >= 0 && uvc != lastUseVC) { lastUseVC = uvc; glUniform1f(uUVC, uvc ? 1.f : 0.f); }
@@ -2657,6 +2665,33 @@ void Game::stepAndDrawParticles(double dt)
         }
     }
 
+    if (terrain_.loaded && !terrain_.emitters.empty() && particles_.size() < 180)
+    {
+        terrEmitAccum_ += fdt * 8.0f;
+        if (terrEmitAccum_ >= 1.0f)
+        {
+            terrEmitAccum_ = std::fmod(terrEmitAccum_, 1.0f);
+            for (const auto& em : terrain_.emitters)
+            {
+                if (particles_.size() >= 180) break;
+                float dx = em.x - camEye_[0], dy = em.y - camEye_[1], dz = em.z - camEye_[2];
+                if (dx*dx + dy*dy + dz*dz > 180.0f * 180.0f) continue;
+                std::string lt = tex::LowerStr(em.templateName);
+                float cr = 0.52f, cg = 0.54f, cb = 0.56f, ca = 0.24f, vy = 1.6f;
+                if (lt.find("fire") != std::string::npos || lt.find("flame") != std::string::npos)
+                { cr = 1.0f; cg = 0.48f + rnd() * 0.25f; cb = 0.12f; ca = 0.45f; vy = 2.2f; }
+                else if (lt.find("steam") != std::string::npos || lt.find("water") != std::string::npos || lt.find("splash") != std::string::npos)
+                { cr = 0.88f; cg = 0.92f; cb = 0.96f; ca = 0.26f; vy = 1.8f; }
+                float sc = std::max(0.25f, std::min(4.0f, em.scale));
+                particles_.push_back({
+                    em.x + (rnd() - 0.5f) * 0.35f * sc, em.y, em.z + (rnd() - 0.5f) * 0.35f * sc,
+                    (rnd() - 0.5f) * 0.55f, vy + rnd() * 0.6f, (rnd() - 0.5f) * 0.55f,
+                    0.0f, 1.1f + rnd() * 0.9f, 0.55f * sc, cr, cg, cb, ca
+                });
+            }
+        }
+    }
+
     for (size_t i = 0; i < particles_.size(); )
     {
         auto& p = particles_[i];
@@ -2682,6 +2717,116 @@ void Game::stepAndDrawParticles(double dt)
     drawColoredTexBatch(batchVerts_.data(), (int)(batchVerts_.size()/12), batchIdx_.data(), (int)batchIdx_.size(), glowTex_, true);
     glDepthMask(GL_TRUE); glDisable(GL_BLEND);
 }
+void Game::drawTerrainLights(const SkyState& sky)
+{
+    if (!gfxReady_ || !cfg_.gfxLights || !glowTex_ || !terrain_.loaded || terrain_.lights.empty()) return;
+    batchVerts_.clear(); batchIdx_.clear();
+    float boost = 0.55f + 0.65f * std::max(0.0f, std::min(1.2f, sky.headBoost));
+    for (const auto& lt : terrain_.lights)
+    {
+        float dx = lt.x - camEye_[0], dy = lt.y - camEye_[1], dz = lt.z - camEye_[2];
+        float d2 = dx*dx + dy*dy + dz*dz;
+        if (d2 > 360.0f * 360.0f) continue;
+        float dotF = dx*camFwd_[0] + dy*camFwd_[1] + dz*camFwd_[2];
+        if (dotF < -4.0f) continue;
+        float hs = std::max(0.2f, std::min(2.0f, lt.range / 10.0f)) * 1.4f;
+        float dist = std::sqrt(d2);
+        float fade = std::max(0.0f, std::min(1.0f, 1.0f - dist / 360.0f));
+        float al = std::min(0.92f, 0.52f * boost * fade);
+        if (al < 0.02f) continue;
+        float rx = camRight_[0]*hs, ry = camRight_[1]*hs, rz = camRight_[2]*hs;
+        float ux = camUp_[0]*hs, uy = camUp_[1]*hs, uz = camUp_[2]*hs;
+        uint16_t bv = (uint16_t)(batchVerts_.size() / 12);
+        if (bv + 4 > 60000) break;
+        auto pV = [&](float x, float y, float z, float u, float v) {
+            float d[12] = {x,y,z, 0,1,0, u,v, lt.r,lt.g,lt.b,al};
+            batchVerts_.insert(batchVerts_.end(), d, d + 12);
+        };
+        pV(lt.x-rx-ux, lt.y-ry-uy, lt.z-rz-uz, 0, 0);
+        pV(lt.x+rx-ux, lt.y+ry-uy, lt.z+rz-uz, 1, 0);
+        pV(lt.x+rx+ux, lt.y+ry+uy, lt.z+rz+uz, 1, 1);
+        pV(lt.x-rx+ux, lt.y-ry+uy, lt.z-rz+uz, 0, 1);
+        uint16_t qi[6] = {bv, (uint16_t)(bv+1), (uint16_t)(bv+2), bv, (uint16_t)(bv+2), (uint16_t)(bv+3)};
+        batchIdx_.insert(batchIdx_.end(), qi, qi + 6);
+    }
+    if (batchIdx_.empty()) return;
+    glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE); glDepthMask(GL_FALSE); glDisable(GL_CULL_FACE);
+    drawColoredTexBatch(batchVerts_.data(), (int)(batchVerts_.size() / 12), batchIdx_.data(), (int)batchIdx_.size(), glowTex_, true);
+    glDepthMask(GL_TRUE); glDisable(GL_BLEND);
+}
+
+void Game::spawnPredefinedMapActors()
+{
+    if (!terrain_.loaded || terrain_.predefinedActors.empty()) return;
+    if (net_.state() == rornet::NetClient::ST_CONNECTED) return;
+    int keepActive = activeActor_;
+    int spawned = 0;
+    const int kMaxPredef = 6;
+    auto baseOf = [](const std::string& p) {
+        size_t s = p.find_last_of("/\\:");
+        return tex::LowerStr(s == std::string::npos ? p : p.substr(s + 1));
+    };
+    for (const auto& pa : terrain_.predefinedActors)
+    {
+        if (spawned >= kMaxPredef) break;
+        if (pa.type == 4 && !terrain_.field.hasWater) continue; // boats require water
+        std::string want = baseOf(pa.filename);
+        if (want.empty()) continue;
+        int foundIdx = -1;
+        for (size_t i = 0; i < scan_.entries.size(); i++)
+        {
+            if (baseOf(scan_.entries[i].inner.empty() ? scan_.entries[i].source : scan_.entries[i].inner) == want)
+            { foundIdx = (int)i; break; }
+        }
+        if (foundIdx < 0) continue;
+        hasSpawnOv_ = true;
+        spawnOvX_ = pa.x; spawnOvY_ = pa.y; spawnOvZ_ = pa.z; spawnOvYaw_ = pa.yawDeg;
+        bool ok = spawnVehicle((size_t)foundIdx, true);
+        hasSpawnOv_ = false;
+        if (ok) spawned++;
+    }
+    if (keepActive >= 0 && keepActive < (int)actors_.size()) activeActor_ = keepActive;
+}
+
+void Game::updateTerrainEventBoxes()
+{
+    if (!terrain_.loaded || terrain_.eventBoxes.empty() || actors_.empty()) { lastEventBoxIdx_ = -1; return; }
+    const Actor& a = actors_[std::min(activeActor_, (int)actors_.size() - 1)];
+    if (a.unstable || a.sim.nodes().empty()) return;
+    mini::V3 p = a.sim.nodes()[0].pos;
+    int hit = -1;
+    for (size_t i = 0; i < terrain_.eventBoxes.size(); i++)
+    {
+        const auto& eb = terrain_.eventBoxes[i];
+        float lx = p.x - eb.x, ly = p.y - eb.y, lz = p.z - eb.z;
+        if (lx >= eb.minX && lx <= eb.maxX && ly >= eb.minY && ly <= eb.maxY && lz >= eb.minZ && lz <= eb.maxZ)
+        { hit = (int)i; break; }
+    }
+    if (hit != lastEventBoxIdx_)
+    {
+        lastEventBoxIdx_ = hit;
+        if (hit >= 0)
+        {
+            const auto& eb = terrain_.eventBoxes[hit];
+            status_ = "Zone: " + eb.eventName + (eb.instanceName.empty() ? "" : (" (" + eb.instanceName + ")"));
+        }
+    }
+}
+
+const rorterr::TerrainLocalizer* Game::nearestLocalizer(int type, float x, float z) const
+{
+    if (!terrain_.loaded) return nullptr;
+    const rorterr::TerrainLocalizer* best = nullptr;
+    float bestD2 = 1e18f;
+    for (const auto& loc : terrain_.localizers)
+    {
+        if (type >= 0 && loc.type != type) continue;
+        float dx = loc.x - x, dz = loc.z - z, d2 = dx*dx + dz*dz;
+        if (d2 < bestD2) { bestD2 = d2; best = &loc; }
+    }
+    return best;
+}
+
 void Game::drawTuneOverlay()
 {
     if (tuneVehIdx_ < 0 || tuneVehIdx_ >= (int)scan_.entries.size()) { tuneVehIdx_ = -1; return; }
@@ -3497,8 +3642,11 @@ void Game::pollMapLoad()
         loadAfl(actors_[i].model.fusedrag_airfoil);
         actors_[i].unstable = false;
     }
+    bool wasGfxRestore = gfxLostPreserve_;
     gfxLostPreserve_ = false;
     gfxLostSaved_.clear();
+    lastEventBoxIdx_ = -1;
+    if (!wasGfxRestore) spawnPredefinedMapActors();
     loadMapWaypoints();
 }
 
@@ -3601,10 +3749,10 @@ bool Game::spawnVehicle(size_t index, bool addToScene, rorai::AIMode aiMode, int
     if (!r.ok) { status_ = "Cannot spawn " + e.label + "\n" + r.error + "\n" + r.log; return false; }
 
     bool wasOnFoot = onFoot_;
-    float spawnX = terrain_.loaded ? terrain_.startX : 0.0f;
-    float spawnZ = terrain_.loaded ? terrain_.startZ : 0.0f;
-    float spawnY = terrain_.loaded ? terrain_.startY : -1e9f;
-    float spawnYaw = terrain_.loaded ? terrain_.startYaw : 0.0f;
+    float spawnX = hasSpawnOv_ ? spawnOvX_ : (terrain_.loaded ? terrain_.startX : 0.0f);
+    float spawnZ = hasSpawnOv_ ? spawnOvZ_ : (terrain_.loaded ? terrain_.startZ : 0.0f);
+    float spawnY = hasSpawnOv_ ? spawnOvY_ : (terrain_.loaded ? terrain_.startY : -1e9f);
+    float spawnYaw = hasSpawnOv_ ? spawnOvYaw_ : (terrain_.loaded ? terrain_.startYaw : 0.0f);
     if (spawnAtHere_)
     {
         if (wasOnFoot)
@@ -9301,8 +9449,13 @@ void Game::drawScene(double dt)
         }
         finishActorGL();
     }
-    glDisable(GL_CULL_FACE); if (cfg_.gfxLights) for (size_t ai = 0; ai < actors_.size(); ai++) if (visActors[ai] && !actors_[ai].unstable) drawFlares3D(actors_[ai]);
+    glDisable(GL_CULL_FACE);
+    if (cfg_.gfxLights) {
+        drawTerrainLights(sky);
+        for (size_t ai = 0; ai < actors_.size(); ai++) if (visActors[ai] && !actors_[ai].unstable) drawFlares3D(actors_[ai]);
+    }
     glDepthMask(GL_TRUE); glDisable(GL_BLEND); stepAndDrawParticles(dt);
+    updateTerrainEventBoxes();
     if (doProf) { double nT = nowSec(); profCrMs_ = profCrMs_*0.9 + (nT-pT)*100.0; }
     if (showWire_ || grabMode_)
     {
