@@ -6893,6 +6893,7 @@ static void uiLine(std::vector<float>& out, float x0, float y0, float x1, float 
 static void uiPolyFill(std::vector<float>& out, float cx, float cy, const UiPt* pts, int cnt,
                        float r, float g, float b, float a)
 {
+    if (!pts || cnt < 3) return;
     for (int i = 0; i < cnt; i++) {
         const UiPt& p0 = pts[i];
         const UiPt& p1 = pts[(i + 1) % cnt];
@@ -6903,6 +6904,7 @@ static void uiPolyFill(std::vector<float>& out, float cx, float cy, const UiPt* 
 static void uiPolyStroke(std::vector<float>& out, const UiPt* pts, int cnt, float th,
                          float r, float g, float b, float a, bool closed = true)
 {
+    if (!pts || cnt < 2) return;
     int lim = closed ? cnt : (cnt - 1);
     for (int i = 0; i < lim; i++) {
         const UiPt& p0 = pts[i];
@@ -6936,8 +6938,9 @@ static void uiArcStroke(std::vector<float>& out, float cx, float cy, float rad, 
     }
 }
 
-static int uiRoundRectPts(float x, float y, float w, float h, float rad, UiPt* pts)
+static int uiRoundRectPts(float x, float y, float w, float h, float rad, UiPt* pts, int maxPts)
 {
+    if (!pts || maxPts < 4) return 0;
     rad = std::max(0.0f, std::min(rad, std::min(w, h) * 0.48f));
     static constexpr float kHalfPi = 1.570796327f;
     const int cs = 4;
@@ -6948,14 +6951,16 @@ static int uiRoundRectPts(float x, float y, float w, float h, float rad, UiPt* p
     for (int c = 0; c < 4; c++) {
         for (int k = 0; k <= cs; k++) {
             float ang = sa[c] + kHalfPi * ((float)k / (float)cs);
+            if (n >= maxPts) return n;
             pts[n++] = {cx[c] + std::cos(ang) * rad, cy[c] + std::sin(ang) * rad};
         }
     }
     return n;
 }
 
-static int uiChamferRectPts(float x, float y, float w, float h, float ch, UiPt* pts)
+static int uiChamferRectPts(float x, float y, float w, float h, float ch, UiPt* pts, int maxPts)
 {
+    if (!pts || maxPts < 8) return 0;
     ch = std::max(0.0f, std::min(ch, std::min(w, h) * 0.36f));
     pts[0] = {x + ch, y};     pts[1] = {x + w - ch, y};
     pts[2] = {x + w, y + ch}; pts[3] = {x + w, y + h - ch};
@@ -7014,8 +7019,8 @@ static bool drawHudVectorIcon(std::vector<float>& out, int btnId, int pack,
     case 2: // B_BRAKE
     {
         float pw = u * 0.98f, ph = u * 0.82f;
-        UiPt pts[4];
-        int np = uiRoundRectPts(cx - pw, cy - ph*0.62f, pw * 2.0f, ph * 1.24f, u * 0.18f, pts);
+        UiPt pts[24];
+        int np = uiRoundRectPts(cx - pw, cy - ph*0.62f, pw * 2.0f, ph * 1.24f, u * 0.18f, pts, 24);
         uiPolyFill(out, cx, cy, pts, np, r, g, b, a * (rally ? 0.28f : 0.18f));
         uiPolyStroke(out, pts, np, th * 0.85f, r, g, b, a, true);
         if (rally) {
@@ -7078,8 +7083,8 @@ static bool drawHudVectorIcon(std::vector<float>& out, int btnId, int pack,
     }
     case 15: // B_CAM
     {
-        UiPt pts[4];
-        int np = uiRoundRectPts(cx - u*0.78f, cy - u*0.44f, u*1.56f, u*0.92f, u*0.16f, pts);
+        UiPt pts[24];
+        int np = uiRoundRectPts(cx - u*0.78f, cy - u*0.44f, u*1.56f, u*0.92f, u*0.16f, pts, 24);
         uiPolyStroke(out, pts, np, th*0.72f, r,g,b,a, true);
         uiCircleFill(out, cx, cy + u*0.02f, u*0.26f, 12, r,g,b,a);
         uiQuad(out, cx - u*0.24f, cy - u*0.60f, cx + u*0.24f, cy - u*0.60f, cx + u*0.34f, cy - u*0.44f, cx - u*0.34f, cy - u*0.44f, r,g,b,a);
@@ -7226,8 +7231,8 @@ void Game::drawButton(const Btn& b, bool pressed, bool active)
         // Rounded (1) or Glass (3)
         float rad = std::min(14.0f * sc_, minDim * 0.28f);
         UiPt sh[24], pts[24];
-        int ns = uiRoundRectPts(b.r.x + 2*sc_, b.r.y + 3*sc_, b.r.w, b.r.h, rad, sh);
-        int np = uiRoundRectPts(b.r.x, b.r.y, b.r.w, b.r.h, rad, pts);
+        int ns = uiRoundRectPts(b.r.x + 2*sc_, b.r.y + 3*sc_, b.r.w, b.r.h, rad, sh, 24);
+        int np = uiRoundRectPts(b.r.x, b.r.y, b.r.w, b.r.h, rad, pts, 24);
         uiPolyFill(uiVerts_, cx + 2*sc_, cy + 3*sc_, sh, ns, 0.02f, 0.03f, 0.05f, fillA * 0.50f);
         float cFillA = (vStyle == 3) ? fillA * 0.68f : fillA;
         uiPolyFill(uiVerts_, cx, cy, pts, np, br, bg, bb, cFillA);
@@ -7241,7 +7246,7 @@ void Game::drawButton(const Btn& b, bool pressed, bool active)
         // Outline (neon border, light center)
         float rad = std::min(10.0f * sc_, minDim * 0.22f);
         UiPt pts[24];
-        int np = uiRoundRectPts(b.r.x, b.r.y, b.r.w, b.r.h, rad, pts);
+        int np = uiRoundRectPts(b.r.x, b.r.y, b.r.w, b.r.h, rad, pts, 24);
         float cFillA = (pressed || active) ? (fillA * 0.76f) : (fillA * 0.24f);
         uiPolyFill(uiVerts_, cx, cy, pts, np, br, bg, bb, cFillA);
         uiPolyStroke(uiVerts_, pts, np, 2.5f * sc_, ar, ag, ab, std::min(1.0f, fillA + 0.24f), true);
@@ -7249,8 +7254,8 @@ void Game::drawButton(const Btn& b, bool pressed, bool active)
         // Tech / Chamfered (4)
         float ch = std::min(12.0f * sc_, minDim * 0.24f);
         UiPt sh[8], pts[8];
-        uiChamferRectPts(b.r.x + 2*sc_, b.r.y + 3*sc_, b.r.w, b.r.h, ch, sh);
-        uiChamferRectPts(b.r.x, b.r.y, b.r.w, b.r.h, ch, pts);
+        uiChamferRectPts(b.r.x + 2*sc_, b.r.y + 3*sc_, b.r.w, b.r.h, ch, sh, 8);
+        uiChamferRectPts(b.r.x, b.r.y, b.r.w, b.r.h, ch, pts, 8);
         uiPolyFill(uiVerts_, cx + 2*sc_, cy + 3*sc_, sh, 8, 0.02f, 0.03f, 0.05f, fillA * 0.58f);
         uiPolyFill(uiVerts_, cx, cy, pts, 8, br, bg, bb, fillA * 0.94f);
         rect(b.r.x + 2*sc_, b.r.y + ch, 3.0f*sc_, std::max(0.0f, b.r.h - ch*2.0f), ar, ag, ab, std::min(1.0f, fillA + 0.22f));
