@@ -56,6 +56,7 @@ struct App
     std::vector<std::string> dirs;
 } g;
 
+extern "C" double g_rorProfSwapMs, g_rorProfPreSwapSec;
 double nowSec()
 {
     timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -548,6 +549,8 @@ void android_main(android_app* app)
             }
             g.game.frame(dt);
             PlatformSyncTextBar(g.game.textBarSpec());
+            double _sw0 = nowSec();
+            g_rorProfPreSwapSec = _sw0;
             if (!eglSwapBuffers(g.dpy, g.surf))
             {
                 EGLint err = eglGetError();
@@ -555,6 +558,7 @@ void android_main(android_app* app)
                 PlatformLog(eb);
                 if (err == EGL_CONTEXT_LOST && app->window) { termEgl(); g.hasWindow = initEgl(); }
             }
+            g_rorProfSwapMs = g_rorProfSwapMs * 0.90 + (nowSec() - _sw0) * 1000.0 * 0.10;
             if (fpsLim > 0)
             {
                 double target = (1.0 / (double)fpsLim) - 0.0002;

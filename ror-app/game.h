@@ -142,7 +142,7 @@ private:
         B_MENU_TIME_TOG, B_TIME_M1H, B_TIME_P1H, B_TIME_DAY, B_TIME_DUSK, B_TIME_NIGHT, B_TIME_SPD, B_GFX_PRESET,
         B_HUD_COMPACT, B_DEL_CAR, B_PARK_TOG, B_CHAR_TOG, B_CHAR_JUMP,
         B_SAVE_STATE, B_LOAD_STATE, B_OPEN_ORIG_GITHUB, B_TP_NEXT, B_MENU_BG_NEXT, B_OPEN_GITHUB,
-        B_SET_AUTOGEAR, B_SET_DBGHUD, B_SET_DBGBEAMS, B_SET_CHAR, B_SET_BGBTN, B_SET_REPODIR, B_PICK_SAF, B_SET_RACE_PENALTY, B_SET_IMPACT_VOL, B_SET_ENGINE_VOL,
+        B_SET_AUTOGEAR, B_SET_DBGHUD, B_SET_DBGBEAMS, B_SET_DBGPROF, B_SET_CHAR, B_SET_BGBTN, B_SET_REPODIR, B_PICK_SAF, B_SET_RACE_PENALTY, B_SET_IMPACT_VOL, B_SET_ENGINE_VOL,
         B_COL_BACK, B_COL_THEME, B_COL_TEXT, B_COL_TEXT_HEX, B_COL_RESET, B_HUD_COLOR, B_HUD_HEX,
         B_SLOWMO_MENU, B_SM_BACK, B_SM_MODE, B_SM_SINGLE, B_SM_BIT_BASE = 2600, B_SM_BIT_END = 2610,
         B_REP_FWD, B_REP_BACK, B_REP_LEFT, B_REP_RIGHT, B_REP_UP, B_REP_DN, B_REP_ROT_L, B_REP_ROT_R, B_REP_SNAP, B_REP_SPD, B_REP_SOFT, B_REP_LIVE, B_REP_DONE,
@@ -210,7 +210,7 @@ private:
         bool enableKeyboard = true;
         bool classicAutoGear = false;
         int hudFpsMode = 1; // 0=OFF, 1=FPS, 2=FPS+SLOW, 3=FPS+SLOW+P/G
-        bool showHudBeams = true;
+        bool showHudBeams = true, showHudProf = false;
         bool enableCharacter = true;
         bool showBgSwitchBtn = true;
         int menuBgMode = 0;
@@ -469,6 +469,7 @@ private:
     int vcamFrameCtr_ = 0;
     unsigned vcamFbo_ = 0, vcamRbo_ = 0, renderdashFbo_ = 0;
     int rdFrameCtr_ = 0;
+    double profRdMs_ = 0, profVcMs_ = 0, profUpMs_ = 0, profShMs_ = 0, profTsMs_ = 0, profObMs_ = 0, profSrMs_ = 0, profCrMs_ = 0, profSyMs_ = 0, profUiMs_ = 0, profLastSceneEnd_ = 0;
     int radialOpen_ = 0, radialTouchId_ = -1, radialSel_ = -1;
     float radialCX_ = 0.0f, radialCY_ = 0.0f;
     std::string status_;
@@ -520,6 +521,9 @@ private:
     unsigned progShadowCast_ = 0, progShadowRecv_ = 0, shadowFbo_ = 0, shadowTex_ = 0, shadowRbo_ = 0;
     int shadowRes_ = 0;
     int locSCPos_ = 0, locSCMvp_ = 0, locSRPos_ = 0, locSRMvp_ = 0, locSRShMat_ = 0, locSRShTex_ = 0, locSRModel_ = 0, locSRTexel_ = -1;
+    unsigned progTexAlpha_ = 0, progTexObj_ = 0;
+    bool terrFrustumClip_ = false;
+    struct TexALocs { int pos=-1,norm=-1,uv=-1,vc=-1,mvp=-1,mod=-1,samp=-1,dmgSamp=-1,hasDmg=-1,col=-1,em=-1,useVC=-1,uvs=-1,lDir=-1,lCol=-1,amb=-1,hPos=-1,hDir=-1,hRng=-1,hPow=-1,cam=-1,fogC=-1,fogD=-1; } texALoc_, texObjLoc_;
     float shadowMat_[16]{}; bool hasActiveShadow_ = false;
     int locWatPos_ = 0, locWatMvp_ = 0, locWatCam_ = 0, locWatTime_ = 0, locWatSunDir_ = 0, locWatSkyCol_ = 0, locWatLightCol_ = 0, locWatFogCol_ = 0, locWatFogDist_ = 0;
     std::vector<VisTerrSub> visOpaque_, visTransp_;

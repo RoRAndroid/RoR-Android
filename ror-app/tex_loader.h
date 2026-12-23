@@ -346,7 +346,7 @@ inline unsigned UploadPreparedGL(int w, int h, const std::vector<uint8_t>& rgba)
     if (w >= 4 && h >= 4)
     {
         glGenerateMipmap(GL_TEXTURE_2D);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_NEAREST);
     }
     else
     {
