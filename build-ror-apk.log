@@ -1,4 +1,4 @@
-run: 51378587043  commit: 4b3727d6ec8c64eb20752b47548a279599464ab5  status: success
+run: 51379776251  commit: 9e8788fd37bb1ce0705000c8c75c2a6c0b83c969  status: success
 -- Detecting C compiler ABI info - done
 -- Check for working C compiler: /usr/local/lib/android/sdk/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/bin/clang - skipped
 -- Detecting C compile features
@@ -8,59 +8,59 @@ run: 51378587043  commit: 4b3727d6ec8c64eb20752b47548a279599464ab5  status: succ
 -- Check for working CXX compiler: /usr/local/lib/android/sdk/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++ - skipped
 -- Detecting CXX compile features
 -- Detecting CXX compile features - done
--- Configuring done (4.8s)
+-- Configuring done (8.6s)
 -- Generating done (0.0s)
 -- Build files have been written to: /home/runner/work/RoR-Android/RoR-Android/apk-work/build-arm64-v8a
 [1/53] Building C object CMakeFiles/native_app_glue.dir/usr/local/lib/android/sdk/ndk/30.0.16248370/sources/android/native_app_glue/android_native_app_glue.c.o
 [2/53] Linking C static library libnative_app_glue.a
 [3/53] Building C object CMakeFiles/miniz.dir/third_party/miniz.c.o
 [4/53] Linking C static library libminiz.a
-[5/53] Building CXX object CMakeFiles/ror_drive.dir/mods.cpp.o
-[6/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/apk-work/keyword_str.cpp.o
-[7/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rig_loader.cpp.o
-[8/53] Building CXX object CMakeFiles/ror_drive.dir/android_main.cpp.o
-[9/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/mini_spawner.cpp.o
-[10/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/resources/rig_def_fileformat/RigDef_Node.cpp.o
+[5/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/apk-work/keyword_str.cpp.o
+[6/53] Building CXX object CMakeFiles/ror_drive.dir/mods.cpp.o
+[7/53] Building CXX object CMakeFiles/ror_drive.dir/android_main.cpp.o
+[8/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rig_loader.cpp.o
+[9/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/resources/rig_def_fileformat/RigDef_Node.cpp.o
+[10/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/mini_spawner.cpp.o
 [11/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/resources/rig_def_fileformat/RigDef_File.cpp.o
 [12/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/resources/rig_def_fileformat/RigDef_SequentialImporter.cpp.o
 [13/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/resources/rig_def_fileformat/RigDef_Validator.cpp.o
 [14/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/Differentials.cpp.o
-[15/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/SimData.cpp.o
-[16/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/CmdKeyInertia.cpp.o
+[15/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/CmdKeyInertia.cpp.o
+[16/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/SimData.cpp.o
 [17/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/SlideNode.cpp.o
-[18/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/collision/PointColDetector.cpp.o
-[19/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/collision/DynamicCollisions.cpp.o
-[20/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/resources/rig_def_fileformat/RigDef_Parser.cpp.o
+[18/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/resources/rig_def_fileformat/RigDef_Parser.cpp.o
+[19/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/collision/PointColDetector.cpp.o
+[20/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/collision/DynamicCollisions.cpp.o
 [21/53] Building CXX object CMakeFiles/ror_drive.dir/gen_col/Collisions.cpp.o
-[22/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/air/Airfoil.cpp.o
-[23/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/air/AirBrake.cpp.o
-[24/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/air/TurboProp.cpp.o
-[25/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/air/TurboJet.cpp.o
-[26/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/water/Buoyance.cpp.o
-[27/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/water/ScrewProp.cpp.o
-[28/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/water/Wavefield.cpp.o
+[22/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/air/AirBrake.cpp.o
+[23/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/air/TurboJet.cpp.o
+[24/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/water/Buoyance.cpp.o
+[25/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/air/Airfoil.cpp.o
+[26/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/air/TurboProp.cpp.o
+[27/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/water/Wavefield.cpp.o
+[28/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/ActorSlideNode.cpp.o
 [29/53] Building CXX object CMakeFiles/ror_drive.dir/gen_col/ActorForcesEuler.cpp.o
-[30/53] Building CXX object CMakeFiles/ror_drive.dir/game.cpp.o
-[31/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/ActorSlideNode.cpp.o
+[30/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/water/ScrewProp.cpp.o
+[31/53] Building CXX object CMakeFiles/ror_drive.dir/game.cpp.o
 [32/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/flex/FlexMesh.cpp.o
 [33/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/flex/FlexObj.cpp.o
 [34/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/ActorSpawnerFlow.cpp.o
 [35/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/flex/FlexMeshWheel.cpp.o
-[36/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/Actor.cpp.o
-[37/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/flex/FlexAirfoil.cpp.o
-[38/53] Building CXX object CMakeFiles/ror_drive.dir/gen_col/ActorSpawner.cpp.o
-[39/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/ror_phys_shim/FlexFactory_stub.cpp.o
+[36/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/flex/FlexAirfoil.cpp.o
+[37/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/Actor.cpp.o
+[38/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/ror_phys_shim/FlexFactory_stub.cpp.o
+[39/53] Building CXX object CMakeFiles/ror_drive.dir/gen_col/ActorSpawner.cpp.o
 [40/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/gameplay/TorqueCurve.cpp.o
 [41/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/flex/FlexBody.cpp.o
-[42/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/gameplay/Engine.cpp.o
-[43/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/gameplay/AutoPilot.cpp.o
+[42/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/gameplay/AutoPilot.cpp.o
+[43/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/gameplay/Engine.cpp.o
 [44/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/gameplay/CruiseControl.cpp.o
 [45/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/gfx/GfxData.cpp.o
 [46/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/gameplay/Landusemap.cpp.o
-[47/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/utils/GenericFileFormat.cpp.o
-[48/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/ror_phys_shim/stubs_orig.cpp.o
+[47/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/ror_phys_shim/stubs_orig.cpp.o
+[48/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/resources/tuneup_fileformat/TuneupFileFormat.cpp.o
 [49/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/ror_phys_shim/ogre_phys_min.cpp.o
-[50/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/resources/tuneup_fileformat/TuneupFileFormat.cpp.o
+[50/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/utils/GenericFileFormat.cpp.o
 [51/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/resources/addonpart_fileformat/AddonPartFileFormat.cpp.o
 [52/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/ror_phys_bridge/ror_orig_backend.cpp.o
 [53/53] Linking CXX shared library libror_drive.so
@@ -77,59 +77,59 @@ run: 51378587043  commit: 4b3727d6ec8c64eb20752b47548a279599464ab5  status: succ
 -- Check for working CXX compiler: /usr/local/lib/android/sdk/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++ - skipped
 -- Detecting CXX compile features
 -- Detecting CXX compile features - done
--- Configuring done (0.5s)
+-- Configuring done (0.9s)
 -- Generating done (0.0s)
 -- Build files have been written to: /home/runner/work/RoR-Android/RoR-Android/apk-work/build-x86_64
 [1/53] Building C object CMakeFiles/native_app_glue.dir/usr/local/lib/android/sdk/ndk/30.0.16248370/sources/android/native_app_glue/android_native_app_glue.c.o
 [2/53] Linking C static library libnative_app_glue.a
 [3/53] Building C object CMakeFiles/miniz.dir/third_party/miniz.c.o
 [4/53] Linking C static library libminiz.a
-[5/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/apk-work/keyword_str.cpp.o
-[6/53] Building CXX object CMakeFiles/ror_drive.dir/android_main.cpp.o
-[7/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rig_loader.cpp.o
-[8/53] Building CXX object CMakeFiles/ror_drive.dir/mods.cpp.o
-[9/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/resources/rig_def_fileformat/RigDef_Node.cpp.o
-[10/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/resources/rig_def_fileformat/RigDef_SequentialImporter.cpp.o
-[11/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/mini_spawner.cpp.o
+[5/53] Building CXX object CMakeFiles/ror_drive.dir/mods.cpp.o
+[6/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rig_loader.cpp.o
+[7/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/apk-work/keyword_str.cpp.o
+[8/53] Building CXX object CMakeFiles/ror_drive.dir/android_main.cpp.o
+[9/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/mini_spawner.cpp.o
+[10/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/resources/rig_def_fileformat/RigDef_Node.cpp.o
+[11/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/resources/rig_def_fileformat/RigDef_SequentialImporter.cpp.o
 [12/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/resources/rig_def_fileformat/RigDef_File.cpp.o
 [13/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/resources/rig_def_fileformat/RigDef_Validator.cpp.o
-[14/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/Differentials.cpp.o
-[15/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/SimData.cpp.o
+[14/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/SimData.cpp.o
+[15/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/Differentials.cpp.o
 [16/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/CmdKeyInertia.cpp.o
-[17/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/resources/rig_def_fileformat/RigDef_Parser.cpp.o
+[17/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/SlideNode.cpp.o
 [18/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/collision/PointColDetector.cpp.o
 [19/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/collision/DynamicCollisions.cpp.o
-[20/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/SlideNode.cpp.o
+[20/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/resources/rig_def_fileformat/RigDef_Parser.cpp.o
 [21/53] Building CXX object CMakeFiles/ror_drive.dir/gen_col/Collisions.cpp.o
-[22/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/air/Airfoil.cpp.o
-[23/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/air/AirBrake.cpp.o
+[22/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/air/AirBrake.cpp.o
+[23/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/air/Airfoil.cpp.o
 [24/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/air/TurboJet.cpp.o
-[25/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/air/TurboProp.cpp.o
-[26/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/water/Buoyance.cpp.o
-[27/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/water/ScrewProp.cpp.o
+[25/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/water/ScrewProp.cpp.o
+[26/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/air/TurboProp.cpp.o
+[27/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/water/Buoyance.cpp.o
 [28/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/water/Wavefield.cpp.o
 [29/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/ActorSlideNode.cpp.o
 [30/53] Building CXX object CMakeFiles/ror_drive.dir/gen_col/ActorForcesEuler.cpp.o
-[31/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/flex/FlexObj.cpp.o
-[32/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/ActorSpawnerFlow.cpp.o
-[33/53] Building CXX object CMakeFiles/ror_drive.dir/game.cpp.o
-[34/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/Actor.cpp.o
-[35/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/flex/FlexMesh.cpp.o
-[36/53] Building CXX object CMakeFiles/ror_drive.dir/gen_col/ActorSpawner.cpp.o
-[37/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/flex/FlexMeshWheel.cpp.o
-[38/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/flex/FlexAirfoil.cpp.o
-[39/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/gameplay/TorqueCurve.cpp.o
-[40/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/ror_phys_shim/FlexFactory_stub.cpp.o
-[41/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/flex/FlexBody.cpp.o
-[42/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/gameplay/CruiseControl.cpp.o
-[43/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/gameplay/AutoPilot.cpp.o
-[44/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/gameplay/Engine.cpp.o
-[45/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/gfx/GfxData.cpp.o
+[31/53] Building CXX object CMakeFiles/ror_drive.dir/game.cpp.o
+[32/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/flex/FlexObj.cpp.o
+[33/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/flex/FlexMesh.cpp.o
+[34/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/ActorSpawnerFlow.cpp.o
+[35/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/flex/FlexAirfoil.cpp.o
+[36/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/flex/FlexMeshWheel.cpp.o
+[37/53] Building CXX object CMakeFiles/ror_drive.dir/gen_col/ActorSpawner.cpp.o
+[38/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/ror_phys_shim/FlexFactory_stub.cpp.o
+[39/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/Actor.cpp.o
+[40/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/physics/flex/FlexBody.cpp.o
+[41/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/gameplay/AutoPilot.cpp.o
+[42/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/gameplay/TorqueCurve.cpp.o
+[43/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/gfx/GfxData.cpp.o
+[44/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/gameplay/CruiseControl.cpp.o
+[45/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/gameplay/Engine.cpp.o
 [46/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/gameplay/Landusemap.cpp.o
-[47/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/ror_phys_shim/stubs_orig.cpp.o
-[48/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/utils/GenericFileFormat.cpp.o
+[47/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/ror_phys_shim/ogre_phys_min.cpp.o
+[48/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/ror_phys_shim/stubs_orig.cpp.o
 [49/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/resources/tuneup_fileformat/TuneupFileFormat.cpp.o
-[50/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/ror_phys_shim/ogre_phys_min.cpp.o
+[50/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/utils/GenericFileFormat.cpp.o
 [51/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/rigs-of-rods/source/main/resources/addonpart_fileformat/AddonPartFileFormat.cpp.o
 [52/53] Building CXX object CMakeFiles/ror_drive.dir/home/runner/work/RoR-Android/RoR-Android/ror-parser/ror_phys_bridge/ror_orig_backend.cpp.o
 [53/53] Linking CXX shared library libror_drive.so
@@ -146,6 +146,6 @@ WARNING: java.lang.System::loadLibrary has been called by org.conscrypt.NativeLi
 WARNING: Use --enable-native-access=ALL-UNNAMED to avoid a warning for callers in this module
 WARNING: Restricted methods will be blocked in a future release unless native access is enabled
 
-Готово: /home/runner/work/RoR-Android/RoR-Android/ror-android.apk v0.1094 (code=1094, 104M)
+Готово: /home/runner/work/RoR-Android/RoR-Android/ror-android.apk v0.1095 (code=1095, 104M)
 V3.0 Signer: certificate DN: CN=RoR Android, O=RoRAndroid, C=US
 V3.0 Signer: certificate SHA-256 digest: 8f1801a85fca97f86475330ac6f4c8a4b35fa7d017156b8a3b9fcb65844040ad
