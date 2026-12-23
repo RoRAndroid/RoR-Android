@@ -71,15 +71,16 @@ const char* kVSTex =
 
 const char* kFSTex =
     "#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\n"
-    "uniform sampler2D uTex; uniform sampler2D uDmgTex; uniform float uHasDmgTex; uniform vec4 uColor; uniform float uEmissive; uniform float uUseVertCol;\n"
+    "uniform sampler2D uTex; uniform sampler2D uDmgTex; uniform float uHasDmgTex; uniform vec4 uColor; uniform float uEmissive; uniform float uUseVertCol; uniform float uAlphaBlend;\n"
     "uniform vec3 uLightCol; uniform vec3 uAmbCol; uniform vec3 uHeadPos; uniform vec3 uHeadDir; uniform float uHeadRange; uniform float uHeadPow;\n"
     "uniform vec3 uCamPos; uniform vec3 uFogCol; uniform float uFogDist;\n"
     "varying vec2 vUV; varying vec4 vVertCol; varying float vNdL; varying vec3 vWorldPos;\n"
     "void main(){\n"
     "  mediump vec4 t = texture2D(uTex, vUV); if (uHasDmgTex > 0.5) { t = mix(t, texture2D(uDmgTex, vUV), clamp(vVertCol.a, 0.0, 1.0)); }\n"
     "  mediump vec4 vc = (uUseVertCol>0.5) ? vVertCol : vec4(1.0);\n"
-    "  if (uEmissive > 0.5) { gl_FragColor = vec4(t.rgb * uColor.rgb * vc.rgb, t.a * uColor.a * vc.a); return; }\n"
-    "  mediump float a = (uColor.a < 0.99 || vc.a < 0.99) ? (t.a * uColor.a * vc.a) : 1.0;\n"
+    "  mediump float vcA = (uHasDmgTex > 0.5) ? 1.0 : vc.a;\n"
+    "  mediump float a = (uAlphaBlend > 0.5 || uColor.a < 0.99 || vcA < 0.99) ? (t.a * uColor.a * vcA) : 1.0;\n"
+    "  if (uEmissive > 0.5) { gl_FragColor = vec4(t.rgb * uColor.rgb * vc.rgb, a); return; }\n"
     "  mediump vec3 lit = uAmbCol + uLightCol * vNdL;\n"
     "  if (uHeadPow > 0.01) { vec3 toF = vWorldPos - uHeadPos; float dist = length(toF);\n"
     "    if (dist > 0.1 && dist < uHeadRange) { mediump float cone = clamp((dot(toF/dist, uHeadDir)-0.78)/0.18,0.0,1.0); mediump float att = 1.0 - dist/uHeadRange; lit += vec3(1.0,0.96,0.85)*(uHeadPow*cone*att*att); } }\n"
@@ -90,16 +91,17 @@ const char* kFSTex =
 
 const char* kFSTexAlpha =
     "#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\n"
-    "uniform sampler2D uTex; uniform sampler2D uDmgTex; uniform float uHasDmgTex; uniform vec4 uColor; uniform float uEmissive; uniform float uUseVertCol;\n"
+    "uniform sampler2D uTex; uniform sampler2D uDmgTex; uniform float uHasDmgTex; uniform vec4 uColor; uniform float uEmissive; uniform float uUseVertCol; uniform float uAlphaCut;\n"
     "uniform vec3 uLightCol; uniform vec3 uAmbCol; uniform vec3 uHeadPos; uniform vec3 uHeadDir; uniform float uHeadRange; uniform float uHeadPow;\n"
     "uniform vec3 uCamPos; uniform vec3 uFogCol; uniform float uFogDist;\n"
     "varying vec2 vUV; varying vec4 vVertCol; varying float vNdL; varying vec3 vWorldPos;\n"
     "void main(){\n"
     "  mediump vec4 t = texture2D(uTex, vUV); if (uHasDmgTex > 0.5) { t = mix(t, texture2D(uDmgTex, vUV), clamp(vVertCol.a, 0.0, 1.0)); }\n"
-    "  if (t.a < 0.35) discard;\n"
+    "  if (t.a < uAlphaCut) discard;\n"
     "  mediump vec4 vc = (uUseVertCol>0.5) ? vVertCol : vec4(1.0);\n"
-    "  if (uEmissive > 0.5) { gl_FragColor = vec4(t.rgb * uColor.rgb * vc.rgb, t.a * uColor.a * vc.a); return; }\n"
-    "  mediump float a = (uColor.a < 0.99 || vc.a < 0.99) ? (t.a * uColor.a * vc.a) : 1.0;\n"
+    "  mediump float vcA = (uHasDmgTex > 0.5) ? 1.0 : vc.a;\n"
+    "  mediump float a = (uColor.a < 0.99 || vcA < 0.99) ? (t.a * uColor.a * vcA) : 1.0;\n"
+    "  if (uEmissive > 0.5) { gl_FragColor = vec4(t.rgb * uColor.rgb * vc.rgb, a); return; }\n"
     "  mediump vec3 lit = uAmbCol + uLightCol * vNdL;\n"
     "  if (uHeadPow > 0.01) { vec3 toF = vWorldPos - uHeadPos; float dist = length(toF);\n"
     "    if (dist > 0.1 && dist < uHeadRange) { mediump float cone = clamp((dot(toF/dist, uHeadDir)-0.78)/0.18,0.0,1.0); mediump float att = 1.0 - dist/uHeadRange; lit += vec3(1.0,0.96,0.85)*(uHeadPow*cone*att*att); } }\n"
@@ -141,14 +143,15 @@ const char* kVSTexRefl =
 const char* kFSTexRefl =
     "#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\n"
     "uniform sampler2D uTex; uniform sampler2D uDmgTex; uniform float uHasDmgTex; uniform sampler2D uSpecTex; uniform float uHasSpecTex; uniform vec3 uSpecParams;\n"
-    "uniform vec4 uColor; uniform float uAlphaTest; uniform float uEmissive; uniform float uUseVertCol;\n"
+    "uniform vec4 uColor; uniform float uAlphaTest; uniform float uEmissive; uniform float uUseVertCol; uniform float uAlphaBlend;\n"
     "uniform vec3 uLightCol; uniform vec3 uAmbCol; uniform vec3 uHeadPos; uniform vec3 uHeadDir; uniform float uHeadRange; uniform float uHeadPow;\n"
     "uniform vec3 uCamPos; uniform vec3 uFogCol; uniform float uFogDist; uniform vec3 uSkyTop; uniform vec3 uSkyHor; uniform vec3 uSunDir;\n"
     "varying vec2 vUV; varying vec4 vVertCol; varying float vNdL; varying vec3 vWorldPos; varying vec3 vWorldNorm;\n"
     "void main(){\n"
     "  mediump vec4 t = texture2D(uTex, vUV); if (uHasDmgTex > 0.5) { t = mix(t, texture2D(uDmgTex, vUV), clamp(vVertCol.a, 0.0, 1.0)); }\n"
     "  mediump vec4 vc = (uUseVertCol>0.5) ? vVertCol : vec4(1.0);\n"
-    "  mediump float a = (uColor.a < 0.99 || vc.a < 0.99) ? (t.a * uColor.a * vc.a) : 1.0;\n"
+    "  mediump float vcA = (uHasDmgTex > 0.5) ? 1.0 : vc.a;\n"
+    "  mediump float a = (uAlphaBlend > 0.5 || uColor.a < 0.99 || vcA < 0.99) ? (t.a * uColor.a * vcA) : 1.0;\n"
     "  mediump vec3 lit = uAmbCol + uLightCol * vNdL;\n"
     "  mediump vec3 col = t.rgb * uColor.rgb * vc.rgb * min(lit, vec3(1.65));\n"
     "  vec3 dCam = uCamPos - vWorldPos;\n"
@@ -798,7 +801,7 @@ void Game::gfxInit()
     locTexPos_ = glGetAttribLocation(progTex_, "aPos"); locTexNorm_ = glGetAttribLocation(progTex_, "aNorm");
     locTexUV_ = glGetAttribLocation(progTex_, "aUV"); locTexVertCol_ = glGetAttribLocation(progTex_, "aVertCol");
     locTexMvp_ = glGetUniformLocation(progTex_, "uMVP"); locTexModel_ = glGetUniformLocation(progTex_, "uModel"); locTexSamp_ = glGetUniformLocation(progTex_, "uTex");
-    locTexCol_ = glGetUniformLocation(progTex_, "uColor"); locTexAlpha_ = glGetUniformLocation(progTex_, "uAlphaTest");
+    locTexCol_ = glGetUniformLocation(progTex_, "uColor"); locTexAlpha_ = glGetUniformLocation(progTex_, "uAlphaTest"); locTexAlphaBlend_ = glGetUniformLocation(progTex_, "uAlphaBlend");
     locTexUseVertCol_ = glGetUniformLocation(progTex_, "uUseVertCol"); locTexDmgSamp_ = glGetUniformLocation(progTex_, "uDmgTex"); locTexHasDmg_ = glGetUniformLocation(progTex_, "uHasDmgTex"); locTexUVScroll_ = glGetUniformLocation(progTex_, "uUVScroll");
     locTexLightDir_ = glGetUniformLocation(progTex_, "uLightDir"); locTexLightCol_ = glGetUniformLocation(progTex_, "uLightCol");
     locTexAmbCol_ = glGetUniformLocation(progTex_, "uAmbCol"); locTexEmissive_ = glGetUniformLocation(progTex_, "uEmissive");
@@ -812,7 +815,7 @@ void Game::gfxInit()
         locRPos_ = glGetAttribLocation(progTexRefl_, "aPos"); locRNorm_ = glGetAttribLocation(progTexRefl_, "aNorm");
         locRUV_ = glGetAttribLocation(progTexRefl_, "aUV"); locRVertCol_ = glGetAttribLocation(progTexRefl_, "aVertCol");
         locRMvp_ = glGetUniformLocation(progTexRefl_, "uMVP"); locRModel_ = glGetUniformLocation(progTexRefl_, "uModel"); locRSamp_ = glGetUniformLocation(progTexRefl_, "uTex");
-        locRCol_ = glGetUniformLocation(progTexRefl_, "uColor"); locRAlpha_ = glGetUniformLocation(progTexRefl_, "uAlphaTest");
+        locRCol_ = glGetUniformLocation(progTexRefl_, "uColor"); locRAlpha_ = glGetUniformLocation(progTexRefl_, "uAlphaTest"); locRAlphaBlend_ = glGetUniformLocation(progTexRefl_, "uAlphaBlend");
         locRUseVC_ = glGetUniformLocation(progTexRefl_, "uUseVertCol"); locRDmgSamp_ = glGetUniformLocation(progTexRefl_, "uDmgTex"); locRHasDmg_ = glGetUniformLocation(progTexRefl_, "uHasDmgTex"); locRUVScroll_ = glGetUniformLocation(progTexRefl_, "uUVScroll");
         locRLightDir_ = glGetUniformLocation(progTexRefl_, "uLightDir"); locRLightCol_ = glGetUniformLocation(progTexRefl_, "uLightCol"); locRAmbCol_ = glGetUniformLocation(progTexRefl_, "uAmbCol");
         locRCamPos_ = glGetUniformLocation(progTexRefl_, "uCamPos"); locRFogCol_ = glGetUniformLocation(progTexRefl_, "uFogCol"); locRFogDist_ = glGetUniformLocation(progTexRefl_, "uFogDist");
@@ -846,7 +849,7 @@ void Game::gfxInit()
         texALoc_.amb = glGetUniformLocation(progTexAlpha_, "uAmbCol"); texALoc_.em = glGetUniformLocation(progTexAlpha_, "uEmissive");
         texALoc_.hPos = glGetUniformLocation(progTexAlpha_, "uHeadPos"); texALoc_.hDir = glGetUniformLocation(progTexAlpha_, "uHeadDir");
         texALoc_.hRng = glGetUniformLocation(progTexAlpha_, "uHeadRange"); texALoc_.hPow = glGetUniformLocation(progTexAlpha_, "uHeadPow");
-        texALoc_.cam = glGetUniformLocation(progTexAlpha_, "uCamPos"); texALoc_.fogC = glGetUniformLocation(progTexAlpha_, "uFogCol"); texALoc_.fogD = glGetUniformLocation(progTexAlpha_, "uFogDist");
+        texALoc_.cam = glGetUniformLocation(progTexAlpha_, "uCamPos"); texALoc_.fogC = glGetUniformLocation(progTexAlpha_, "uFogCol"); texALoc_.fogD = glGetUniformLocation(progTexAlpha_, "uFogDist"); texALoc_.aCut = glGetUniformLocation(progTexAlpha_, "uAlphaCut");
     }
 
     locTerrPos_ = glGetAttribLocation(progTerr_, "aPos"); locTerrNorm_ = glGetAttribLocation(progTerr_, "aNorm"); locTerrUV_ = glGetAttribLocation(progTerr_, "aUV");
@@ -1152,7 +1155,7 @@ ogremesh::SubMatInfo Game::resolveMaterial(Actor& a, const std::string& matName,
         sm.texId = a.renderdashFboTex ? a.renderdashFboTex : renderdashTex_;
         return sm;
     }
-    if (key == "invisible" || key.find("gavrilinvis") != std::string::npos || key.find("tracks/trans") != std::string::npos)
+    if (key == "invisible" || key == "tracks/invisible" || key == "tracks/trans" || key.find("gavrilinvis") != std::string::npos)
     { sm.transparent = true; sm.ca = 0.0f; return sm; }
 
     for (const auto& mf : a.model.material_flares)
@@ -1162,7 +1165,7 @@ ogremesh::SubMatInfo Game::resolveMaterial(Actor& a, const std::string& matName,
     auto it = a.materials.find(key);
     if (it != a.materials.end()) {
         texFile = it->second.diffuseTex; texFileOn = it->second.diffuseTexOn; texFileDmg = it->second.damagedTex; texFileSpec = it->second.specTex;
-        sm.transparent = it->second.transparent; sm.alphaTest = it->second.alphaTest; sm.doubleSided = it->second.doubleSided;
+        sm.transparent = it->second.transparent; sm.alphaTest = it->second.alphaTest; sm.alphaCut = it->second.alphaCut; sm.doubleSided = it->second.doubleSided;
         sm.vertexColor = it->second.vertexColor; sm.scrollU = it->second.scrollU; sm.scrollV = it->second.scrollV;
         if (it->second.hasDiffuse) { sm.cr = it->second.dr; sm.cg = it->second.dg; sm.cb = it->second.db; sm.ca = it->second.da; }
         sm.hasEmissive = it->second.hasEmissive;
@@ -1181,11 +1184,12 @@ ogremesh::SubMatInfo Game::resolveMaterial(Actor& a, const std::string& matName,
     if (!texAliases.empty())
     {
         std::string lt = tex::LowerStr(texFile);
+        std::string lda = (it != a.materials.end()) ? tex::LowerStr(it->second.diffuseAlias) : "";
         for (const auto& al : texAliases)
         {
-            if (texFile.empty() || tex::LowerStr(al.first) == lt ||
-                tex::LowerStr(al.first).find("diff") != std::string::npos ||
-                tex::LowerStr(al.first).find("base") != std::string::npos)
+            std::string la = tex::LowerStr(al.first);
+            if (tex::IsNonDiffAliasOrUnit(la)) continue;
+            if ((!lda.empty() && la == lda) || (!lt.empty() && la == lt) || tex::IsDiffAliasOrUnit(la) || (texFile.empty() && !la.empty()))
             { texFile = al.second; break; }
         }
     }
@@ -1246,7 +1250,8 @@ ogremesh::SubMatInfo Game::resolveMaterial(Actor& a, const std::string& matName,
         if (p0 != std::string::npos)
             sm.texId = loadTexByName(a, texFile.substr(0, p0) + texFile.substr(p0 + 2), texAlpha);
     }
-    if (!sm.transparent && !sm.alphaTest && texAlpha &&
+    bool dwForceOn = (it != a.materials.end() && it->second.depthWriteExplicit && it->second.depthWriteOn);
+    if (!sm.transparent && !sm.alphaTest && !dwForceOn && texAlpha &&
         (key.find("glass") != std::string::npos || key.find("window") != std::string::npos || key.find("wind") != std::string::npos))
         sm.transparent = true;
     return sm;
@@ -1363,8 +1368,9 @@ void Game::loadActorAssets(Actor& a)
     ogremesh::SubMatInfo subM = resolveMaterial(a, a.model.submesh_material);
     a.submeshTex = subM.texId;
     a.submeshAlphaTest = subM.alphaTest;
+    a.submeshTransp = subM.transparent;
     bool isHiddenMat = lsub.empty() || lsub.find("tracks/semi") != std::string::npos ||
-                       lsub.find("tracks/trans") != std::string::npos || lsub.find("invisible") != std::string::npos ||
+                       lsub == "tracks/trans" || lsub == "tracks/invisible" || lsub.find("invisible") != std::string::npos ||
                        lsub.find("gavrilinvis") != std::string::npos;
     if (subM.ca <= 0.01f) isHiddenMat = true;
     a.drawSubmesh = a.model.has_cab_visual && !a.sim.submeshTris().empty() && !isHiddenMat && (a.flexes.empty() || a.submeshTex != 0);
@@ -1723,15 +1729,22 @@ void Game::drawColoredTexBatch(const float* v12, int vc, const uint16_t* idx, in
 
 void Game::drawStaticSub(unsigned vbo, unsigned ibo, int ic, unsigned texId, const float* matMvp,
                          float r, float g, float b, float a, bool alphaTest, const float* modelMat,
-                         bool hasVC, bool useVC, float scU, float scV, bool bindProg)
+                         bool hasVC, bool useVC, float scU, float scV, bool bindProg,
+                         bool emissive, float alphaCut, unsigned dmgTexId, bool alphaBlend)
 {
     if (!vbo || !ibo || ic<=0) return;
     const bool useA = (alphaTest && progTexAlpha_ != 0);
     int uSamp = useA ? texALoc_.samp : locTexSamp_, uMvp = useA ? texALoc_.mvp : locTexMvp_, uMod = useA ? texALoc_.mod : locTexModel_;
     int uCol = useA ? texALoc_.col : locTexCol_, uUVC = useA ? texALoc_.useVC : locTexUseVertCol_, uUVS = useA ? texALoc_.uvs : locTexUVScroll_;
+    int uEm = useA ? texALoc_.em : locTexEmissive_, uDmgS = useA ? texALoc_.dmgSamp : locTexDmgSamp_, uHDmg = useA ? texALoc_.hasDmg : locTexHasDmg_;
     int pPos = useA ? texALoc_.pos : locTexPos_, pNorm = useA ? texALoc_.norm : locTexNorm_, pUV = useA ? texALoc_.uv : locTexUV_, pVC = useA ? texALoc_.vc : locTexVertCol_;
-    if (useA) { glUseProgram(progTexAlpha_); glUniform1i(uSamp, 0); }
+    if (useA) { glUseProgram(progTexAlpha_); glUniform1i(uSamp, 0); if (texALoc_.aCut>=0) glUniform1f(texALoc_.aCut, alphaCut); }
     else if (bindProg) { glUseProgram(progTex_); glUniform1i(uSamp, 0); }
+    if (!useA && locTexAlphaBlend_ >= 0) glUniform1f(locTexAlphaBlend_, alphaBlend ? 1.f : 0.f);
+    if (uEm >= 0) glUniform1f(uEm, emissive ? 1.f : 0.f);
+    bool hd = (dmgTexId != 0 && hasVC && uDmgS >= 0 && uHDmg >= 0);
+    if (uHDmg >= 0) glUniform1f(uHDmg, hd ? 1.f : 0.f);
+    if (hd) { glUniform1i(uDmgS, 1); glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, dmgTexId); }
     glUniformMatrix4fv(uMvp,1,GL_FALSE,matMvp); glUniformMatrix4fv(uMod,1,GL_FALSE,modelMat?modelMat:kIdentMat4);
     glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, texId?texId:whiteTex_);
     glUniform4f(uCol,r,g,b,a);
@@ -1747,6 +1760,8 @@ void Game::drawStaticSub(unsigned vbo, unsigned ibo, int ic, unsigned texId, con
     glDisableVertexAttribArray(pPos); glDisableVertexAttribArray(pNorm); glDisableVertexAttribArray(pUV);
     if (pVC>=0 && hasVC) glDisableVertexAttribArray(pVC);
     glBindBuffer(GL_ARRAY_BUFFER,0); glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,0);
+    if (hd) { glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, whiteTex_); glActiveTexture(GL_TEXTURE0); if (uHDmg >= 0) glUniform1f(uHDmg, 0.f); }
+    if (emissive && uEm >= 0) glUniform1f(uEm, 0.f);
     if (useA && !bindProg) glUseProgram(progTex_);
 }
 
@@ -1920,7 +1935,7 @@ void Game::renderSurveyMapFBO()
     glUseProgram(progTex_); glUniform3fv(locTexLightDir_,1,mSky.lightDir); glUniform3fv(locTexLightCol_,1,mSky.lightCol);
     glUniform3fv(locTexAmbCol_,1,mSky.ambCol); glUniform1f(locTexFogDist_,1e9f); glUniform1f(locTexEmissive_,0); glUniform1f(locTexHeadPow_,0);
     if (locTexHasDmg_ >= 0) glUniform1f(locTexHasDmg_, 0.0f);
-    if (progTexAlpha_) { glUseProgram(progTexAlpha_); glUniform3fv(texALoc_.lDir,1,mSky.lightDir); glUniform3fv(texALoc_.lCol,1,mSky.lightCol); glUniform3fv(texALoc_.amb,1,mSky.ambCol); glUniform1f(texALoc_.fogD,1e9f); glUniform1f(texALoc_.em,0); glUniform1f(texALoc_.hPow,0); if (texALoc_.hasDmg>=0) glUniform1f(texALoc_.hasDmg,0.f); glUseProgram(progTex_); }
+    if (progTexAlpha_) { glUseProgram(progTexAlpha_); glUniform3fv(texALoc_.lDir,1,mSky.lightDir); glUniform3fv(texALoc_.lCol,1,mSky.lightCol); glUniform3fv(texALoc_.amb,1,mSky.ambCol); glUniform1f(texALoc_.fogD,1e9f); glUniform1f(texALoc_.em,0); glUniform1f(texALoc_.hPow,0); if (texALoc_.hasDmg>=0) glUniform1f(texALoc_.hasDmg,0.f); if (texALoc_.aCut>=0) glUniform1f(texALoc_.aCut,0.35f); glUseProgram(progTex_); }
     for (const auto& inst : terrain_.objects) {
         if (inst.protoIdx < 0 || inst.protoIdx >= (int)terrain_.protos.size()) continue;
         float objMvp[16]; mul4(ortho, inst.modelMat, objMvp);
@@ -2034,7 +2049,7 @@ void Game::drawTerrain(const SkyState& sky, const float* skyProjP)
             glEnableVertexAttribArray(pPos); glEnableVertexAttribArray(pNorm); glEnableVertexAttribArray(pUV);
             if (pVC >= 0) glEnableVertexAttribArray(pVC);
             unsigned lastTex = 0xFFFFFFFFu, lastVbo = 0xFFFFFFFFu, lastIbo = 0xFFFFFFFFu;
-            int lastCull = -1, lastInst = -1, lastUseVC = -1;
+            int lastCull = -1, lastInst = -1, lastUseVC = -1; float lastACut = -99.f;
             float lastCR = -99.f, lastCG = -99.f, lastCB = -99.f, lastCA = -99.f, lastSU = -99.f, lastSV = -99.f;
             float om[16];
             for (size_t idx = bIdx; idx < eIdx; idx++) {
@@ -2043,6 +2058,7 @@ void Game::drawTerrain(const SkyState& sky, const float* skyProjP)
                 int wc = sub.doubleSided ? 0 : 1;
                 if (wc != lastCull) { if (wc) { glEnable(GL_CULL_FACE); glCullFace(GL_BACK); } else glDisable(GL_CULL_FACE); lastCull = wc; }
                 if (vs.texId != lastTex) { glBindTexture(GL_TEXTURE_2D, vs.texId); lastTex = vs.texId; }
+                if (useA && texALoc_.aCut >= 0 && sub.alphaCut != lastACut) { lastACut = sub.alphaCut; glUniform1f(texALoc_.aCut, sub.alphaCut); }
                 if (vs.instIdx != lastInst) {
                     lastInst = vs.instIdx;
                     mul4(mvp_, inst.modelMat, om);
@@ -3402,7 +3418,7 @@ void Game::drawSubmesh3D(Actor& a)
     }
     syncDynMeshGPU(a.submeshDynVerts, a.submeshIndices, a.submeshVbo, a.submeshIbo, a.submeshGpuInited);
     if (a.submeshTex)
-        drawStaticSub(a.submeshVbo, a.submeshIbo, (int)a.submeshIndices.size(), a.submeshTex, mvp_, 1, 1, 1, 1, a.submeshAlphaTest);
+        drawStaticSub(a.submeshVbo, a.submeshIbo, (int)a.submeshIndices.size(), a.submeshTex, mvp_, 1, 1, 1, 1, a.submeshAlphaTest, nullptr, false, false, 0, 0, true, false, 0.35f, 0, a.submeshTransp);
     else
         drawStaticSub(a.submeshVbo, a.submeshIbo, (int)a.submeshIndices.size(), whiteTex_, mvp_, 0.34f, 0.50f, 0.74f, 1.0f, false);
 }
@@ -8976,15 +8992,15 @@ void Game::drawScene(double dt)
     renderVehicleShadowFBO(sky, cur, useScaleFbo ? (int)sceneFbo_ : 0, useScaleFbo ? sceneFboW_ : W_, useScaleFbo ? sceneFboH_ : H_);
     if (doProf) { double nT = nowSec(); profShMs_ = profShMs_*0.9 + (nT-pT)*100.0; }
     glUseProgram(progTex_); glUniform3fv(locTexLightDir_,1,sky.lightDir); glUniform3fv(locTexLightCol_,1,sky.lightCol); glUniform3fv(locTexAmbCol_,1,sky.ambCol);
-    glUniform3fv(locTexCamPos_,1,camEye_); glUniform3fv(locTexFogCol_,1,sky.fogCol); glUniform1f(locTexFogDist_,sky.fogDist); glUniform1f(locTexEmissive_,0);
+    glUniform3fv(locTexCamPos_,1,camEye_); glUniform3fv(locTexFogCol_,1,sky.fogCol); glUniform1f(locTexFogDist_,sky.fogDist); glUniform1f(locTexEmissive_,0); if (locTexAlphaBlend_>=0) glUniform1f(locTexAlphaBlend_,0.f);
     glUniform3fv(locTexHeadPos_,1,hPos); glUniform3fv(locTexHeadDir_,1,hDir); glUniform1f(locTexHeadRange_,hRange); glUniform1f(locTexHeadPow_,hPow);
     if (progTexObj_) { glUseProgram(progTexObj_); glUniform3fv(texObjLoc_.lDir,1,sky.lightDir); glUniform3fv(texObjLoc_.lCol,1,sky.lightCol); glUniform3fv(texObjLoc_.amb,1,sky.ambCol); glUniform3fv(texObjLoc_.cam,1,camEye_); glUniform3fv(texObjLoc_.fogC,1,sky.fogCol); glUniform1f(texObjLoc_.fogD,sky.fogDist); glUniform3fv(texObjLoc_.hPos,1,hPos); glUniform3fv(texObjLoc_.hDir,1,hDir); glUniform1f(texObjLoc_.hRng,hRange); glUniform1f(texObjLoc_.hPow,hPow); }
-    if (progTexAlpha_) { glUseProgram(progTexAlpha_); glUniform3fv(texALoc_.lDir,1,sky.lightDir); glUniform3fv(texALoc_.lCol,1,sky.lightCol); glUniform3fv(texALoc_.amb,1,sky.ambCol); glUniform3fv(texALoc_.cam,1,camEye_); glUniform3fv(texALoc_.fogC,1,sky.fogCol); glUniform1f(texALoc_.fogD,sky.fogDist); glUniform1f(texALoc_.em,0); glUniform3fv(texALoc_.hPos,1,hPos); glUniform3fv(texALoc_.hDir,1,hDir); glUniform1f(texALoc_.hRng,hRange); glUniform1f(texALoc_.hPow,hPow); if (texALoc_.hasDmg>=0) glUniform1f(texALoc_.hasDmg,0.f); glUseProgram(progTex_); }
+    if (progTexAlpha_) { glUseProgram(progTexAlpha_); glUniform3fv(texALoc_.lDir,1,sky.lightDir); glUniform3fv(texALoc_.lCol,1,sky.lightCol); glUniform3fv(texALoc_.amb,1,sky.ambCol); glUniform3fv(texALoc_.cam,1,camEye_); glUniform3fv(texALoc_.fogC,1,sky.fogCol); glUniform1f(texALoc_.fogD,sky.fogDist); glUniform1f(texALoc_.em,0); glUniform3fv(texALoc_.hPos,1,hPos); glUniform3fv(texALoc_.hDir,1,hDir); glUniform1f(texALoc_.hRng,hRange); glUniform1f(texALoc_.hPow,hPow); if (texALoc_.hasDmg>=0) glUniform1f(texALoc_.hasDmg,0.f); if (texALoc_.aCut>=0) glUniform1f(texALoc_.aCut,0.35f); glUseProgram(progTex_); }
     if (cfg_.gfxReflections && progTexRefl_) {
         glUseProgram(progTexRefl_);
         glUniform3fv(locRLightDir_,1,sky.lightDir); glUniform3fv(locRLightCol_,1,sky.lightCol); glUniform3fv(locRAmbCol_,1,sky.ambCol);
         glUniform3fv(locRCamPos_,1,camEye_); glUniform3fv(locRFogCol_,1,sky.fogCol); glUniform1f(locRFogDist_,sky.fogDist);
-        glUniform3fv(locRSkyTop_,1,sky.skyTop); glUniform3fv(locRSkyHor_,1,sky.skyHor); glUniform3fv(locRSunDir_,1,sky.sunDir);
+        glUniform3fv(locRSkyTop_,1,sky.skyTop); glUniform3fv(locRSkyHor_,1,sky.skyHor); glUniform3fv(locRSunDir_,1,sky.sunDir); if (locRAlphaBlend_>=0) glUniform1f(locRAlphaBlend_,0.f);
         glUseProgram(progTex_);
     }
     glUseProgram(prog3d_); glUniform3fv(loc3AmbCol_,1,sky.ambCol); glUniform3fv(loc3CamPos_,1,camEye_); glUniform3fv(loc3FogCol_,1,sky.fogCol); glUniform1f(loc3FogDist_,sky.fogDist);
@@ -9103,6 +9119,7 @@ void Game::drawScene(double dt)
                 glEnableVertexAttribArray(locTexPos_); glEnableVertexAttribArray(locTexNorm_); glEnableVertexAttribArray(locTexUV_);
                 curAttrProg = progTex_; curTex0 = 0xFFFFFFFFu; curTexMvpBase = false;
                 if (!texSampSet) { glUniform1i(locTexSamp_, 0); texSampSet = true; }
+                if (locTexAlphaBlend_ >= 0) glUniform1f(locTexAlphaBlend_, 0.f);
             }
         };
         auto finishActorGL = [&]() {
@@ -9114,12 +9131,13 @@ void Game::drawScene(double dt)
             if (curProg != progTex_) { glUseProgram(progTex_); curProg = progTex_; }
             if (curEm == 1) { glUniform1f(locTexEmissive_, 0.0f); curEm = 0; }
             if (curHasDmg == 1 && locTexHasDmg_ >= 0) { glUniform1f(locTexHasDmg_, 0.0f); curHasDmg = 0; }
+            if (locTexAlphaBlend_ >= 0) glUniform1f(locTexAlphaBlend_, 0.f);
         };
         auto drawTexFast = [&](unsigned vbo, unsigned ibo, int ic, unsigned tid, const float* matMvp,
                                float r, float g, float b, float a_, bool alphaTest, const float* modM,
-                               bool hasVC, bool useVC, float scU, float scV) {
+                               bool hasVC, bool useVC, float scU, float scV, float alphaCut = 0.35f, unsigned dmgTex = 0) {
             if (!vbo || !ibo || ic <= 0) return;
-            if (alphaTest && progTexAlpha_) { disableCurAttr(); curProg = 0; drawStaticSub(vbo, ibo, ic, tid, matMvp, r, g, b, a_, true, modM, hasVC, useVC, scU, scV, false); return; }
+            if (alphaTest && progTexAlpha_) { disableCurAttr(); curProg = 0; drawStaticSub(vbo, ibo, ic, tid, matMvp, r, g, b, a_, true, modM, hasVC, useVC, scU, scV, false, curEm == 1, alphaCut, dmgTex, false); return; }
             ensureTex();
             bool isBase = (matMvp == mvp_ && !modM);
             if (!(isBase && curTexMvpBase)) {
@@ -9165,7 +9183,7 @@ void Game::drawScene(double dt)
                 int hd = hasDmg ? 1 : 0; if (locTexHasDmg_ >= 0 && curHasDmg != hd) { glUniform1f(locTexHasDmg_, hd ? 1.f : 0.f); curHasDmg = hd; }
                 unsigned wt1 = hasDmg ? m.dmgTexId : whiteTex_;
                 if (curTex1 != wt1) { glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, wt1); curTex1 = wt1; glActiveTexture(GL_TEXTURE0); }
-                drawTexFast(vbo, ibo, ic, tid, matMvp, m.cr, m.cg, m.cb, aUse, m.alphaTest, modM, hasVC, m.vertexColor, m.scrollU, m.scrollV);
+                drawTexFast(vbo, ibo, ic, tid, matMvp, m.cr, m.cg, m.cb, aUse, m.alphaTest, modM, hasVC, m.vertexColor, m.scrollU, m.scrollV, m.alphaCut, hasDmg ? m.dmgTexId : 0);
                 return;
             }
             if (curProg != progTexRefl_) {
@@ -9179,6 +9197,7 @@ void Game::drawScene(double dt)
                     if (locRSpecSamp_ >= 0) glUniform1i(locRSpecSamp_, 2);
                     rSampSet = true;
                 }
+                if (locRAlphaBlend_ >= 0) glUniform1f(locRAlphaBlend_, 0.f);
             }
             bool isBase = (matMvp == mvp_ && !modM);
             if (!(isBase && curRMvpBase)) {
@@ -9238,12 +9257,12 @@ void Game::drawScene(double dt)
                 int hd = hasDmg ? 1 : 0; if (locTexHasDmg_ >= 0 && curHasDmg != hd) { glUniform1f(locTexHasDmg_, hd ? 1.f : 0.f); curHasDmg = hd; }
                 unsigned wt1 = hasDmg ? m.dmgTexId : whiteTex_;
                 if (curTex1 != wt1) { glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, wt1); curTex1 = wt1; glActiveTexture(GL_TEXTURE0); }
-                drawTexFast(vbo, ibo, ic, tid, matMvp, m.cr, m.cg, m.cb, aOv<1.f?std::min(m.ca,aOv):m.ca, m.alphaTest, modM, hasVC, m.vertexColor, m.scrollU, m.scrollV);
+                drawTexFast(vbo, ibo, ic, tid, matMvp, m.cr, m.cg, m.cb, aOv<1.f?std::min(m.ca,aOv):m.ca, m.alphaTest, modM, hasVC, m.vertexColor, m.scrollU, m.scrollV, m.alphaCut, hasDmg ? m.dmgTexId : 0);
             } else {
                 drawSubWithRefl(vbo, ibo, ic, m, tid, matMvp, modM, aOv<1.f?std::min(m.ca,aOv):m.ca, hasVC, hasDmg);
             }
         };
-        glDisable(GL_CULL_FACE); drawSubmesh3D(a); curProg = 0; curAttrProg = 0; curTex0 = 0xFFFFFFFFu; curVbo = 0xFFFFFFFFu; curIbo = 0xFFFFFFFFu; curStride = -1; curHasVC = -1; curTexMvpBase = false; curRMvpBase = false; curAlpha = -1; curUseVC = -1; curCR = -99.f; curSU = -99.f; curEm = -1; curHasDmg = -1; curCull = -1;
+        if (!a.submeshTransp) { glDisable(GL_CULL_FACE); drawSubmesh3D(a); curProg = 0; curAttrProg = 0; curTex0 = 0xFFFFFFFFu; curVbo = 0xFFFFFFFFu; curIbo = 0xFFFFFFFFu; curStride = -1; curHasVC = -1; curTexMvpBase = false; curRMvpBase = false; curAlpha = -1; curUseVC = -1; curCR = -99.f; curSU = -99.f; curEm = -1; curHasDmg = -1; curCull = -1; }
         for (const auto& wg : a.wingMeshes) if (!wg.mat.transparent && wg.vbo && wg.ibo && !wg.indices.empty()) drawMatSub(wg.vbo,wg.ibo,(int)wg.indices.size(),wg.mat,mvp_,nullptr,1.f,false);
         for (const auto& ab : a.airbrakeMeshes) if (ab.vbo && ab.ibo && !ab.indices.empty()) drawMatSub(ab.vbo,ab.ibo,(int)ab.indices.size(),ab.mat,mvp_,nullptr,1.f,false);
         for (size_t wi=0; wi<a.wheelMeshes.size(); wi++) if (a.wheelHasMesh[wi]) {
@@ -9274,7 +9293,7 @@ void Game::drawScene(double dt)
     }
     glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA); glDepthMask(GL_FALSE);
     for (size_t ai = 0; ai < actors_.size(); ai++) {
-        const Actor& a = actors_[ai];
+        Actor& a = actors_[ai];
         if (!visActors[ai] || a.unstable) continue;
         unsigned curProg = 0, curAttrProg = 0, curTex0 = 0xFFFFFFFFu, curTex1 = whiteTex_, curTex2 = whiteTex_, curVbo = 0xFFFFFFFFu, curIbo = 0xFFFFFFFFu;
         int curStride = -1, curHasVC = -1, curEm = -1, curHasDmg = -1, curRHasDmg = -1, curRHasSpec = -1, curCull = -1;
@@ -9299,6 +9318,7 @@ void Game::drawScene(double dt)
                 glEnableVertexAttribArray(locTexPos_); glEnableVertexAttribArray(locTexNorm_); glEnableVertexAttribArray(locTexUV_);
                 curAttrProg = progTex_; curTex0 = 0xFFFFFFFFu; curTexMvpBase = false;
                 if (!texSampSet) { glUniform1i(locTexSamp_, 0); texSampSet = true; }
+                if (locTexAlphaBlend_ >= 0) glUniform1f(locTexAlphaBlend_, 1.f);
             }
         };
         auto finishActorGL = [&]() {
@@ -9310,12 +9330,13 @@ void Game::drawScene(double dt)
             if (curProg != progTex_) { glUseProgram(progTex_); curProg = progTex_; }
             if (curEm == 1) { glUniform1f(locTexEmissive_, 0.0f); curEm = 0; }
             if (curHasDmg == 1 && locTexHasDmg_ >= 0) { glUniform1f(locTexHasDmg_, 0.0f); curHasDmg = 0; }
+            if (locTexAlphaBlend_ >= 0) glUniform1f(locTexAlphaBlend_, 0.f);
         };
         auto drawTexFast = [&](unsigned vbo, unsigned ibo, int ic, unsigned tid, const float* matMvp,
                                float r, float g, float b, float a_, bool alphaTest, const float* modM,
-                               bool hasVC, bool useVC, float scU, float scV) {
+                               bool hasVC, bool useVC, float scU, float scV, float alphaCut = 0.35f, unsigned dmgTex = 0) {
             if (!vbo || !ibo || ic <= 0) return;
-            if (alphaTest && progTexAlpha_) { disableCurAttr(); curProg = 0; drawStaticSub(vbo, ibo, ic, tid, matMvp, r, g, b, a_, true, modM, hasVC, useVC, scU, scV, false); return; }
+            if (alphaTest && progTexAlpha_) { disableCurAttr(); curProg = 0; drawStaticSub(vbo, ibo, ic, tid, matMvp, r, g, b, a_, true, modM, hasVC, useVC, scU, scV, false, curEm == 1, alphaCut, dmgTex, true); return; }
             ensureTex();
             bool isBase = (matMvp == mvp_ && !modM);
             if (!(isBase && curTexMvpBase)) {
@@ -9361,7 +9382,7 @@ void Game::drawScene(double dt)
                 int hd = hasDmg ? 1 : 0; if (locTexHasDmg_ >= 0 && curHasDmg != hd) { glUniform1f(locTexHasDmg_, hd ? 1.f : 0.f); curHasDmg = hd; }
                 unsigned wt1 = hasDmg ? m.dmgTexId : whiteTex_;
                 if (curTex1 != wt1) { glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, wt1); curTex1 = wt1; glActiveTexture(GL_TEXTURE0); }
-                drawTexFast(vbo, ibo, ic, tid, matMvp, m.cr, m.cg, m.cb, aUse, m.alphaTest, modM, hasVC, m.vertexColor, m.scrollU, m.scrollV);
+                drawTexFast(vbo, ibo, ic, tid, matMvp, m.cr, m.cg, m.cb, aUse, m.alphaTest, modM, hasVC, m.vertexColor, m.scrollU, m.scrollV, m.alphaCut, hasDmg ? m.dmgTexId : 0);
                 return;
             }
             if (curProg != progTexRefl_) {
@@ -9375,6 +9396,7 @@ void Game::drawScene(double dt)
                     if (locRSpecSamp_ >= 0) glUniform1i(locRSpecSamp_, 2);
                     rSampSet = true;
                 }
+                if (locRAlphaBlend_ >= 0) glUniform1f(locRAlphaBlend_, 1.f);
             }
             bool isBase = (matMvp == mvp_ && !modM);
             if (!(isBase && curRMvpBase)) {
@@ -9434,9 +9456,9 @@ void Game::drawScene(double dt)
                 int hd = hasDmg ? 1 : 0; if (locTexHasDmg_ >= 0 && curHasDmg != hd) { glUniform1f(locTexHasDmg_, hd ? 1.f : 0.f); curHasDmg = hd; }
                 unsigned wt1 = hasDmg ? m.dmgTexId : whiteTex_;
                 if (curTex1 != wt1) { glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, wt1); curTex1 = wt1; glActiveTexture(GL_TEXTURE0); }
-                drawTexFast(vbo, ibo, ic, tid, matMvp, m.cr, m.cg, m.cb, std::min(m.ca,0.94f), m.alphaTest, modM, hasVC, m.vertexColor, m.scrollU, m.scrollV);
+                drawTexFast(vbo, ibo, ic, tid, matMvp, m.cr, m.cg, m.cb, m.ca, m.alphaTest, modM, hasVC, m.vertexColor, m.scrollU, m.scrollV, m.alphaCut, hasDmg ? m.dmgTexId : 0);
             } else {
-                drawSubWithRefl(vbo, ibo, ic, m, tid, matMvp, modM, std::min(m.ca,0.94f), hasVC, hasDmg);
+                drawSubWithRefl(vbo, ibo, ic, m, tid, matMvp, modM, m.ca, hasVC, hasDmg);
             }
         };
         for (const auto& wm : a.wheelMeshes) {
@@ -9446,11 +9468,12 @@ void Game::drawScene(double dt)
                 ensureTex();
                 if (curEm == 1) { glUniform1f(locTexEmissive_, 0.0f); curEm = 0; }
                 if (curHasDmg == 1 && locTexHasDmg_ >= 0) { glUniform1f(locTexHasDmg_, 0.0f); curHasDmg = 0; }
-                drawTexFast(wm.tireVbo,wm.tireIbo,(int)wm.tireIndices.size(),wm.tireMat.texId,mvp_,wm.tireMat.cr,wm.tireMat.cg,wm.tireMat.cb,std::min(wm.tireMat.ca,0.94f),wm.tireMat.alphaTest,nullptr,false,false,0,0);
+                drawTexFast(wm.tireVbo,wm.tireIbo,(int)wm.tireIndices.size(),wm.tireMat.texId,mvp_,wm.tireMat.cr,wm.tireMat.cg,wm.tireMat.cb,wm.tireMat.ca,wm.tireMat.alphaTest,nullptr,false,false,0,0,wm.tireMat.alphaCut,0);
             }
         }
         auto isVis = [&](int cm) { return cm==-3 ? false : (cm==-1 ? (camMode_!=CAM_CINE) : (cm>=0 ? (camMode_==CAM_CINE && (int)cineIdx_==cm) : true)); };
         for (const auto& fl : a.flexes) if (isVis(fl.camMode)) for (const auto& fs : fl.subs) if (fs.mat.transparent) drawMatSubT(fs.vbo,fs.ibo,(int)fs.indices.size(),fs.mat,mvp_,nullptr,true);
+        if (a.submeshTransp) { disableCurAttr(); glDisable(GL_CULL_FACE); drawSubmesh3D(a); curProg = 0; curAttrProg = 0; curTex0 = 0xFFFFFFFFu; curVbo = 0xFFFFFFFFu; curIbo = 0xFFFFFFFFu; curStride = -1; curHasVC = -1; curTexMvpBase = false; curRMvpBase = false; curAlpha = -1; curUseVC = -1; curCR = -99.f; curSU = -99.f; curEm = -1; curHasDmg = -1; curCull = -1; }
         for (const auto& wg : a.wingMeshes) if (wg.mat.transparent && wg.vbo && wg.ibo && !wg.indices.empty()) drawMatSubT(wg.vbo,wg.ibo,(int)wg.indices.size(),wg.mat,mvp_,nullptr,false);
         for (const auto& pr : a.props) if (pr.visible && isVis(pr.def.cam_mode)) {
             float pMvp[16]; mul4(mvp_, pr.modelMat, pMvp);

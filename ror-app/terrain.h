@@ -50,7 +50,7 @@ namespace rorterr {
 struct StaticMeshSubGPU
 {
     unsigned vbo = 0, ibo = 0; int idxCount = 0; unsigned texId = 0;
-    float cr = 1, cg = 1, cb = 1, ca = 1, scrollU = 0, scrollV = 0;
+    float cr = 1, cg = 1, cb = 1, ca = 1, scrollU = 0, scrollV = 0, alphaCut = 0.35f;
     bool alphaTest = false, transparent = false, doubleSided = false, vertexColor = false;
 };
 
@@ -250,7 +250,7 @@ struct PreparedTerrain
     };
     struct Sub
     {
-        int texIdx = -1; float cr = 1, cg = 1, cb = 1, ca = 1, scrollU = 0, scrollV = 0;
+        int texIdx = -1; float cr = 1, cg = 1, cb = 1, ca = 1, scrollU = 0, scrollV = 0, alphaCut = 0.35f;
         bool alphaTest = false, transparent = false, doubleSided = false, vertexColor = false;
         std::vector<float> vbuf; std::vector<uint16_t> ibuf;
     };
@@ -501,9 +501,9 @@ inline int ResolveMapMaterialCPU(const ModEntry& e, const std::string& baseDir, 
                                  const std::vector<std::pair<std::string, std::string>>& subAliases,
                                  bool& outAlphaTest, bool& outTransp, bool& outDbl,
                                  bool& outVertCol, float& outScrollU, float& outScrollV,
-                                 float& cr, float& cg, float& cb, float& ca)
+                                 float& cr, float& cg, float& cb, float& ca, float* outAlphaCut = nullptr)
 {
-    outAlphaTest = outTransp = outDbl = outVertCol = false; outScrollU = outScrollV = 0.0f;
+    outAlphaTest = outTransp = outDbl = outVertCol = false; outScrollU = outScrollV = 0.0f; if (outAlphaCut) *outAlphaCut = 0.35f;
     cr = cg = cb = ca = 1.0f;
     if (matName.empty()) return -1;
     std::string key = tex::LowerStr(matName), texFile;
@@ -511,17 +511,18 @@ inline int ResolveMapMaterialCPU(const ModEntry& e, const std::string& baseDir, 
     if (mit != mats.end())
     {
         if (mit->second.hasDiffuse) { cr = mit->second.dr; cg = mit->second.dg; cb = mit->second.db; ca = mit->second.da; }
-        outAlphaTest = mit->second.alphaTest; outTransp = mit->second.transparent; outDbl = mit->second.doubleSided;
+        outAlphaTest = mit->second.alphaTest; outTransp = mit->second.transparent; outDbl = mit->second.doubleSided; if (outAlphaCut) *outAlphaCut = mit->second.alphaCut;
         outVertCol = mit->second.vertexColor; outScrollU = mit->second.scrollU; outScrollV = mit->second.scrollV;
         texFile = mit->second.diffuseTex;
         if (!subAliases.empty())
         {
             std::string ltex = tex::LowerStr(texFile);
+            std::string lda = tex::LowerStr(mit->second.diffuseAlias);
             for (const auto& al : subAliases)
             {
-                if (texFile.empty() || tex::LowerStr(al.first) == ltex ||
-                    tex::LowerStr(al.first).find("diff") != std::string::npos ||
-                    tex::LowerStr(al.first).find("base") != std::string::npos)
+                std::string la = tex::LowerStr(al.first);
+                if (tex::IsNonDiffAliasOrUnit(la)) continue;
+                if ((!lda.empty() && la == lda) || (!ltex.empty() && la == ltex) || tex::IsDiffAliasOrUnit(la) || (texFile.empty() && !la.empty()))
                 { texFile = al.second; break; }
             }
         }
@@ -985,7 +986,7 @@ inline void LoadTerrainObjectsCPU(const ModEntry& e, const std::string& baseDir,
             const std::string& useMat = overrideMat.empty() ? sm.material : overrideMat;
             sub.texIdx = ResolveMapMaterialCPU(e, baseDir, out, mats, texMap, useMat, sm.texAliases,
                                                sub.alphaTest, sub.transparent, sub.doubleSided,
-                                               sub.vertexColor, sub.scrollU, sub.scrollV, sub.cr, sub.cg, sub.cb, sub.ca);
+                                               sub.vertexColor, sub.scrollU, sub.scrollV, sub.cr, sub.cg, sub.cb, sub.ca, &sub.alphaCut);
             sub.vbuf.resize(sm.verts.size() * 12);
             for (size_t i = 0; i < sm.verts.size(); i++)
             {
@@ -2904,7 +2905,7 @@ inline void UploadTerrn2MapGL(PreparedTerrain&& prep, LoadedTerrain& out)
             gs.texId = (ps.texIdx >= 0 && ps.texIdx < (int)out.texIds.size()) ? out.texIds[ps.texIdx] : 0;
             gs.cr = ps.cr; gs.cg = ps.cg; gs.cb = ps.cb; gs.ca = ps.ca;
             gs.scrollU = ps.scrollU; gs.scrollV = ps.scrollV;
-            gs.alphaTest = ps.alphaTest; gs.transparent = ps.transparent; gs.doubleSided = ps.doubleSided; gs.vertexColor = ps.vertexColor;
+            gs.alphaTest = ps.alphaTest; gs.alphaCut = ps.alphaCut; gs.transparent = ps.transparent; gs.doubleSided = ps.doubleSided; gs.vertexColor = ps.vertexColor;
             if (!ps.vbuf.empty() && !ps.ibuf.empty())
             {
                 glGenBuffers(1, &gs.vbo);
@@ -3049,7 +3050,7 @@ inline bool StepTerrn2UploadGL(TerrainUploadState& st, LoadedTerrain& out,
             gs.texId = (ps.texIdx >= 0 && ps.texIdx < (int)out.texIds.size()) ? out.texIds[ps.texIdx] : 0;
             gs.cr = ps.cr; gs.cg = ps.cg; gs.cb = ps.cb; gs.ca = ps.ca;
             gs.scrollU = ps.scrollU; gs.scrollV = ps.scrollV;
-            gs.alphaTest = ps.alphaTest; gs.transparent = ps.transparent; gs.doubleSided = ps.doubleSided; gs.vertexColor = ps.vertexColor;
+            gs.alphaTest = ps.alphaTest; gs.alphaCut = ps.alphaCut; gs.transparent = ps.transparent; gs.doubleSided = ps.doubleSided; gs.vertexColor = ps.vertexColor;
             if (!ps.vbuf.empty() && !ps.ibuf.empty())
             {
                 glGenBuffers(1, &gs.vbo);

@@ -275,6 +275,7 @@ private:
         std::vector<unsigned> vcamTex;
         float exhaustAccum = 0.0f, particleAccum = 0.0f;
         bool submeshAlphaTest = false;
+        bool submeshTransp = false;
         unsigned submeshVbo = 0, submeshIbo = 0;
         bool submeshGpuInited = false;
         std::vector<float> submeshDynVerts;
@@ -379,7 +380,7 @@ private:
                            float r, float g, float b, float a, bool alphaTest, int vertCount = -1, const float* modelMat = nullptr);
     void drawStaticSub(unsigned vbo, unsigned ibo, int idxCount, unsigned texId, const float* matMvp,
                        float r, float g, float b, float a, bool alphaTest, const float* modelMat = nullptr,
-                       bool hasVertCol = false, bool useVertCol = false, float scrollU = 0.0f, float scrollV = 0.0f, bool bindProg = true);
+                       bool hasVertCol = false, bool useVertCol = false, float scrollU = 0.0f, float scrollV = 0.0f, bool bindProg = true, bool emissive = false, float alphaCut = 0.35f, unsigned dmgTexId = 0, bool alphaBlend = false);
     void drawFlares3D(const Actor& a);
     void uploadDynVBO(const void* data, size_t bytes);
     void uploadDynIBO(const void* data, size_t bytes);
@@ -544,12 +545,12 @@ private:
     unsigned sceneFbo_ = 0, sceneTex_ = 0, sceneRbo_ = 0; int sceneFboW_ = 0, sceneFboH_ = 0;
     unsigned progTexRefl_ = 0;
     int locRPos_=0, locRNorm_=0, locRUV_=0, locRVertCol_=-1, locRMvp_=0, locRModel_=0, locRSamp_=0;
-    int locRCol_=0, locRAlpha_=0, locRUseVC_=-1, locRDmgSamp_=-1, locRHasDmg_=-1, locRUVScroll_=-1;
+    int locRCol_=0, locRAlpha_=0, locRAlphaBlend_=-1, locRUseVC_=-1, locRDmgSamp_=-1, locRHasDmg_=-1, locRUVScroll_=-1;
     int locRLightDir_=-1, locRLightCol_=-1, locRAmbCol_=-1, locREmissive_=0;
     int locRHeadPos_=0, locRHeadDir_=0, locRHeadRange_=0, locRHeadPow_=0, locRCamPos_=-1, locRFogCol_=-1, locRFogDist_=-1;
     int locRSpecSamp_=-1, locRHasSpec_=-1, locRSpecParams_=-1, locRSkyTop_=-1, locRSkyHor_=-1, locRSunDir_=-1;
     int locTexPos_ = 0, locTexNorm_ = 0, locTexUV_ = 0, locTexVertCol_ = -1, locTexMvp_ = 0, locTexModel_ = 0, locTexSamp_ = 0;
-    int locTexCol_ = 0, locTexAlpha_ = 0, locTexUseVertCol_ = -1, locTexDmgSamp_ = -1, locTexHasDmg_ = -1, locTexUVScroll_ = -1, locTexLightDir_ = -1, locTexLightCol_ = -1, locTexAmbCol_ = -1, locTexEmissive_ = 0;
+    int locTexCol_ = 0, locTexAlpha_ = 0, locTexAlphaBlend_ = -1, locTexUseVertCol_ = -1, locTexDmgSamp_ = -1, locTexHasDmg_ = -1, locTexUVScroll_ = -1, locTexLightDir_ = -1, locTexLightCol_ = -1, locTexAmbCol_ = -1, locTexEmissive_ = 0;
     int locTexHeadPos_ = 0, locTexHeadDir_ = 0, locTexHeadRange_ = 0, locTexHeadPow_ = 0, locTexCamPos_ = -1, locTexFogCol_ = -1, locTexFogDist_ = -1;
     int locTexSpecSamp_ = -1, locTexHasSpec_ = -1, locTexSpecParams_ = -1, locTexSkyTop_ = -1, locTexSkyHor_ = -1, locTexSunDir_ = -1, locTexReflEnable_ = -1;
     int locTerrPos_ = 0, locTerrNorm_ = 0, locTerrUV_ = 0, locTerrMvp_ = 0, locTerrWorld_ = 0;
@@ -562,7 +563,7 @@ private:
     int locSCPos_ = 0, locSCMvp_ = 0, locSRPos_ = 0, locSRMvp_ = 0, locSRShMat_ = 0, locSRShTex_ = 0, locSRModel_ = 0, locSRTexel_ = -1;
     unsigned progTexAlpha_ = 0, progTexObj_ = 0;
     bool terrFrustumClip_ = false;
-    struct TexALocs { int pos=-1,norm=-1,uv=-1,vc=-1,mvp=-1,mod=-1,samp=-1,dmgSamp=-1,hasDmg=-1,col=-1,em=-1,useVC=-1,uvs=-1,lDir=-1,lCol=-1,amb=-1,hPos=-1,hDir=-1,hRng=-1,hPow=-1,cam=-1,fogC=-1,fogD=-1; } texALoc_, texObjLoc_;
+    struct TexALocs { int pos=-1,norm=-1,uv=-1,vc=-1,mvp=-1,mod=-1,samp=-1,dmgSamp=-1,hasDmg=-1,col=-1,em=-1,useVC=-1,uvs=-1,lDir=-1,lCol=-1,amb=-1,hPos=-1,hDir=-1,hRng=-1,hPow=-1,cam=-1,fogC=-1,fogD=-1,aCut=-1; } texALoc_, texObjLoc_;
     float shadowMat_[16]{}; bool hasActiveShadow_ = false;
     int locWatPos_ = 0, locWatMvp_ = 0, locWatCam_ = 0, locWatTime_ = 0, locWatSunDir_ = 0, locWatSkyCol_ = 0, locWatLightCol_ = 0, locWatFogCol_ = 0, locWatFogDist_ = 0;
     std::vector<VisTerrSub> visOpaque_, visTransp_;
