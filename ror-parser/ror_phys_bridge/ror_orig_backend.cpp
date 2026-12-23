@@ -965,21 +965,6 @@ void ResetActorInPlace(OrigActorHandle* h, mini::RigSim& sim, bool startEngine) 
     sim.clearNodeContacts();
     PlaceActorNodes(h, sim.terrain, st.com_x, st.max_y + 1.0f, st.com_z, yawDeg, 0.08f);
 
-    // Ensure air intake node (defaults to cinecam ref node in ActorSpawner.cpp:621) is strictly above water
-    if (sim.terrain && sim.terrain->active && sim.terrain->hasWater &&
-        a->ar_engine && a->ar_num_cameras > 0 && a->ar_camera_node_pos[0] >= 0 &&
-        a->ar_camera_node_pos[0] < a->ar_num_nodes) {
-        float intakeY = a->ar_nodes[a->ar_camera_node_pos[0]].AbsPosition.y;
-        float minSafeY = sim.terrain->waterY + 0.25f;
-        if (intakeY < minSafeY) {
-            float lift = minSafeY - intakeY;
-            for (int i = 0; i < a->ar_num_nodes; i++) {
-                a->ar_nodes[i].RelPosition.y += lift;
-                a->ar_nodes[i].AbsPosition.y += lift;
-            }
-        }
-    }
-
     // Reset & restart (or dry/offStart) engine strictly matching authentic Actor::SyncReset()
     if (a->ar_engine) {
         a->ar_engine->setWheelSpin(0.0f);
