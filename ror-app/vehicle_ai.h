@@ -73,9 +73,9 @@ public:
 
         float ox = 0, oy = 0, oz = 0, fx = -1, fy = 0, fz = 0, ux = 0, uy = 1, uz = 0, rx = 0, ry = 0, rz = -1;
         self.chassisFrame(ox, oy, oz, fx, fy, fz, ux, uy, uz, rx, ry, rz);
-        float fl = std::hypot(fx, fz);
+        float fl = std::sqrt(fx * fx + fz * fz);
         if (fl > 1e-4f) { fx /= fl; fz /= fl; }
-        float rl = std::hypot(rx, rz);
+        float rl = std::sqrt(rx * rx + rz * rz);
         if (rl > 1e-4f) { rx /= rl; rz /= rl; }
 
         mini::Stats st = self.stats();
@@ -91,22 +91,22 @@ public:
         {
             mini::Stats cs = chaseTarget->stats();
             tgtX = cs.com_x; tgtZ = cs.com_z;
-            float targetSpd = std::hypot(cs.vel_x, cs.vel_z) * 3.6f;
+            float targetSpd = std::sqrt(cs.vel_x * cs.vel_x + cs.vel_z * cs.vel_z) * 3.6f;
             curMaxSpd = std::max(maxSpeedKmh, targetSpd + 20.0f);
         }
         else if (!route.empty())
         {
             if (wpIdx >= route.size()) wpIdx = 0;
             const Waypoint& cw = route[wpIdx];
-            float reachDist = 5.5f;
-            bool reached = (std::hypot(cw.x - ox, cw.z - oz) < reachDist);
+            float cdx = cw.x - ox, cdz = cw.z - oz;
+            bool reached = (cdx * cdx + cdz * cdz < 30.25f);
             if (!reached)
             {
                 const auto& nodes = self.nodes();
                 for (size_t i = 0; i < nodes.size(); i += 6)
                 {
-                    if (std::hypot(cw.x - nodes[i].pos.x, cw.z - nodes[i].pos.z) < 4.5f)
-                    { reached = true; break; }
+                    float ndx = cw.x - nodes[i].pos.x, ndz = cw.z - nodes[i].pos.z;
+                    if (ndx * ndx + ndz * ndz < 20.25f) { reached = true; break; }
                 }
             }
             if (reached)
@@ -122,20 +122,21 @@ public:
             if (cur.speedKmh > 0.0f) curMaxSpd = cur.speedKmh;
             else if (route.size() >= 3)
             {
-                float d1x = cur.x - prev.x, d1z = cur.z - prev.z;
-                float d2x = next.x - cur.x, d2z = next.z - cur.z;
-                float l1 = std::hypot(d1x, d1z), l2 = std::hypot(d2x, d2z);
-                if (l1 > 1.0f && l2 > 1.0f)
+                float dtx = cur.x - ox, dtz = cur.z - oz, turnCheck = std::max(14.0f, speedKmh);
+                if (dtx * dtx + dtz * dtz < turnCheck * turnCheck)
                 {
-                    float csA = std::max(-1.0f, std::min(1.0f, (d1x * d2x + d1z * d2z) / (l1 * l2)));
-                    turnAngleRad = std::acos(csA);
-                    float angleDeg = turnAngleRad * 57.29578f;
-                    float distToTurn = std::hypot(cur.x - ox, cur.z - oz);
-                    if (angleDeg > 15.0f && distToTurn < std::max(14.0f, speedKmh))
+                    float d1x = cur.x - prev.x, d1z = cur.z - prev.z, d2x = next.x - cur.x, d2z = next.z - cur.z;
+                    float l1s = d1x * d1x + d1z * d1z, l2s = d2x * d2x + d2z * d2z;
+                    if (l1s > 1.0f && l2s > 1.0f)
                     {
-                        float t = std::min(1.0f, ((angleDeg - 10.0f) / 170.0f) * 1.4f);
-                        float cornerLim = (1.0f - t) * 50.0f + t * 10.0f;
-                        curMaxSpd = std::min(curMaxSpd, std::max(12.0f, cornerLim));
+                        float csA = std::max(-1.0f, std::min(1.0f, (d1x * d2x + d1z * d2z) / std::sqrt(l1s * l2s)));
+                        turnAngleRad = std::acos(csA);
+                        float angleDeg = turnAngleRad * 57.29578f;
+                        if (angleDeg > 15.0f)
+                        {
+                            float t = std::min(1.0f, ((angleDeg - 10.0f) / 170.0f) * 1.4f);
+                            curMaxSpd = std::min(curMaxSpd, std::max(12.0f, (1.0f - t) * 50.0f + t * 10.0f));
+                        }
                     }
                 }
             }
@@ -143,7 +144,7 @@ public:
 
         // Направление и руль (порт VehicleAI.cpp)
         float dx = tgtX - ox, dz = tgtZ - oz;
-        float dl = std::hypot(dx, dz);
+        float dl = std::sqrt(dx * dx + dz * dz);
         float dirX = (dl > 1e-4f) ? (dx / dl) : fx;
         float dirZ = (dl > 1e-4f) ? (dz / dl) : fz;
         float dotFwd   = dirX * fx + dirZ * fz;
@@ -156,31 +157,21 @@ public:
         // Проверка препятствий / других машин впереди
         bool trafficStop = false, trafficSlow = false;
         float avoidBias = 0.0f;
+        const float maxLook = std::max(18.0f, speedKmh * 1.1f), maxLook2 = maxLook * maxLook;
+        const float slowDist = std::max(14.0f, speedKmh * 0.85f), slowDist2 = slowDist * slowDist;
         for (const mini::RigSim* other : allActors)
         {
             if (!other || other == &self) continue;
             mini::Stats os = other->stats();
             float ax = os.com_x - ox, az = os.com_z - oz;
-            float dist = std::hypot(ax, az);
-            if (dist < 0.5f || dist > std::max(18.0f, speedKmh * 1.1f)) continue;
-            float af = (ax * fx + az * fz) / dist;
-            float ar = (ax * rx + az * rz) / dist;
-            if (af > 0.85f) // в конусе ~31 град впереди
-            {
-                if (mode == AI_CHASE && other == chaseTarget)
-                {
-                    if (dist < 6.5f) trafficStop = true;
-                }
-                else
-                {
-                    if (dist < 7.0f) trafficStop = true;
-                    else if (dist < std::max(14.0f, speedKmh * 0.85f))
-                    {
-                        trafficSlow = true;
-                        avoidBias = (ar >= 0.0f) ? -0.65f : 0.65f;
-                    }
-                }
-            }
+            if (std::fabs(ax) > maxLook || std::fabs(az) > maxLook) continue;
+            float d2 = ax * ax + az * az;
+            if (d2 < 0.25f || d2 > maxLook2) continue;
+            float dotF = ax * fx + az * fz;
+            if (dotF <= 0.0f || dotF * dotF <= 0.7225f * d2) continue;
+            if (mode == AI_CHASE && other == chaseTarget) { if (d2 < 42.25f) trafficStop = true; }
+            else if (d2 < 49.0f) trafficStop = true;
+            else if (d2 < slowDist2) { trafficSlow = true; avoidBias = ((ax * rx + az * rz) >= 0.0f) ? -0.65f : 0.65f; }
         }
         if (trafficSlow && std::fabs(steer) < 0.35f) steer = std::max(-1.0f, std::min(1.0f, steer + avoidBias));
 
@@ -253,7 +244,7 @@ private:
 
 inline std::vector<Waypoint> MakeDefaultLoop(float cx, float cz, float fx, float fz)
 {
-    float fl = std::hypot(fx, fz);
+    float fl = std::sqrt(fx * fx + fz * fz);
     if (fl > 1e-4f) { fx /= fl; fz /= fl; } else { fx = -1.0f; fz = 0.0f; }
     float rx = -fz, rz = fx;
     std::vector<Waypoint> out;

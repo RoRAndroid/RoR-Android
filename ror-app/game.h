@@ -137,7 +137,7 @@ private:
         B_LIGHTS, B_BLINK, B_BEACON,
         B_DIFF_TOG, B_TCASE_4WD, B_TCASE_LO, B_LINK_HOOK, B_LINK_TIE, B_LINK_ROPE,
         B_MAP_TOG, B_MAP_ZOOM, B_CAM_CTR,
-        B_SET_INV_X, B_SET_INV_Y, B_SET_STEER, B_SET_SLOWMO, B_SET_CAM_MODE, B_SET_LANG, B_SET_MENUMUSIC, B_SET_DASH, B_SET_GFX, B_GFX_BACK, B_GFX_SCALE, B_GFX_DIST, B_GFX_SPLAT, B_GFX_LIGHTS, B_GFX_PART, B_GFX_MIRROR, B_GFX_REFL, B_GFX_SHADOW, B_GFX_SKID, B_GFX_SKID_CLR, B_SET_BGMODE, B_SET_AUTOUPD, B_SET_UPD_NOW, B_UPD_ACTION, B_SET_RADIAL, B_RAD_ACT, B_RAD_CAR, B_SET_HUD_EDIT, B_ELEV_UP, B_ELEV_DN, B_RUD_L, B_RUD_R, B_FLAPS, B_AIRBRAKE, B_REVERSER, B_AERO_IGN,
+        B_SET_INV_X, B_SET_INV_Y, B_SET_STEER, B_SET_SLOWMO, B_SET_CAM_MODE, B_SET_LANG, B_SET_MENUMUSIC, B_SET_DASH, B_SET_GFX, B_GFX_BACK, B_GFX_SCALE, B_GFX_DIST, B_GFX_SPLAT, B_GFX_LIGHTS, B_GFX_PART, B_GFX_MIRROR, B_GFX_MIRROR3, B_GFX_REFL, B_GFX_SHADOW, B_GFX_SKID, B_GFX_SKID_CLR, B_SET_BGMODE, B_SET_AUTOUPD, B_SET_UPD_NOW, B_UPD_ACTION, B_SET_RADIAL, B_RAD_ACT, B_RAD_CAR, B_SET_HUD_EDIT, B_ELEV_UP, B_ELEV_DN, B_RUD_L, B_RUD_R, B_FLAPS, B_AIRBRAKE, B_REVERSER, B_AERO_IGN,
         B_HUD_PRESET, B_HUD_SZ_M, B_HUD_SZ_P, B_HUD_HIDE, B_HUD_RESET, B_HUD_DONE,
         B_MENU_TIME_TOG, B_TIME_M1H, B_TIME_P1H, B_TIME_DAY, B_TIME_DUSK, B_TIME_NIGHT, B_TIME_SPD, B_GFX_PRESET,
         B_HUD_COMPACT, B_DEL_CAR, B_PARK_TOG, B_CHAR_TOG, B_CHAR_JUMP,
@@ -204,7 +204,7 @@ private:
         bool autoUpdate = true;
         int renderScalePct = 100;
         int gfxDistMode = 2; // 0=180m, 1=350m, 2=550m, 3=900m
-        bool gfxSplat = true, gfxLights = true, gfxParticles = true, gfxMirrors = true, gfxReflections = true, gfxShadows = true;
+        bool gfxSplat = true, gfxLights = true, gfxParticles = true, gfxMirrors = true, gfxMirrors3rd = false, gfxReflections = true, gfxShadows = true;
         int gfxSkidLimitIdx = 4; // 0=OFF, 1=250, 2=600, 3=1200, 4=1800, 5=3000
         bool spawnEngineOn = true;
         bool enableKeyboard = true;
@@ -467,6 +467,8 @@ private:
     struct FxPart { float x, y, z, vx, vy, vz, life, maxLife, sz, r, g, b, a; };
     std::vector<FxPart> particles_;
     int vcamFrameCtr_ = 0;
+    unsigned vcamFbo_ = 0, vcamRbo_ = 0, renderdashFbo_ = 0;
+    int rdFrameCtr_ = 0;
     int radialOpen_ = 0, radialTouchId_ = -1, radialSel_ = -1;
     float radialCX_ = 0.0f, radialCY_ = 0.0f;
     std::string status_;
@@ -517,10 +519,12 @@ private:
     int locSkyPos_ = 0, locSkyMvp_ = 0, locSkyTop_ = 0, locSkyHor_ = 0, locSkySunDir_ = 0, locSkySunCol_ = 0, locSkyTime_ = -1;
     unsigned progShadowCast_ = 0, progShadowRecv_ = 0, shadowFbo_ = 0, shadowTex_ = 0, shadowRbo_ = 0;
     int shadowRes_ = 0;
-    int locSCPos_ = 0, locSCMvp_ = 0, locSRPos_ = 0, locSRMvp_ = 0, locSRShMat_ = 0, locSRShTex_ = 0, locSRModel_ = 0;
+    int locSCPos_ = 0, locSCMvp_ = 0, locSRPos_ = 0, locSRMvp_ = 0, locSRShMat_ = 0, locSRShTex_ = 0, locSRModel_ = 0, locSRTexel_ = -1;
     float shadowMat_[16]{}; bool hasActiveShadow_ = false;
     int locWatPos_ = 0, locWatMvp_ = 0, locWatCam_ = 0, locWatTime_ = 0, locWatSunDir_ = 0, locWatSkyCol_ = 0, locWatLightCol_ = 0, locWatFogCol_ = 0, locWatFogDist_ = 0;
     std::vector<VisTerrSub> visOpaque_, visTransp_;
+    std::vector<uint8_t> visActors_; std::vector<float> actorDist2_;
+    std::vector<const mini::RigSim*> aiAllSims_;
     std::vector<float> batchVerts_; std::vector<uint16_t> batchIdx_;
     unsigned whiteTex_ = 0, renderdashTex_ = 0, glowTex_ = 0, menuBgTex_ = 0, dynVbo_ = 0, dynIbo_ = 0;
     unsigned skidTex_[6] = {0, 0, 0, 0, 0, 0};
@@ -614,6 +618,7 @@ private:
     std::atomic<int> wpSyncGen_{0}, wpSyncDone_{0}, wpSyncStop_{0};
     std::vector<size_t> wpList_;
     void ensurePhysWorkers(size_t need);
+    void findFreeSpawnPos(int excludeIdx, float baseX, float baseZ, float baseY, float yawDeg, float actorRad, float& outX, float& outZ) const;
     void stopPhysWorkers();
     void runParallelOrigBatch(const std::vector<size_t>& idxs, int nSteps);
     void runParallelOrigSyncBatch(const std::vector<size_t>& idxs, int nSteps);
