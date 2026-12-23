@@ -7263,22 +7263,27 @@ static bool drawHudVectorIcon(std::vector<float>& out, int btnId, int pack,
     }
 }
 
-static bool hasHornOrExtraIcon(std::vector<float>& out, int btnId, int B_HORN_ID, int B_MAP_ID,
-                               int B_SHIFT_UP_ID, int B_SHIFT_DN_ID, int B_PARK_ID,
-                               int B_CHAR_ID, int B_CLUTCH_ID, int B_CAM_CTR_ID,
-                               int pack, float cx, float cy, float sz, float sc,
+struct ExtraIconIds {
+    int horn, map, shiftUp, shiftDn, park, chr, clutch, camCtr;
+    int addCar, delCar, ctrl, cmd, zoomIn, zoomOut, compact, jump;
+    int elevUp, elevDn, rudL, rudR;
+};
+
+static bool hasHornOrExtraIcon(std::vector<float>& out, int btnId, const ExtraIconIds& id,
+                               const std::string& label,
+                               float cx, float cy, float sz, float sc,
                                float r, float g, float b, float a)
 {
     float u = sz * 0.42f;
     float th = std::max(1.5f * sc, u * 0.20f);
-    if (btnId == B_HORN_ID) {
+    if (btnId == id.horn) {
         uiQuad(out, cx - u*0.68f, cy - u*0.24f, cx - u*0.28f, cy - u*0.24f, cx - u*0.28f, cy + u*0.24f, cx - u*0.68f, cy + u*0.24f, r,g,b,a);
         uiQuad(out, cx - u*0.28f, cy - u*0.24f, cx + u*0.18f, cy - u*0.58f, cx + u*0.18f, cy + u*0.58f, cx - u*0.28f, cy + u*0.24f, r,g,b,a);
         uiArcStroke(out, cx + u*0.16f, cy, u*0.36f, th*0.60f, -0.82f, 0.82f, 12, r,g,b,a);
         uiArcStroke(out, cx + u*0.16f, cy, u*0.62f, th*0.60f, -0.82f, 0.82f, 12, r,g,b,a*0.85f);
         return true;
     }
-    if (btnId == B_MAP_ID) {
+    if (btnId == id.map) {
         UiPt top[4] = {{cx-u*0.72f,cy-u*0.42f},{cx-u*0.22f,cy-u*0.60f},{cx+u*0.22f,cy-u*0.42f},{cx+u*0.72f,cy-u*0.60f}};
         UiPt bot[4] = {{cx-u*0.72f,cy+u*0.60f},{cx-u*0.22f,cy+u*0.42f},{cx+u*0.22f,cy+u*0.60f},{cx+u*0.72f,cy+u*0.42f}};
         uiPolyStrokeOpen(out, top, 4, th*0.62f, r,g,b,a);
@@ -7289,17 +7294,34 @@ static bool hasHornOrExtraIcon(std::vector<float>& out, int btnId, int B_HORN_ID
         uiLineCap(out, top[2].x, top[2].y, bot[2].x, bot[2].y, th*0.46f, r,g,b,a*0.75f);
         return true;
     }
-    if (btnId == B_SHIFT_UP_ID || btnId == B_SHIFT_DN_ID) {
-        float dir = (btnId == B_SHIFT_UP_ID) ? -1.0f : 1.0f;
-        uiLineCap(out, cx - u*0.46f, cy - dir*u*0.22f, cx, cy + dir*u*0.36f, th*1.0f, r,g,b,a);
-        uiLineCap(out, cx, cy + dir*u*0.36f, cx + u*0.46f, cy - dir*u*0.22f, th*1.0f, r,g,b,a);
+    if (btnId == id.shiftUp || btnId == id.shiftDn || btnId == id.elevUp || btnId == id.elevDn) {
+        float dir = (btnId == id.shiftUp || btnId == id.elevUp) ? -1.0f : 1.0f;
+        uiLineCap(out, cx - u*0.48f, cy - dir*u*0.22f, cx, cy + dir*u*0.36f, th*1.05f, r,g,b,a);
+        uiLineCap(out, cx, cy + dir*u*0.36f, cx + u*0.48f, cy - dir*u*0.22f, th*1.05f, r,g,b,a);
         return true;
     }
-    if (btnId == B_PARK_ID) {
+    if (btnId == id.rudL || btnId == id.rudR || btnId == id.compact) {
+        float dir = (btnId == id.rudR || (btnId == id.compact && label == ">")) ? 1.0f : -1.0f;
+        uiLineCap(out, cx - dir*u*0.24f, cy - u*0.46f, cx + dir*u*0.28f, cy, th*1.05f, r,g,b,a);
+        uiLineCap(out, cx + dir*u*0.28f, cy, cx - dir*u*0.24f, cy + u*0.46f, th*1.05f, r,g,b,a);
+        if (btnId == id.rudL || btnId == id.rudR)
+            uiLineCap(out, cx - dir*u*0.52f, cy - u*0.44f, cx - dir*u*0.52f, cy + u*0.44f, th*0.65f, r,g,b,a*0.80f);
+        return true;
+    }
+    if (btnId == id.park) {
         drawParkBrakeIcon(out, cx, cy, u, th, r, g, b, a);
         return true;
     }
-    if (btnId == B_CHAR_ID) {
+    if (btnId == id.clutch) {
+        float pw = u * 0.62f, ph = u * 0.92f;
+        UiPt pts[32];
+        int np = uiRoundRectPts(cx - pw, cy - ph*0.62f, pw * 2.0f, ph * 1.24f, u * 0.18f, pts, 32);
+        uiPolyFill(out, cx, cy, pts, np, r, g, b, a * 0.16f);
+        uiPolyRingStroke(out, cx, cy, pts, np, th * 0.80f, r, g, b, a);
+        uiArcStroke(out, cx + u * 0.06f, cy, u * 0.30f, th * 0.68f, 0.72f, 5.56f, 16, r, g, b, a);
+        return true;
+    }
+    if (btnId == id.chr) {
         uiCircleFill(out, cx, cy - u*0.48f, u*0.24f, 12, r,g,b,a);
         uiLineCap(out, cx, cy - u*0.22f, cx, cy + u*0.26f, th*0.82f, r,g,b,a);
         uiLineCap(out, cx - u*0.40f, cy - u*0.04f, cx + u*0.40f, cy - u*0.04f, th*0.62f, r,g,b,a);
@@ -7307,12 +7329,73 @@ static bool hasHornOrExtraIcon(std::vector<float>& out, int btnId, int B_HORN_ID
         uiLineCap(out, cx, cy + u*0.24f, cx + u*0.34f, cy + u*0.72f, th*0.68f, r,g,b,a);
         return true;
     }
-    if (btnId == B_CAM_CTR_ID) {
+    if (btnId == id.camCtr) {
         uiArcStroke(out, cx, cy, u*0.62f, th*0.64f, 0.0f, 6.2831853f, 24, r,g,b,a);
         uiCircleFill(out, cx, cy, u*0.22f, 12, r,g,b,a);
         return true;
     }
-    (void)B_CLUTCH_ID; (void)pack;
+    if (btnId == id.zoomOut || btnId == id.zoomIn) {
+        uiLineCap(out, cx - u*0.50f, cy, cx + u*0.50f, cy, th*1.10f, r,g,b,a);
+        if (btnId == id.zoomIn)
+            uiLineCap(out, cx, cy - u*0.50f, cx, cy + u*0.50f, th*1.10f, r,g,b,a);
+        return true;
+    }
+    if (btnId == id.addCar) {
+        // Minimal car silhouette + plus badge on top-right
+        float ox = cx - u * 0.14f, oy = cy + u * 0.10f;
+        UiPt body[4] = {{ox-u*0.62f, oy-u*0.06f}, {ox+u*0.62f, oy-u*0.06f},
+                        {ox+u*0.62f, oy+u*0.28f}, {ox-u*0.62f, oy+u*0.28f}};
+        UiPt roof[4] = {{ox-u*0.38f, oy-u*0.38f}, {ox+u*0.28f, oy-u*0.38f},
+                        {ox+u*0.44f, oy-u*0.06f}, {ox-u*0.50f, oy-u*0.06f}};
+        uiPolyFill(out, ox, oy+u*0.11f, body, 4, r,g,b,a*0.22f);
+        uiPolyRingStroke(out, ox, oy+u*0.11f, body, 4, th*0.58f, r,g,b,a);
+        uiPolyRingStroke(out, ox, oy-u*0.22f, roof, 4, th*0.54f, r,g,b,a);
+        uiCircleFill(out, ox - u*0.34f, oy + u*0.34f, u*0.17f, 10, r,g,b,a);
+        uiCircleFill(out, ox + u*0.34f, oy + u*0.34f, u*0.17f, 10, r,g,b,a);
+        // Plus sign in upper-right corner
+        float px = cx + u * 0.62f, py = cy - u * 0.42f;
+        uiLineCap(out, px - u*0.24f, py, px + u*0.24f, py, th*0.68f, r,g,b,a);
+        uiLineCap(out, px, py - u*0.24f, px, py + u*0.24f, th*0.68f, r,g,b,a);
+        return true;
+    }
+    if (btnId == id.delCar) {
+        // Crisp trash can (lid + handle + body + 2 slats)
+        uiLineCap(out, cx - u*0.58f, cy - u*0.38f, cx + u*0.58f, cy - u*0.38f, th*0.72f, r,g,b,a);
+        uiLineCap(out, cx - u*0.20f, cy - u*0.58f, cx + u*0.20f, cy - u*0.58f, th*0.64f, r,g,b,a);
+        uiLineCap(out, cx - u*0.22f, cy - u*0.58f, cx - u*0.26f, cy - u*0.38f, th*0.52f, r,g,b,a);
+        uiLineCap(out, cx + u*0.22f, cy - u*0.58f, cx + u*0.26f, cy - u*0.38f, th*0.52f, r,g,b,a);
+        UiPt bin[4] = {{cx-u*0.44f, cy-u*0.26f}, {cx+u*0.44f, cy-u*0.26f},
+                       {cx+u*0.36f, cy+u*0.62f}, {cx-u*0.36f, cy+u*0.62f}};
+        uiPolyFill(out, cx, cy+u*0.18f, bin, 4, r,g,b,a*0.18f);
+        uiPolyRingStroke(out, cx, cy+u*0.18f, bin, 4, th*0.62f, r,g,b,a);
+        uiLineCap(out, cx - u*0.15f, cy - u*0.04f, cx - u*0.12f, cy + u*0.42f, th*0.50f, r,g,b,a);
+        uiLineCap(out, cx + u*0.15f, cy - u*0.04f, cx + u*0.12f, cy + u*0.42f, th*0.50f, r,g,b,a);
+        return true;
+    }
+    if (btnId == id.ctrl) {
+        // Two horizontal slider switches (vehicle controls)
+        for (int row = 0; row < 2; row++) {
+            float ry = cy + (row == 0 ? -0.32f : 0.32f) * u;
+            uiLineCap(out, cx - u*0.68f, ry, cx + u*0.68f, ry, th*0.62f, r,g,b,a*0.85f);
+            float kx = cx + (row == 0 ? -0.24f : 0.28f) * u;
+            uiCircleFill(out, kx, ry, u*0.21f, 12, r,g,b,a);
+        }
+        return true;
+    }
+    if (btnId == id.cmd) {
+        // Command prompt >_ icon
+        uiLineCap(out, cx - u*0.58f, cy - u*0.38f, cx - u*0.12f, cy, th*0.85f, r,g,b,a);
+        uiLineCap(out, cx - u*0.12f, cy, cx - u*0.58f, cy + u*0.38f, th*0.85f, r,g,b,a);
+        uiLineCap(out, cx + u*0.06f, cy + u*0.38f, cx + u*0.62f, cy + u*0.38f, th*0.85f, r,g,b,a);
+        return true;
+    }
+    if (btnId == id.jump) {
+        uiLineCap(out, cx - u*0.52f, cy + u*0.56f, cx + u*0.52f, cy + u*0.56f, th*0.68f, r,g,b,a);
+        uiLineCap(out, cx, cy + u*0.34f, cx, cy - u*0.44f, th*0.82f, r,g,b,a);
+        uiLineCap(out, cx - u*0.36f, cy - u*0.10f, cx, cy - u*0.52f, th*0.82f, r,g,b,a);
+        uiLineCap(out, cx + u*0.36f, cy - u*0.10f, cx, cy - u*0.52f, th*0.82f, r,g,b,a);
+        return true;
+    }
     return false;
 }
 } // namespace
@@ -7365,13 +7448,17 @@ void Game::drawButton(const Btn& b, bool pressed, bool active)
         case B_RESET: case B_RESET_POS: case B_SLOWMO_TOG: case B_HAND:
         case B_CAM: case B_WIRE: case B_GRAB: case B_HORN: case B_MAP_TOG:
         case B_SHIFT_UP: case B_SHIFT_DN: case B_PARK_TOG: case B_CHAR_TOG:
-        case B_CAM_CTR: return true;
+        case B_CAM_CTR: case B_CLUTCH: case B_ADD_CAR: case B_DEL_CAR:
+        case B_CTRL_TOG: case B_CMD_TOG: case B_ZOOMIN: case B_ZOOMOUT:
+        case B_HUD_COMPACT: case B_CHAR_JUMP: case B_ELEV_UP: case B_ELEV_DN:
+        case B_RUD_L: case B_RUD_R: return true;
         default: return false;
         }
     };
-    bool borderless = isDriveBtn && !editHudMode_ && (iPack > 0 && iPack != 2) && hasVecIcon(b.id) &&
+    bool isGearBadge = (b.id == B_GEAR);
+    bool borderless = isDriveBtn && !editHudMode_ && (iPack > 0 && iPack != 2) && (hasVecIcon(b.id) || isGearBadge) &&
                       ((cfg_.btnIconBoxMode == 2) || (cfg_.btnIconBoxMode == 1 && (iPack == 1 || iPack == 3)));
-    bool roundAllowed = (b.id != B_DEL_CAR && b.id != B_ADD_CAR && b.id != B_CTRL_TOG && b.id != B_CMD_TOG && b.id != B_HUD_COMPACT);
+    bool roundAllowed = true;
     bool useCircle = !borderless && (iPack == 4) && isDriveBtn && roundAllowed &&
                      (b.r.w / std::max(1.0f, b.r.h) < 1.55f) && (b.r.h / std::max(1.0f, b.r.w) < 1.55f);
     float cx = b.r.x + b.r.w * 0.5f, cy = b.r.y + b.r.h * 0.5f;
@@ -7383,6 +7470,11 @@ void Game::drawButton(const Btn& b, bool pressed, bool active)
             float hRad = minDim * 0.44f;
             uiCircleFill(uiVerts_, cx, cy, hRad, 28, ar, ag, ab, pressed ? 0.34f : 0.22f);
             uiArcStroke(uiVerts_, cx, cy, hRad, 1.6f * sc_, 0.0f, 6.2831853f, 28, ar, ag, ab, pressed ? 0.72f : 0.48f);
+        } else if (isGearBadge) {
+            float gRad = minDim * 0.42f;
+            uiArcStroke(uiVerts_, cx + 1.8f*sc_, cy + 2.0f*sc_, gRad, 2.2f*sc_, 0.0f, 6.2831853f, 32, 0.0f, 0.0f, 0.0f, 0.55f);
+            uiCircleFill(uiVerts_, cx, cy, gRad, 32, 0.02f, 0.04f, 0.07f, 0.24f);
+            uiArcStroke(uiVerts_, cx, cy, gRad, 2.0f*sc_, 0.0f, 6.2831853f, 32, ar, ag, ab, std::min(1.0f, baseA + 0.16f));
         }
     } else if (useCircle) {
         float rad = minDim * 0.49f;
@@ -7455,24 +7547,25 @@ void Game::drawButton(const Btn& b, bool pressed, bool active)
     }
     float fgA = std::min(1.0f, fillA + 0.25f);
 
+    const ExtraIconIds eIds{B_HORN, B_MAP_TOG, B_SHIFT_UP, B_SHIFT_DN, B_PARK_TOG, B_CHAR_TOG, B_CLUTCH, B_CAM_CTR,
+                            B_ADD_CAR, B_DEL_CAR, B_CTRL_TOG, B_CMD_TOG, B_ZOOMIN, B_ZOOMOUT, B_HUD_COMPACT, B_CHAR_JUMP,
+                            B_ELEV_UP, B_ELEV_DN, B_RUD_L, B_RUD_R};
     bool drewIcon = false;
     if (isDriveBtn && iPack > 0) {
         float iconSz = (iPack == 2) ? (minDim * 0.48f) : (borderless ? (minDim * 0.86f) : (minDim * 0.74f));
         float iconCy = (iPack == 2) ? (b.r.y + b.r.h * 0.35f) : cy;
-        if (borderless) {
-            float shOff = 1.8f * sc_;
-            float shA = std::min(0.65f, fgA * 0.58f);
+        if (borderless && !isGearBadge) {
+            float shOff = 2.0f * sc_;
+            float shA = std::min(0.75f, fgA * 0.68f);
             if (!drawHudVectorIcon(uiVerts_, b.id, iPack, cx + shOff, iconCy + shOff, iconSz, sc_, 0.0f, 0.0f, 0.0f, shA))
-                hasHornOrExtraIcon(uiVerts_, b.id, B_HORN, B_MAP_TOG, B_SHIFT_UP, B_SHIFT_DN, B_PARK_TOG, B_CHAR_TOG, B_CLUTCH, B_CAM_CTR,
-                                   iPack, cx + shOff, iconCy + shOff, iconSz, sc_, 0.0f, 0.0f, 0.0f, shA);
+                hasHornOrExtraIcon(uiVerts_, b.id, eIds, b.label, cx + shOff, iconCy + shOff, iconSz, sc_, 0.0f, 0.0f, 0.0f, shA);
         }
         float ir = tr, ig = tg, ib = tb;
         if (borderless && (pressed || active)) { ir = ir * 0.45f + ar * 0.55f; ig = ig * 0.45f + ag * 0.55f; ib = ib * 0.45f + ab * 0.55f; }
-        float ia = borderless ? (pressed ? 1.0f : std::min(1.0f, baseA + 0.22f)) : fgA;
+        float ia = borderless ? (pressed ? 1.0f : std::min(1.0f, baseA + 0.24f)) : fgA;
         drewIcon = drawHudVectorIcon(uiVerts_, b.id, iPack, cx, iconCy, iconSz, sc_, ir, ig, ib, ia);
         if (!drewIcon)
-            drewIcon = hasHornOrExtraIcon(uiVerts_, b.id, B_HORN, B_MAP_TOG, B_SHIFT_UP, B_SHIFT_DN, B_PARK_TOG, B_CHAR_TOG, B_CLUTCH, B_CAM_CTR,
-                                          iPack, cx, iconCy, iconSz, sc_, ir, ig, ib, ia);
+            drewIcon = hasHornOrExtraIcon(uiVerts_, b.id, eIds, b.label, cx, iconCy, iconSz, sc_, ir, ig, ib, ia);
         if (drewIcon && iPack != 2) return;
     }
 
@@ -7488,7 +7581,9 @@ void Game::drawButton(const Btn& b, bool pressed, bool active)
     tw = textWidth(b.label, ts);
     float th = font_.ready() ? (8.2f * ts) : (8.0f * ts);
     float ty = (drewIcon && iPack == 2) ? (b.r.y + b.r.h - th - 4.0f * sc_) : (b.r.y + (b.r.h - th) * 0.5f);
-    text(b.r.x + (b.r.w - tw) * 0.5f, ty, b.label, ts, tr, tg, tb, fgA);
+    float tx = b.r.x + (b.r.w - tw) * 0.5f;
+    if (borderless && isGearBadge) text(tx + 1.8f * sc_, ty + 2.0f * sc_, b.label, ts, 0.0f, 0.0f, 0.0f, 0.65f);
+    text(tx, ty, b.label, ts, tr, tg, tb, fgA);
 }
 
 void Game::drawSettingsTab(float listTop, float listBottom, float m)
