@@ -379,6 +379,85 @@ struct CharacterModel {
         return -1;
     }
 
+    // Computes skinned world-space verts [px,py,pz, nx,ny,nz, u,v, r,g,b,a] at 1:1 scale (for ODef playanimation)
+    bool skinRaw(int animIdx, float timeSec, const float m[16], float cr, float cg, float cb, float ca, std::vector<float>& dst12) const {
+        if (!loaded || bones.empty() || basePos.empty() || indices.empty()) return false;
+        const size_t nb = bones.size();
+        for (size_t i = 0; i < nb; i++) {
+            curPos[i] = bones[i].bindPos;
+            curRot[i] = bones[i].bindRot;
+            curScale[i] = bones[i].bindScale;
+        }
+        if (animIdx >= 0 && animIdx < (int)anims.size() && anims[animIdx].duration > 1e-4f) {
+            const Anim& an = anims[animIdx];
+            float t = std::fmod(std::max(0.0f, timeSec), an.duration);
+            for (const Track& tr : an.tracks) {
+                const auto& ks = tr.keys;
+                if (ks.empty()) continue;
+                Vec3 trV{0, 0, 0}, scV{1, 1, 1};
+                Quat rtQ{0, 0, 0, 1};
+                if (ks.size() == 1 || t <= ks.front().time) {
+                    trV = ks.front().trans; rtQ = ks.front().rot; scV = ks.front().scale;
+                } else if (t >= ks.back().time) {
+                    trV = ks.back().trans; rtQ = ks.back().rot; scV = ks.back().scale;
+                } else {
+                    size_t hi = 1;
+                    while (hi < ks.size() && ks[hi].time < t) hi++;
+                    const Keyframe& k0 = ks[hi - 1];
+                    const Keyframe& k1 = ks[hi];
+                    float dt = std::max(1e-5f, k1.time - k0.time);
+                    float f = std::max(0.0f, std::min(1.0f, (t - k0.time) / dt));
+                    trV = k0.trans + (k1.trans - k0.trans) * f;
+                    scV = k0.scale + (k1.scale - k0.scale) * f;
+                    rtQ = qSlerp(k0.rot, k1.rot, f);
+                }
+                int b = tr.boneIdx;
+                if (b < 0 || (size_t)b >= nb) continue;
+                curPos[b] = bones[b].bindPos + trV;
+                curRot[b] = qNorm(qMul(bones[b].bindRot, rtQ));
+                curScale[b] = {bones[b].bindScale.x * scV.x, bones[b].bindScale.y * scV.y, bones[b].bindScale.z * scV.z};
+            }
+        }
+        for (int b : topoOrder) {
+            localM[b] = Mat4::fromTRS(curPos[b], curRot[b], curScale[b]);
+            globalM[b] = (bones[b].parent >= 0) ? Mat4::mul(globalM[bones[b].parent], localM[b]) : localM[b];
+            skinM[b] = Mat4::mul(globalM[b], bones[b].invBind);
+        }
+        const size_t nv = basePos.size() / 3;
+        dst12.resize(nv * 12);
+        for (size_t i = 0; i < nv; i++) {
+            Vec3 bp{basePos[i*3], basePos[i*3+1], basePos[i*3+2]};
+            Vec3 bn{baseNorm[i*3], baseNorm[i*3+1], baseNorm[i*3+2]};
+            const BoneWeight& bw = weights[i];
+            Vec3 op{0, 0, 0}, on{0, 0, 0};
+            if (bw.count == 0) { op = bp; on = bn; }
+            else {
+                for (int k = 0; k < bw.count; k++) {
+                    if (bw.bone[k] >= nb) continue;
+                    const Mat4& sm = skinM[bw.bone[k]];
+                    Vec3 tp = sm.mulPt(bp), tn = sm.mulDir(bn);
+                    float w = bw.w[k];
+                    op.x += tp.x * w; op.y += tp.y * w; op.z += tp.z * w;
+                    on.x += tn.x * w; on.y += tn.y * w; on.z += tn.z * w;
+                }
+            }
+            float wx = m[0]*op.x + m[4]*op.y + m[8]*op.z  + m[12];
+            float wy = m[1]*op.x + m[5]*op.y + m[9]*op.z  + m[13];
+            float wz = m[2]*op.x + m[6]*op.y + m[10]*op.z + m[14];
+            float nx = m[0]*on.x + m[4]*on.y + m[8]*on.z;
+            float ny = m[1]*on.x + m[5]*on.y + m[9]*on.z;
+            float nz = m[2]*on.x + m[6]*on.y + m[10]*on.z;
+            float nl = std::sqrt(nx*nx + ny*ny + nz*nz);
+            if (nl > 1e-5f) { float inv = 1.0f / nl; nx *= inv; ny *= inv; nz *= inv; }
+            float* o = &dst12[i * 12];
+            o[0] = wx; o[1] = wy; o[2] = wz;
+            o[3] = nx; o[4] = ny; o[5] = nz;
+            o[6] = uv[i*2]; o[7] = uv[i*2+1];
+            o[8] = cr; o[9] = cg; o[10] = cb; o[11] = ca;
+        }
+        return true;
+    }
+
     // Computes skinned interleaved verts [px,py,pz, nx,ny,nz, u,v] in character-local space (scaled 0.02f, feet at y=0)
     const float* skin(int animIdx, float timeSec) const {
         const size_t nb = bones.size();

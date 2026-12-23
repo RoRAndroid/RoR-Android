@@ -27,6 +27,11 @@
 #include "mini_rig.h"
 #include "tex_loader.h"
 #include "ogre_mesh.h"
+#include "character_anim.h"
+#include "third_party/stb_truetype.h"
+#ifdef STB_TRUETYPE_IMPLEMENTATION
+#undef STB_TRUETYPE_IMPLEMENTATION
+#endif
 #include <GLES2/gl2.h>
 #include <algorithm>
 #include <atomic>
@@ -62,7 +67,25 @@ struct StaticObjectInst
     float cx = 0, cy = 0, cz = 0;
     float boundR = 25.0f;
     float tintR = 1.0f, tintG = 1.0f, tintB = 1.0f;
+    int overrideTexIdx = -1;
+    unsigned overrideTexId = 0;
     float modelMat[16];
+};
+
+struct TerrainSkelAnim
+{
+    rorchar::CharacterModel model;
+    int animIdx = 0;
+    float speed = 1.0f;
+    float time = 0.0f;
+    float cx = 0, cy = 0, cz = 0;
+    float boundR = 25.0f;
+    int texIdx = -1;
+    unsigned texId = 0;
+    float cr = 1, cg = 1, cb = 1, ca = 1;
+    bool doubleSided = false, alphaTest = false;
+    float modelMat[16];
+    mutable std::vector<float> dynVerts12;
 };
 
 struct TerrainLight
@@ -180,6 +203,7 @@ struct LoadedTerrain
     std::vector<TerrainAnimRef> anims;
     std::vector<TerrainTexPrint> texPrints;
     std::vector<PredefinedActor> predefinedActors;
+    std::vector<TerrainSkelAnim> skelAnims;
 
     void destroyGL()
     {
@@ -210,6 +234,7 @@ struct LoadedTerrain
         anims.clear();
         texPrints.clear();
         predefinedActors.clear();
+        skelAnims.clear();
         idxCount = 0;
     }
 };
@@ -274,6 +299,7 @@ struct PreparedTerrain
     std::vector<TerrainAnimRef> anims;
     std::vector<TerrainTexPrint> texPrints;
     std::vector<PredefinedActor> predefinedActors;
+    std::vector<TerrainSkelAnim> skelAnims;
 };
 
 inline std::vector<std::string> SplitCSV(const std::string& s)
@@ -921,6 +947,7 @@ inline void LoadTerrainObjectsCPU(const ModEntry& e, const std::string& baseDir,
         bool valid = false;
         float sx = 1, sy = 1, sz = 1;
         bool modeStandard = false;
+        std::string visMeshName;
         std::string overrideMat;
         std::vector<ODefColMesh> colMeshes;
         std::vector<ODefColBox> colBoxes;
@@ -1176,6 +1203,7 @@ inline void LoadTerrainObjectsCPU(const ModEntry& e, const std::string& baseDir,
 
         if (tex::LowerStr(visMesh) != "none")
         {
+            od.visMeshName = visMesh;
             std::string mraw;
             ogremesh::RawMesh rm;
             if (ReadMapAssetRel(e, baseDir, visMesh, mraw) && ogremesh::ParseOgreMesh((const uint8_t*)mraw.data(), mraw.size(), rm))
@@ -1420,6 +1448,37 @@ inline void LoadTerrainObjectsCPU(const ModEntry& e, const std::string& baseDir,
         {
             mini::V3 fw = objRot.mul({0, 0, 1});
             out.localizers.push_back({lt, ox, oy, oz, fw.x, fw.y, fw.z});
+        }
+        if (!od->anims.empty() && spawnedInstIdx >= 0 && out.skelAnims.size() < 12 && !od->visMeshName.empty())
+        {
+            size_t dp = od->visMeshName.find_last_of('.');
+            std::string skName = (dp != std::string::npos ? od->visMeshName.substr(0, dp) : od->visMeshName) + ".skeleton";
+            std::string mraw, sraw;
+            if (ReadMapAssetRel(e, baseDir, od->visMeshName, mraw) && ReadMapAssetRel(e, baseDir, skName, sraw))
+            {
+                TerrainSkelAnim tsa;
+                if (tsa.model.loadMesh((const uint8_t*)mraw.data(), mraw.size()) &&
+                    tsa.model.loadSkeleton((const uint8_t*)sraw.data(), sraw.size()) &&
+                    tsa.model.loaded && !tsa.model.bones.empty() && !tsa.model.anims.empty())
+                {
+                    const auto& an = od->anims[0];
+                    tsa.animIdx = tsa.model.findAnim(an.name.c_str());
+                    if (tsa.animIdx < 0) tsa.animIdx = 0;
+                    tsa.speed = (an.speedMin != an.speedMax) ? ((an.speedMin + an.speedMax) * 0.5f) : an.speedMin;
+                    const auto& inst = out.objects[spawnedInstIdx];
+                    tsa.cx = inst.cx; tsa.cy = inst.cy; tsa.cz = inst.cz; tsa.boundR = inst.boundR;
+                    std::memcpy(tsa.modelMat, inst.modelMat, sizeof(tsa.modelMat));
+                    if (od->protoIdx >= 0 && !out.protos[od->protoIdx].subs.empty())
+                    {
+                        const auto& sub0 = out.protos[od->protoIdx].subs[0];
+                        tsa.texIdx = sub0.texIdx; tsa.cr = sub0.cr; tsa.cg = sub0.cg; tsa.cb = sub0.cb; tsa.ca = sub0.ca;
+                        tsa.doubleSided = sub0.doubleSided; tsa.alphaTest = sub0.alphaTest;
+                    }
+                    out.skelAnims.push_back(std::move(tsa));
+                    out.objects.pop_back(); // replaced by skinned animated instance
+                    spawnedInstIdx = -1;
+                }
+            }
         }
         for (const auto& an : od->anims)
             if (spawnedInstIdx >= 0) out.anims.push_back({spawnedInstIdx, an.speedMin, an.speedMax, an.name});
@@ -1783,6 +1842,84 @@ inline void LoadTerrainObjectsCPU(const ModEntry& e, const std::string& baseDir,
             std::memset(inst.modelMat, 0, sizeof(inst.modelMat));
             inst.modelMat[0] = inst.modelMat[5] = inst.modelMat[10] = inst.modelMat[15] = 1.0f;
             out.objects.push_back(inst);
+        }
+    }
+
+    // Render drawTextOnMeshTexture onto cloned per-instance RGBA textures (cap 32)
+    if (!out.texPrints.empty())
+    {
+        std::string fontBytes;
+        stbtt_fontinfo finfo{};
+        bool fontOk = false;
+        if (ReadBuiltinAsset("ror_res/fonts/DejaVuSans.ttf", fontBytes) && !fontBytes.empty())
+            fontOk = (stbtt_InitFont(&finfo, (const unsigned char*)fontBytes.data(), 0) != 0);
+        if (fontOk)
+        {
+            int tpDone = 0;
+            for (const auto& tp : out.texPrints)
+            {
+                if (tpDone >= 32) break;
+                if (tp.instIdx < 0 || tp.instIdx >= (int)out.objects.size()) continue;
+                auto& inst = out.objects[tp.instIdx];
+                if (inst.protoIdx < 0 || inst.protoIdx >= (int)out.protos.size() || out.protos[inst.protoIdx].subs.empty()) continue;
+                int srcIdx = inst.overrideTexIdx >= 0 ? inst.overrideTexIdx : out.protos[inst.protoIdx].subs[0].texIdx;
+                PreparedTerrain::Tex copyTex;
+                if (srcIdx >= 0 && srcIdx < (int)out.texList.size() && out.texList[srcIdx].ok)
+                    copyTex = out.texList[srcIdx];
+                else { copyTex.w = 256; copyTex.h = 256; copyTex.ok = true; copyTex.rgba.assign(256*256*4, 255); }
+
+                std::string txt = tp.text;
+                for (char& ch : txt) if (ch == '_') ch = ' ';
+                float bx = tp.x * copyTex.w, by = tp.y * copyTex.h;
+                float bw = std::max(8.0f, tp.w * copyTex.w), bh = std::max(8.0f, tp.h * copyTex.h);
+                float pxH = std::max(8.0f, std::min(bh * 0.85f, (float)std::max(8, tp.fontSize)));
+                float sc = stbtt_ScaleForPixelHeight(&finfo, pxH);
+                int asc = 0, desc = 0, gap = 0;
+                stbtt_GetFontVMetrics(&finfo, &asc, &desc, &gap);
+                float totW = 0.0f;
+                for (unsigned char ch : txt) { int adv=0,lsb=0; stbtt_GetCodepointHMetrics(&finfo, ch, &adv, &lsb); totW += adv * sc; }
+                float penX = bx;
+                if (tp.option == 'c' || tp.option == 'C') penX = bx + (bw - totW) * 0.5f;
+                else if (tp.option == 'r' || tp.option == 'R') penX = bx + (bw - totW);
+                float baseY = by + (bh + (asc - desc) * sc) * 0.5f + desc * sc;
+                uint8_t cr = (uint8_t)std::max(0, std::min(255, (int)(tp.r * 255.0f)));
+                uint8_t cg = (uint8_t)std::max(0, std::min(255, (int)(tp.g * 255.0f)));
+                uint8_t cb = (uint8_t)std::max(0, std::min(255, (int)(tp.b * 255.0f)));
+                float ga = std::max(0.0f, std::min(1.0f, tp.a));
+                for (unsigned char ch : txt)
+                {
+                    int x0=0,y0=0,x1=0,y1=0,adv=0,lsb=0;
+                    stbtt_GetCodepointHMetrics(&finfo, ch, &adv, &lsb);
+                    stbtt_GetCodepointBitmapBox(&finfo, ch, sc, sc, &x0, &y0, &x1, &y1);
+                    int gw = x1 - x0, gh = y1 - y0;
+                    if (gw > 0 && gh > 0)
+                    {
+                        std::vector<uint8_t> bmp((size_t)gw * gh);
+                        stbtt_MakeCodepointBitmap(&finfo, bmp.data(), gw, gh, gw, sc, sc, ch);
+                        for (int yy = 0; yy < gh; yy++)
+                        {
+                            int dy = (int)baseY + y0 + yy;
+                            if (dy < 0 || dy >= copyTex.h) continue;
+                            for (int xx = 0; xx < gw; xx++)
+                            {
+                                int dx = (int)penX + x0 + xx;
+                                if (dx < 0 || dx >= copyTex.w) continue;
+                                float a = (bmp[(size_t)yy * gw + xx] / 255.0f) * ga;
+                                if (a <= 0.01f) continue;
+                                uint8_t* dp = &copyTex.rgba[(size_t)(dy * copyTex.w + dx) * 4];
+                                dp[0] = (uint8_t)(dp[0] * (1.0f - a) + cr * a);
+                                dp[1] = (uint8_t)(dp[1] * (1.0f - a) + cg * a);
+                                dp[2] = (uint8_t)(dp[2] * (1.0f - a) + cb * a);
+                            }
+                        }
+                    }
+                    penX += adv * sc;
+                }
+                int newIdx = (int)out.texList.size();
+                out.texList.push_back(std::move(copyTex));
+                inst.overrideTexIdx = newIdx;
+                tpDone++;
+            }
         }
     }
 
@@ -2701,6 +2838,7 @@ inline void UploadTerrn2MapGL(PreparedTerrain&& prep, LoadedTerrain& out)
     out.anims = std::move(prep.anims);
     out.texPrints = std::move(prep.texPrints);
     out.predefinedActors = std::move(prep.predefinedActors);
+    out.skelAnims = std::move(prep.skelAnims);
 
     if (!prep.terrVerts.empty() && !prep.terrIdx.empty())
     {
@@ -2787,6 +2925,12 @@ inline void UploadTerrn2MapGL(PreparedTerrain&& prep, LoadedTerrain& out)
         out.protos.push_back(std::move(gp));
     }
     out.objects = std::move(prep.objects);
+    for (auto& inst : out.objects)
+        if (inst.overrideTexIdx >= 0 && inst.overrideTexIdx < (int)out.texIds.size())
+            inst.overrideTexId = out.texIds[inst.overrideTexIdx];
+    for (auto& sa : out.skelAnims)
+        if (sa.texIdx >= 0 && sa.texIdx < (int)out.texIds.size())
+            sa.texId = out.texIds[sa.texIdx];
     out.loaded = true;
 }
 
@@ -2829,6 +2973,7 @@ inline bool StepTerrn2UploadGL(TerrainUploadState& st, LoadedTerrain& out,
         out.anims = std::move(prep.anims);
         out.texPrints = std::move(prep.texPrints);
         out.predefinedActors = std::move(prep.predefinedActors);
+        out.skelAnims = std::move(prep.skelAnims);
 
         if (!prep.terrVerts.empty() && !prep.terrIdx.empty())
         {
@@ -2928,6 +3073,12 @@ inline bool StepTerrn2UploadGL(TerrainUploadState& st, LoadedTerrain& out,
     if (st.protoCursor < prep.protos.size()) return false;
 
     out.objects = std::move(prep.objects);
+    for (auto& inst : out.objects)
+        if (inst.overrideTexIdx >= 0 && inst.overrideTexIdx < (int)out.texIds.size())
+            inst.overrideTexId = out.texIds[inst.overrideTexIdx];
+    for (auto& sa : out.skelAnims)
+        if (sa.texIdx >= 0 && sa.texIdx < (int)out.texIds.size())
+            sa.texId = out.texIds[sa.texIdx];
     out.loaded = true;
     st.reset();
     return true;

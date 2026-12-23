@@ -2009,7 +2009,8 @@ void Game::drawTerrain(const SkyState& sky, const float* skyProjP)
             const auto& subs = terrain_.protos[inst.protoIdx].subs;
             for (int si=0; si<(int)subs.size(); si++) {
                 const auto& sub = subs[si]; if (!sub.vbo || !sub.ibo || sub.idxCount<=0) continue;
-                VisTerrSub vs{oi, si, sub.texId?sub.texId:whiteTex_, sub.vbo, d2, sub.alphaTest, sub.doubleSided};
+                unsigned useTex = (si == 0 && inst.overrideTexId) ? inst.overrideTexId : (sub.texId ? sub.texId : whiteTex_);
+                VisTerrSub vs{oi, si, useTex, sub.vbo, d2, sub.alphaTest, sub.doubleSided};
                 if (sub.transparent) visTransp_.push_back(vs); else visOpaque_.push_back(vs);
             }
         }
@@ -3542,6 +3543,7 @@ void Game::startMapLoadAsync(int mapIdx)
 
     // Сначала полностью освобождаем старую карту (RAM + VRAM), чтобы 2 карты не жили в памяти вместе
     clearSkidmarks();
+    sound_.clearTerrainSounds();
     for (Actor& a : actors_) { a.sim.terrain = nullptr; a.unstable = false; }
     terrain_.destroyGL();
 #ifdef ROR_USE_ORIG_PHYSICS
@@ -3647,6 +3649,13 @@ void Game::pollMapLoad()
     gfxLostSaved_.clear();
     lastEventBoxIdx_ = -1;
     if (!wasGfxRestore) spawnPredefinedMapActors();
+    if (!terrain_.objSounds.empty() && loadingMapIdx_ >= 0 && loadingMapIdx_ < (int)scan_.terrains.size())
+    {
+        std::vector<sound::SoundEngine::TerrSoundSpec> sspecs;
+        sspecs.reserve(terrain_.objSounds.size());
+        for (const auto& os : terrain_.objSounds) sspecs.push_back({os.x, os.y, os.z, os.name});
+        sound_.registerTerrainSounds(scan_.terrains[loadingMapIdx_], sspecs);
+    }
     loadMapWaypoints();
 }
 
@@ -3656,6 +3665,7 @@ bool Game::selectMap(int mapIdx)
     if (mapIdx < 0)
     {
         clearSkidmarks();
+        sound_.clearTerrainSounds();
         for (Actor& a : actors_) { a.sim.terrain = nullptr; a.unstable = false; }
         terrain_.destroyGL();
         terrain_ = rorterr::LoadedTerrain();
@@ -9455,6 +9465,26 @@ void Game::drawScene(double dt)
         for (size_t ai = 0; ai < actors_.size(); ai++) if (visActors[ai] && !actors_[ai].unstable) drawFlares3D(actors_[ai]);
     }
     glDepthMask(GL_TRUE); glDisable(GL_BLEND); stepAndDrawParticles(dt);
+    if (terrain_.loaded && !terrain_.skelAnims.empty())
+    {
+        float fdt = (float)std::min(dt, 0.05);
+        for (auto& sa : terrain_.skelAnims)
+        {
+            float dx = sa.cx - camEye_[0], dy = sa.cy - camEye_[1], dz = sa.cz - camEye_[2];
+            if (dx*dx + dy*dy + dz*dz > 260.0f * 260.0f) continue;
+            sa.time += fdt * sa.speed;
+            if (sa.model.skinRaw(sa.animIdx, sa.time, sa.modelMat, sa.cr, sa.cg, sa.cb, sa.ca, sa.dynVerts12))
+            {
+                if (sa.doubleSided) glDisable(GL_CULL_FACE); else { glEnable(GL_CULL_FACE); glCullFace(GL_BACK); }
+                drawColoredTexBatch(sa.dynVerts12.data(), (int)(sa.dynVerts12.size() / 12),
+                                    sa.model.indices.data(), (int)sa.model.indices.size(),
+                                    sa.texId ? sa.texId : whiteTex_, false);
+            }
+        }
+        glEnable(GL_CULL_FACE);
+    }
+    if (terrain_.loaded && !terrain_.objSounds.empty())
+        sound_.updateTerrainSounds(camEye_[0], camEye_[1], camEye_[2], camRight_[0], camRight_[2]);
     updateTerrainEventBoxes();
     if (doProf) { double nT = nowSec(); profCrMs_ = profCrMs_*0.9 + (nT-pT)*100.0; }
     if (showWire_ || grabMode_)
@@ -9990,6 +10020,68 @@ void Game::drawDrive(double dt)
         text(hx + hs + 6*sc_*pk, hcy - 11*sc_*pk, lb, 1.05f*sc_*pk, 0.88f, 0.96f, 1.0f);
         std::snprintf(lb, sizeof(lb), "%+.1fm/s", vsiMs);
         text(hx + hs + 6*sc_*pk, hcy + 3*sc_*pk, lb, 1.0f*sc_*pk, vsiMs < -5.0f ? 1.0f : 0.72f, vsiMs < -5.0f ? 0.42f : 0.92f, 0.75f);
+        // VOR / NDB / ILS localizer overlay (matches AutoPilot.cpp:395-445)
+        if (terrain_.loaded && !terrain_.localizers.empty() && !cur.sim.nodes().empty())
+        {
+            const auto& ap = cur.sim.nodes()[0].pos;
+            float hDist = -1.0f, hDev = 0.0f, vDist = -1.0f, vDev = 0.0f;
+            const rorterr::TerrainLocalizer* bestNav = nullptr;
+            float bestNavD = 15000.0f;
+            for (const auto& loc : terrain_.localizers)
+            {
+                float dx = ap.x - loc.x, dy = ap.y - loc.y, dz = ap.z - loc.z;
+                float dist = std::sqrt(dx*dx + dy*dy + dz*dz);
+                if (dist > 15000.0f) continue;
+                if (loc.type == 2 || loc.type == 3)
+                {
+                    float dirAng = std::atan2(dz, dx);
+                    float locAng = std::atan2(loc.fz, loc.fx);
+                    float diff = (dirAng - locAng) * 57.2957795f;
+                    while (diff > 180.0f) diff -= 360.0f;
+                    while (diff < -180.0f) diff += 360.0f;
+                    if (std::fabs(diff) < 80.0f)
+                    {
+                        if (loc.type == 3 && (hDist < 0.0f || dist < hDist)) { hDist = dist; hDev = diff; }
+                        if (loc.type == 2 && (vDist < 0.0f || dist < vDist))
+                        {
+                            // Vertical projection onto runway glideslope plane (4 deg standard)
+                            float dHor = std::max(0.01f, std::sqrt(dx*dx + dz*dz));
+                            float s = std::max(-1.0f, std::min(1.0f, dy / std::max(0.01f, dist)));
+                            float elDeg = std::asin(s) * 57.2957795f;
+                            (void)dHor;
+                            vDist = dist; vDev = elDeg - 4.0f;
+                        }
+                    }
+                }
+                else if (dist < bestNavD) { bestNavD = dist; bestNav = &loc; }
+            }
+            if (hDist >= 0.0f || vDist >= 0.0f)
+            {
+                if (hDist >= 0.0f)
+                {
+                    float lx = hcx + std::max(-0.42f, std::min(0.42f, hDev / 15.0f * 0.42f)) * hs;
+                    drawLine2(lx, hy + hs * 0.14f, lx, hy + hs * 0.86f, 2.0f * sc_ * pk, 0.96f, 0.35f, 0.92f, 0.92f);
+                }
+                if (vDist >= 0.0f)
+                {
+                    float ly = hcy - std::max(-0.42f, std::min(0.42f, vDev / 8.0f * 0.42f)) * hs;
+                    drawLine2(hx + hs * 0.14f, ly, hx + hs * 0.86f, ly, 2.0f * sc_ * pk, 0.96f, 0.35f, 0.92f, 0.92f);
+                }
+                float nd = (hDist >= 0.0f) ? hDist : vDist;
+                char nb[48];
+                std::snprintf(nb, sizeof(nb), "ILS %.1fkm H%+.1f V%+.1f", nd * 0.001f, hDev, vDev);
+                float nw = textWidth(nb, 0.95f * sc_ * pk);
+                text(hcx - nw * 0.5f, hy + hs + 3 * sc_ * pk, nb, 0.95f * sc_ * pk, 0.98f, 0.48f, 0.94f);
+            }
+            else if (bestNav)
+            {
+                float brg = std::fmod(std::atan2(bestNav->x - ap.x, -(bestNav->z - ap.z)) * 57.2957795f + 360.0f, 360.0f);
+                char nb[48];
+                std::snprintf(nb, sizeof(nb), "%s %03.0f %.1fkm", bestNav->type == 0 ? "VOR" : "NDB", brg, bestNavD * 0.001f);
+                float nw = textWidth(nb, 0.95f * sc_ * pk);
+                text(hcx - nw * 0.5f, hy + hs + 3 * sc_ * pk, nb, 0.95f * sc_ * pk, 0.45f, 0.92f, 0.98f);
+            }
+        }
         }
     }
     if (cfg_.showHudBeams && cur.sim.brokenBeams() > 0)

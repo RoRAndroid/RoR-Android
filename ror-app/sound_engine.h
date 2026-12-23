@@ -709,6 +709,99 @@ public:
         }
     }
 
+    static constexpr int kTerrainAudioId = -100;
+    struct TerrSoundSpec { float x = 0, y = 0, z = 0; std::string name; };
+    struct TerrVoice { int voiceIdx = -1; float x = 0, y = 0, z = 0; float baseGain = 0.6f; };
+    std::vector<TerrVoice> terrVoices_;
+
+    void clearTerrainSounds()
+    {
+        std::lock_guard<std::mutex> lk(mtx_);
+        terrVoices_.clear();
+        for (Voice& v : voices_)
+        {
+            if (v.actorId == kTerrainAudioId)
+            {
+                v.playing = false;
+                v.actorId = -1;
+                v.clip.reset();
+            }
+        }
+    }
+
+    void registerTerrainSounds(const ModEntry& mapEntry, const std::vector<TerrSoundSpec>& specs)
+    {
+        clearTerrainSounds();
+        if (specs.empty()) return;
+        std::map<std::string, SoundScriptTemplate> tmpls;
+        std::string defScr;
+        if (readAssetFile("sounds/defaults.soundscript", defScr)) ParseSoundScript(defScr, tmpls);
+        std::vector<std::string> modScr;
+        ReadModSoundScripts(mapEntry, modScr);
+        for (const std::string& sc : modScr) ParseSoundScript(sc, tmpls);
+
+        std::lock_guard<std::mutex> lk(mtx_);
+        int added = 0;
+        for (const auto& sp : specs)
+        {
+            if (added >= 8) break;
+            std::string key = LowerStr(sp.name);
+            std::string wavFile;
+            float baseGain = 0.55f;
+            auto it = tmpls.find(key);
+            if (it != tmpls.end())
+            {
+                if (!it->second.layers.empty()) wavFile = it->second.layers[0].file;
+                else if (!it->second.startName.empty()) wavFile = it->second.startName;
+                baseGain = std::max(0.15f, std::min(1.0f, it->second.gainMult * 0.55f));
+            }
+            else if (key.find(".wav") != std::string::npos)
+            {
+                wavFile = sp.name;
+            }
+            if (wavFile.empty()) continue;
+
+            std::string raw;
+            bool ok = ReadModAsset(mapEntry, wavFile, raw);
+            if (!ok) ok = readAssetFile("sounds/" + wavFile, raw);
+            if (!ok || raw.empty()) continue;
+            auto clip = std::make_shared<WavClip>();
+            if (!DecodeWavPCM(raw.data(), raw.size(), *clip) || clip->samples.empty()) continue;
+
+            int vi = allocVoiceLocked(kTerrainAudioId, clip, true);
+            voices_[vi].gainL = voices_[vi].gainR = 0.0f;
+            voices_[vi].curGainL = voices_[vi].curGainR = 0.0f;
+            voices_[vi].playing = true;
+            terrVoices_.push_back({vi, sp.x, sp.y, sp.z, baseGain});
+            added++;
+        }
+    }
+
+    void updateTerrainSounds(float cx, float cy, float cz, float rx, float rz)
+    {
+        std::lock_guard<std::mutex> lk(mtx_);
+        if (terrVoices_.empty()) return;
+        float master = enabled_ && !paused_ ? (0.45f * impactVol_) : 0.0f;
+        for (const auto& tv : terrVoices_)
+        {
+            if (tv.voiceIdx < 0 || tv.voiceIdx >= (int)voices_.size()) continue;
+            Voice& v = voices_[tv.voiceIdx];
+            if (v.actorId != kTerrainAudioId || !v.playing) continue;
+            float dx = tv.x - cx, dy = tv.y - cy, dz = tv.z - cz;
+            float d2 = dx*dx + dy*dy + dz*dz;
+            if (d2 > 140.0f * 140.0f || master <= 0.001f)
+            {
+                v.gainL = v.gainR = 0.0f;
+                continue;
+            }
+            float d = std::sqrt(d2);
+            float att = tv.baseGain * master / (1.0f + std::max(0.0f, d - 3.0f) * 0.07f);
+            float pan = (d > 0.5f) ? std::max(-0.85f, std::min(0.85f, (dx * rx + dz * rz) / d)) : 0.0f;
+            v.gainL = att * (1.0f - std::max(0.0f, pan) * 0.65f);
+            v.gainR = att * (1.0f + std::min(0.0f, pan) * 0.65f);
+        }
+    }
+
     void setActorSpatial(int actorId, float distToCam, float pan)
     {
         std::lock_guard<std::mutex> lk(mtx_);
@@ -1016,7 +1109,7 @@ private:
     {
         for (size_t i = 0; i < voices_.size(); i++)
         {
-            if (voices_[i].actorId < 0)
+            if (voices_[i].actorId == -1)
             {
                 voices_[i] = Voice{actorId, clip, 0.0, (double)clip->sampleRate / outSampleRate_, (double)clip->sampleRate / outSampleRate_, 0, 0, 0, 0, loop, false};
                 return (int)i;
