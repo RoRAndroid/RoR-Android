@@ -31,7 +31,7 @@ bool HasInterActorLinks();
 void TranslateActor(OrigActorHandle* h, float dx, float dy, float dz);
 void RotateActorYaw(OrigActorHandle* h, float rad, float cx, float cy, float cz);
 void ZeroActorMotion(OrigActorHandle* h);
-void ResetActorInPlace(OrigActorHandle* h, mini::RigSim& sim);
+void ResetActorInPlace(OrigActorHandle* h, mini::RigSim& sim, bool startEngine = true);
 void TeleportActorTo(OrigActorHandle* h, float wx, float wz, mini::RigSim& sim);
 void SyncFromActor(OrigActorHandle* h, mini::RigSim& sim);
 void ApplySaveState(OrigActorHandle* h,

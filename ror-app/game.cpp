@@ -3872,8 +3872,16 @@ void Game::performRepairReset(bool softOnly)
     }
     else
     {
-        act.sim.resetInPlace();
+        act.sim.resetInPlace(cfg_.spawnEngineOn);
         for (auto& fl : act.flexes) fl.resetDamage();
+        handbrakeToggle_ = false;
+        act.gearMode = 1;
+        act.sim.controls = mini::Controls{};
+        act.aeroThrottle = 0.0f;
+        act.airbrakeState = 0.0f;
+        act.starterTimer = cfg_.spawnEngineOn ? 0.55f : 0.0f;
+        btnSteerState_ = 0.0f; lastSteerSec_ = nowSec();
+        grabNode_ = -1; hoverNode_ = -1; grabTouchId_ = -1; holdGrab_ = false;
     }
     for (auto& ws : act.wheelSkids) ws.hasLast = false;
     act.unstable = false;
@@ -5228,6 +5236,7 @@ void Game::buttonPressed(int id)
             for (const auto& w : act.model.wings) loadAfl(w.airfoil_name);
             for (const auto& ap : act.model.aeroprops) loadAfl(ap.airfoil_name);
             loadAfl(act.model.fusedrag_airfoil);
+            btnSteerState_ = 0.0f; lastSteerSec_ = nowSec();
             grabNode_ = -1; hoverNode_ = -1; grabTouchId_ = -1; holdGrab_ = false; camSmoothInit_ = false;
         }
         break;

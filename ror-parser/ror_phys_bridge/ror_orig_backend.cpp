@@ -10,6 +10,8 @@
 #include "TurboJet.h"
 #include "TurboProp.h"
 #include "ScrewProp.h"
+#include "Buoyance.h"
+#include "AutoPilot.h"
 #include "FlexAirfoil.h"
 #include "ActorSpawner.h"
 #include "Application.h"
@@ -433,6 +435,8 @@ static void PlaceActorNodes(OrigActorHandle* h, const mini::TerrainField* tf,
         nd.nd_has_ground_contact = false;
         nd.nd_has_mesh_contact = false;
         nd.nd_avg_collision_slip = 0.0f;
+        nd.nd_last_collision_slip = Ogre::Vector3::ZERO;
+        nd.nd_last_collision_gm = nullptr;
     }
 }
 
@@ -871,7 +875,7 @@ void ZeroActorMotion(OrigActorHandle* h) {
     }
 }
 
-void ResetActorInPlace(OrigActorHandle* h, mini::RigSim& sim) {
+void ResetActorInPlace(OrigActorHandle* h, mini::RigSim& sim, bool startEngine) {
     if (!h || !h->actor) return;
     RoR::Actor* a = h->actor.GetRef();
     mini::Stats st = sim.stats();
@@ -879,15 +883,32 @@ void ResetActorInPlace(OrigActorHandle* h, mini::RigSim& sim) {
     float yawDeg = 0.0f;
     if (std::isfinite(fx) && std::isfinite(fz) && (fx * fx + fz * fz) > 1e-4f)
         yawDeg = std::atan2(fz, -fx) * 57.2957795f;
+
+    // Mirror authentic Actor::SyncReset() public state resets
     a->ar_hydro_dir_state = 0.0f;
     a->ar_hydro_aileron_state = 0.0f;
     a->ar_hydro_rudder_state = 0.0f;
     a->ar_hydro_elevator_state = 0.0f;
     a->ar_hydro_dir_wheel_display = 0.0f;
+    a->ar_hydro_dir_command = 0.0f;
+    a->ar_hydro_aileron_command = 0.0f;
+    a->ar_hydro_rudder_command = 0.0f;
+    a->ar_hydro_elevator_command = 0.0f;
+    a->ar_aileron = 0.0f;
+    a->ar_rudder = 0.0f;
+    a->ar_elevator = 0.0f;
+    a->ar_aerial_flap = 0;
+    a->ar_brake = 0.0f;
     a->ar_fusedrag = Ogre::Vector3::ZERO;
+    a->setBlinkType(RoR::BlinkType::BLINK_NONE);
+    a->ar_parking_brake = false;
+    a->ar_trailer_parking_brake = false;
+    a->cc_mode = false;
     a->ar_avg_wheel_speed = 0.0f;
     a->ar_wheel_speed = 0.0f;
     a->ar_wheel_spin = 0.0f;
+    a->setAirbrakeIntensity(0.0f);
+
     for (int i = 0; i < a->ar_num_beams && i < (int)h->restL.size(); i++) {
         auto& b = a->ar_beams[i];
         b.L = h->restL[i]; b.strength = h->restStr[i];
@@ -914,13 +935,14 @@ void ResetActorInPlace(OrigActorHandle* h, mini::RigSim& sim) {
         wl.wh_speed = 0.0f; wl.wh_avg_speed = 0.0f;
         wl.wh_torque = 0.0f; wl.wh_last_retorque = 0.0f; wl.wh_net_rp = 0.0f;
     }
-    if (a->ar_engine) a->ar_engine->setWheelSpin(0.0f);
     for (int i = 0; i < a->ar_num_aeroengines; i++) if (a->ar_aeroengines[i]) a->ar_aeroengines[i]->reset();
     for (int i = 0; i < a->ar_num_screwprops; i++) if (a->ar_screwprops[i]) a->ar_screwprops[i]->reset();
     for (int i = 0; i < a->ar_num_rotators; i++) a->ar_rotators[i].angle = 0.0f;
     for (int i = 0; i < a->ar_num_wings; i++) {
-        if (a->ar_wings[i].fa) a->ar_wings[i].fa->broken = false;
+        if (a->ar_wings[i].fa) { a->ar_wings[i].fa->broken = false; a->ar_wings[i].fa->aoa = 0.0f; }
     }
+    if (a->ar_autopilot) a->ar_autopilot->reset();
+    if (a->m_buoyance) a->m_buoyance->sink = false;
     for (auto& hb : a->ar_hydros) hb.hb_inertia.ResetCmdKeyDelay();
     for (int i = 1; i <= MAX_COMMANDS; i++) {
         a->ar_command_key[i].commandValue = 0.0f;
@@ -931,11 +953,45 @@ void ResetActorInPlace(OrigActorHandle* h, mini::RigSim& sim) {
         }
     }
     a->resetSlideNodes();
+
+    // Reposition ABOVE ground and water BEFORE resetting/starting the engine
     h->prevBroken = 0;
+    h->lastMode = 1;
+    h->prevAirbrake = -1;
+    h->prevStarter = false;
     std::fill(h->contacted.begin(), h->contacted.end(), 0);
+    std::fill(h->wingCtrl.begin(), h->wingCtrl.end(), 0.0f);
     h->lastGrabForce = 0.0f;
     sim.clearNodeContacts();
     PlaceActorNodes(h, sim.terrain, st.com_x, st.max_y + 1.0f, st.com_z, yawDeg, 0.08f);
+
+    // Ensure air intake node (defaults to cinecam ref node in ActorSpawner.cpp:621) is strictly above water
+    if (sim.terrain && sim.terrain->active && sim.terrain->hasWater &&
+        a->ar_engine && a->ar_num_cameras > 0 && a->ar_camera_node_pos[0] >= 0 &&
+        a->ar_camera_node_pos[0] < a->ar_num_nodes) {
+        float intakeY = a->ar_nodes[a->ar_camera_node_pos[0]].AbsPosition.y;
+        float minSafeY = sim.terrain->waterY + 0.25f;
+        if (intakeY < minSafeY) {
+            float lift = minSafeY - intakeY;
+            for (int i = 0; i < a->ar_num_nodes; i++) {
+                a->ar_nodes[i].RelPosition.y += lift;
+                a->ar_nodes[i].AbsPosition.y += lift;
+            }
+        }
+    }
+
+    // Reset & restart (or dry/offStart) engine strictly matching authentic Actor::SyncReset()
+    if (a->ar_engine) {
+        a->ar_engine->setWheelSpin(0.0f);
+        a->ar_engine->setHydroPump(0.0f);
+        a->ar_engine->setPrime(0.0f);
+        if (startEngine) a->ar_engine->startEngine();
+        else a->ar_engine->offStart();
+    }
+    if (RoR::App::GetSoundScriptManager()) {
+        RoR::App::GetSoundScriptManager()->consume(a->ar_instance_id);
+    }
+
     a->UpdateBoundingBoxes();
     a->calculateAveragePosition();
     a->ar_state = RoR::ActorState::LOCAL_SIMULATED;

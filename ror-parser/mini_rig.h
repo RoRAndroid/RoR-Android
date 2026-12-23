@@ -1521,11 +1521,11 @@ public:
         updateBounds();
     }
 
-    void resetInPlace()
+    void resetInPlace(bool startEngine = true)
     {
 #ifdef ROR_USE_ORIG_PHYSICS
         clearNodeContacts();
-        if (orig_) { ror_orig::ResetActorInPlace(orig_.get(), *this); return; }
+        if (orig_) { ror_orig::ResetActorInPlace(orig_.get(), *this, startEngine); return; }
 #endif
         if (nodes_.empty() || rest_pos_.size() != nodes_.size()) return;
         Stats st = stats();
@@ -1608,7 +1608,7 @@ public:
         for (auto& rs : rotators_) rs.angle = 0.0f;
         pending_detach_grp_ = 0;
         spawn_settle_ticks_ = 400;
-        if (has_eng_) { eng_.setSubmerged(false); if (!eng_.running() && eng_.contact()) eng_.startEngine(); }
+        if (has_eng_) { eng_.setSubmerged(false); if (startEngine) eng_.startEngine(); }
         broken_ = 0;
         node_active_beams_.assign(nodes_.size(), 0);
         for (const B& b : beams_)
@@ -1734,6 +1734,7 @@ public:
             float surf = (terrain && terrain->active) ? terrain->sampleSurfaceBelow(n.pos.x, n.pos.z, maxY + 1.0f, true) : 0.0f;
             agl = std::fmin(agl, n.pos.y - surf);
         }
+        if (terrain && terrain->active && terrain->hasWater) agl = std::fmin(agl, minY - terrain->waterY);
         if (agl < 0.0f) translateAll(V3{0.0f, -agl + 0.04f, 0.0f});
         zeroMotion();
     }
