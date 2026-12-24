@@ -7750,7 +7750,7 @@ void Game::drawButton(const Btn& b, bool pressed, bool active)
         default: return false;
         }
     };
-    bool wantIconLbl = isDriveBtn && iPack > 0 && ((iPack == 2) || (cfg_.btnIconLabels && isFuncLabelBtn(b.id)));
+    bool wantIconLbl = isDriveBtn && iPack > 0 && (iPack == 2 || cfg_.btnIconLabels) && isFuncLabelBtn(b.id);
     bool drewIcon = false;
     if (isDriveBtn && iPack > 0) {
         bool shiftUpForLbl = wantIconLbl && !isGearBadge;

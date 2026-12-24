@@ -445,9 +445,10 @@ public:
         SLObjectItf mixObj = slOutputMixObj_; slOutputMixObj_ = nullptr;
         SLObjectItf engObj = slEngineObj_; slEngineObj_ = nullptr;
         SLPlayItf playItf = slPlayerPlay_; slPlayerPlay_ = nullptr;
-        slBufferQueue_ = nullptr;
+        SLAndroidSimpleBufferQueueItf bqItf = slBufferQueue_; slBufferQueue_ = nullptr;
         slEngine_ = nullptr;
         if (playItf) (*playItf)->SetPlayState(playItf, SL_PLAYSTATE_STOPPED);
+        if (bqItf) (*bqItf)->Clear(bqItf);
         if (player) (*player)->Destroy(player);
         if (mixObj) (*mixObj)->Destroy(mixObj);
         if (engObj) (*engObj)->Destroy(engObj);

@@ -223,7 +223,7 @@ bool initEgl()
 // ---------------------------------------------------------------- события
 void onCmd(android_app* app, int32_t cmd)
 {
-    auto syncAudio = []() { g.game.setAudioPaused(!(g.hasWindow && g.resumed && g.hasFocus)); };
+    auto syncAudio = []() { g.game.setAudioPaused(!(g.hasWindow && g.resumed)); };
     switch (cmd)
     {
     case APP_CMD_INIT_WINDOW:
@@ -556,7 +556,7 @@ void android_main(android_app* app)
                 EGLint err = eglGetError();
                 char eb[64]; snprintf(eb, sizeof(eb), "eglSwapBuffers err=0x%x", (unsigned)err);
                 PlatformLog(eb);
-                if (err == EGL_CONTEXT_LOST && app->window) { termEgl(); g.hasWindow = initEgl(); }
+                if (err == EGL_CONTEXT_LOST && app->window) { termEgl(); g.hasWindow = initEgl(); g.game.setAudioPaused(!(g.hasWindow && g.resumed)); }
             }
             g_rorProfSwapMs = g_rorProfSwapMs * 0.90 + (nowSec() - _sw0) * 1000.0 * 0.10;
             if (fpsLim > 0)
