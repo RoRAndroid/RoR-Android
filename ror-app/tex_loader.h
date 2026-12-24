@@ -415,7 +415,7 @@ inline bool IsNonDiffAliasOrUnit(const std::string& s)
            s.find("aomap")!=std::string::npos || s == "ao" ||
            s.find("height")!=std::string::npos || s.find("shadow")!=std::string::npos ||
            s.find("lightmap")!=std::string::npos || s.find("rough")!=std::string::npos ||
-           s.find("metal")!=std::string::npos || s.find("dmg")!=std::string::npos ||
+           (s == "metal" || s.find("metal_map")!=std::string::npos || s.find("metalmap")!=std::string::npos || s.find("metallic")!=std::string::npos || s.find("metalness")!=std::string::npos) || s.find("dmg")!=std::string::npos ||
            s.find("damage")!=std::string::npos;
 }
 
@@ -470,7 +470,7 @@ inline void FinalizeMaterialFlags(MaterialInfo& m)
 inline void ParseOgreMaterialScript(const std::string& script, std::map<std::string, MaterialInfo>& out)
 {
     std::istringstream iss(script); std::string rawLine;
-    int depth = 0, techIdx = -1, passIdx = -1, progDepth = -1;
+    int depth = 0, techIdx = -1, passIdx = -1, progDepth = -1, unitDepth = -1;
     bool inMat = false, pendingMat = false, inBlk = false, pTech = false, pPass = false, pProg = false, pUnit = false, p0Tex = false;
     bool inUnit = false;
     struct UnitBuf {
@@ -485,6 +485,7 @@ inline void ParseOgreMaterialScript(const std::string& script, std::map<std::str
     auto flushUnit = [&]() {
         if (!inUnit) return;
         inUnit = false;
+        unitDepth = -1;
         if (techIdx > 0 || (passIdx > 0 && (p0Tex || cur.hasOwnDiffuseTex))) return;
         bool isDmg = (ub.name.find("dmg")!=std::string::npos || ub.name.find("damage")!=std::string::npos ||
                       ub.alias.find("dmg")!=std::string::npos || ub.alias.find("damage")!=std::string::npos);
@@ -521,64 +522,36 @@ inline void ParseOgreMaterialScript(const std::string& script, std::map<std::str
         }
     };
 
-    while (std::getline(iss, rawLine))
-    {
-        std::string line; bool inQ = false;
-        for (size_t i = 0; i < rawLine.size(); i++) {
-            char c = rawLine[i], nx = (i+1 < rawLine.size()) ? rawLine[i+1] : 0;
-            if (inBlk) { if (c=='*' && nx=='/') { inBlk = false; i++; } continue; }
-            if (!inQ && c=='/' && nx=='*') { inBlk = true; i++; continue; }
-            if (!inQ && c=='/' && nx=='/') break;
-            if (c=='"') inQ = !inQ; line.push_back(c);
-        }
-        auto toks = TokenizeOgreLine(line); if (toks.empty()) continue;
+    auto processStmt = [&](const std::vector<std::string>& toks) {
+        if (toks.empty()) return;
         std::string kw = LowerStr(toks[0]);
-        if (!inMat && !pendingMat && kw == "import") continue;
-
-        bool isAbs = (!inMat && !pendingMat && kw == "abstract" && toks.size() >= 3 && LowerStr(toks[1]) == "material");
-        bool isReg = (!inMat && !pendingMat && kw == "material" && toks.size() >= 2);
+        bool isAbs = (!inMat && kw == "abstract" && toks.size() >= 3 && LowerStr(toks[1]) == "material");
+        bool isReg = (!inMat && kw == "material" && toks.size() >= 2);
         if (isAbs || isReg)
         {
             size_t ni = isAbs ? 2 : 1;
-            cur = MaterialInfo(); inUnit = false; ub = UnitBuf();
+            depth = 0;
+            cur = MaterialInfo(); inUnit = false; unitDepth = -1; ub = UnitBuf();
             techIdx = passIdx = progDepth = -1; pTech = pPass = pProg = pUnit = p0Tex = false;
             cur.name = toks[ni];
             for (size_t ti = ni + 1; ti < toks.size(); ti++) if (toks[ti] == ":" && ti+1 < toks.size()) { cur.parentName = toks[ti+1]; break; }
             pendingMat = true;
-            for (const auto& tk : toks) {
-                if (tk == "{") { depth++; inMat = true; pendingMat = false; }
-                else if (tk == "}" && inMat && --depth <= 0) { depth = 0; commit(); inMat = false; }
-            }
-            continue;
+            return;
         }
-        if (inMat && depth == 1 && kw == "technique") { techIdx++; passIdx = -1; pTech = true; }
-        if (inMat && depth == 2 && kw == "pass")      { passIdx++; pPass = true; }
-        if (inMat && depth == 3 && (kw == "vertex_program_ref" || kw == "fragment_program_ref" || kw == "shadow_caster_vertex_program_ref")) { cur.hasShader = true; pProg = true; }
+        if (inMat && depth == 1 && kw == "technique") { techIdx++; passIdx = -1; pTech = true; return; }
+        if (inMat && depth == 2 && kw == "pass")      { passIdx++; pPass = true; return; }
+        if (inMat && depth == 3 && (kw == "vertex_program_ref" || kw == "fragment_program_ref" || kw == "shadow_caster_vertex_program_ref")) { cur.hasShader = true; pProg = true; return; }
         if (inMat && depth == 3 && kw == "texture_unit") {
             flushUnit();
             ub = UnitBuf();
-            ub.name = (toks.size()>=2 && toks[1]!="{") ? LowerStr(toks[1]) : "";
+            ub.name = (toks.size() >= 2) ? LowerStr(toks[1]) : "";
             ub.isEnv = (ub.name.find("env")!=std::string::npos || ub.name.find("cube")!=std::string::npos || ub.name.find("refl")!=std::string::npos);
             ub.isSpec = (ub.name.find("spec")!=std::string::npos);
             ub.isNonDiff = IsNonDiffAliasOrUnit(ub.name);
             pUnit = true;
+            return;
         }
-        for (const auto& tk : toks) {
-            if (tk == "{") {
-                if (pendingMat) { inMat=true; pendingMat=false; }
-                pTech=pPass=false;
-                if (pProg) { progDepth=depth+1; pProg=false; }
-                if (pUnit) { inUnit=true; pUnit=false; }
-                depth++;
-            } else if (tk == "}") {
-                if (inUnit && depth == 4) flushUnit();
-                if (progDepth>0 && depth==progDepth) progDepth=-1;
-                depth--;
-                if (inMat && depth <= 2) flushUnit();
-                if (inMat && depth <= 0) { depth=0; commit(); inMat=false; }
-            }
-        }
-        if (!inMat || progDepth > 0) continue;
+        if (!inMat || progDepth > 0) return;
 
         if (kw == "set_texture_alias" && toks.size() >= 3) {
             std::string ak = LowerStr(toks[1]), av = toks[2]; cur.aliases[ak] = av;
@@ -587,9 +560,9 @@ inline void ParseOgreMaterialScript(const std::string& script, std::map<std::str
             }
             if (ak.find("spec") != std::string::npos) { cur.specTex = av; cur.hasOwnSpecTex = true; }
             if (ak.find("dmg") != std::string::npos || ak.find("damage") != std::string::npos) { cur.damagedTex = av; }
-            continue;
+            return;
         }
-        if (techIdx > 0 || (passIdx > 0 && (p0Tex || cur.hasOwnDiffuseTex))) continue;
+        if (techIdx > 0 || (passIdx > 0 && (p0Tex || cur.hasOwnDiffuseTex))) return;
 
         if (inUnit) {
             if (kw == "texture_alias" && toks.size() >= 2) {
@@ -602,7 +575,7 @@ inline void ParseOgreMaterialScript(const std::string& script, std::map<std::str
                 cur.hasEnvMap = true;
             } else if (kw == "scroll_anim" && toks.size() >= 3) {
                 ub.scrollU = (float)std::atof(toks[1].c_str()); ub.scrollV = (float)std::atof(toks[2].c_str());
-            } else if (kw == "texture" && toks.size() >= 2 && toks[1] != "{") {
+            } else if (kw == "texture" && toks.size() >= 2) {
                 std::string tx = toks[1];
                 auto ait = cur.aliases.find(LowerStr(tx)); if (ait != cur.aliases.end()) tx = ait->second;
                 ub.tex = tx; ub.isAnim = false;
@@ -611,8 +584,6 @@ inline void ParseOgreMaterialScript(const std::string& script, std::map<std::str
                 if (nf) { std::string b = toks[1]; size_t dp = b.find_last_of('.'); ub.tex = dp!=std::string::npos ? (b.substr(0,dp)+"_0"+b.substr(dp)) : (b+"_0"); ub.texOn = dp!=std::string::npos ? (b.substr(0,dp)+"_1"+b.substr(dp)) : (b+"_1"); }
                 else { ub.tex = toks[1]; if (toks.size()>=4 && toks[2].find('.')!=std::string::npos) ub.texOn = toks[2]; }
                 ub.isAnim = true;
-            } else if (kw == "colour_op" && toks.size() >= 2 && LowerStr(toks[1]) == "alpha_blend") {
-                cur.hasAlphaBlend = cur.hasOwnBlend = true;
             } else if (kw == "colour_op_ex" && toks.size() >= 7) {
                 std::string op = LowerStr(toks[1]), s1 = LowerStr(toks[2]);
                 if ((op == "source1" || op == "modulate") && s1 == "src_manual") {
@@ -628,7 +599,7 @@ inline void ParseOgreMaterialScript(const std::string& script, std::map<std::str
                     ub.hasManualAlpha = true;
                 }
             }
-            continue;
+            return;
         }
 
         if ((kw == "diffuse" || kw == "ambient") && toks.size() >= 2) {
@@ -678,7 +649,55 @@ inline void ParseOgreMaterialScript(const std::string& script, std::map<std::str
         } else if (kw == "cull_hardware" && toks.size() >= 2) {
             cur.hasOwnCull = true; cur.doubleSided = (LowerStr(toks[1]) == "none");
         }
+    };
+
+    while (std::getline(iss, rawLine))
+    {
+        std::string line; line.reserve(rawLine.size());
+        bool inStr = false;
+        for (size_t i = 0; i < rawLine.size(); i++) {
+            char c = rawLine[i], nx = (i + 1 < rawLine.size()) ? rawLine[i + 1] : 0;
+            if (inBlk) { if (c == '*' && nx == '/') { inBlk = false; i++; } continue; }
+            if (inStr) { line.push_back(c); if (c == '"') inStr = false; continue; }
+            if (c == '"') { inStr = true; line.push_back(c); continue; }
+            if (c == '/' && nx == '/') break;
+            if (c == '/' && nx == '*') { inBlk = true; i++; continue; }
+            line.push_back(c);
+        }
+        line = TrimStr(line);
+        if (line.empty()) continue;
+        auto toks = TokenizeOgreLine(line);
+        if (toks.empty()) continue;
+
+        std::vector<std::string> seg;
+        for (const auto& tk : toks) {
+            if (tk == "{") {
+                if (!seg.empty()) { processStmt(seg); seg.clear(); }
+                if (pendingMat) { inMat = true; pendingMat = false; depth = 0; }
+                pTech = pPass = false;
+                if (pProg) { progDepth = depth + 1; pProg = false; }
+                if (pUnit) { inUnit = true; unitDepth = depth + 1; pUnit = false; }
+                depth++;
+            } else if (tk == "}") {
+                if (!seg.empty()) { processStmt(seg); seg.clear(); }
+                pTech = pPass = pProg = pUnit = false;
+                if (inUnit && depth == unitDepth) flushUnit();
+                if (progDepth > 0 && depth == progDepth) progDepth = -1;
+                depth--;
+                if (depth <= 0) {
+                    depth = 0;
+                    if (inMat) { commit(); inMat = false; }
+                    pendingMat = false; inUnit = false; unitDepth = -1; progDepth = -1;
+                } else if (inMat && depth <= 2) {
+                    flushUnit();
+                }
+            } else {
+                seg.push_back(tk);
+            }
+        }
+        if (!seg.empty()) processStmt(seg);
     }
+    if (inMat) commit();
 }
 
 inline void ResolveMaterialNode(std::map<std::string, MaterialInfo>& mats, std::map<std::string, int>& st, const std::string& k, int dep)

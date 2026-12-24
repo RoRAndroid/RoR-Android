@@ -1046,6 +1046,7 @@ inline void LoadTerrainObjectsCPU(const ModEntry& e, const std::string& baseDir,
         size_t hdrIdx = 0;
         if (tex::LowerStr(lines[0]) == "lod" && lines.size() > 1) hdrIdx = 1;
         std::string visMesh = lines[hdrIdx];
+        bool hasScaleLine = false;
         if (hdrIdx + 1 < lines.size())
         {
             std::string sl = lines[hdrIdx + 1];
@@ -1053,13 +1054,13 @@ inline void LoadTerrainObjectsCPU(const ModEntry& e, const std::string& baseDir,
             std::istringstream sis(sl);
             float tx = 1, ty = 1, tz = 1;
             if ((sis >> tx >> ty >> tz) && std::isfinite(tx) && std::isfinite(ty) && std::isfinite(tz))
-            { od.sx = tx; od.sy = ty; od.sz = tz; }
+            { od.sx = tx; od.sy = ty; od.sz = tz; hasScaleLine = true; }
         }
 
         bool inBox = false, inMesh = false;
         ODefColBox curBox{};
         std::string curMeshName, curMeshGm = "concrete";
-        for (size_t li = hdrIdx + 2; li < lines.size(); li++)
+        for (size_t li = hdrIdx + (hasScaleLine ? 2 : 1); li < lines.size(); li++)
         {
             std::string lt = tex::LowerStr(lines[li]);
             if (lt == "end") break;
@@ -2380,7 +2381,7 @@ inline bool PrepareTerrn2Map(const ModEntry& e, PreparedTerrain& out, std::strin
             while (std::getline(piss, line))
             {
                 std::string t = tex::TrimStr(line);
-                if (t.empty() || t[0] == ';' || t[0] == '/') continue;
+                if (t.empty() || t[0] == ';' || t[0] == '/' || t[0] == '#') continue;
                 lines.push_back(t);
             }
             if (!lines.empty()) ps.hmName = lines[0];
