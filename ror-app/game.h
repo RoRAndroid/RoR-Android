@@ -349,7 +349,7 @@ private:
     bool isRepairActive() const { return quickRepairActive_ || liveRepairActive_; }
     void updateAudio(double dt);
 
-    void clearActorAssets(Actor& a);
+    void clearActorAssets(Actor& a, bool keepAudio = false);
     void loadActorAssets(Actor& a);
     unsigned loadTexByName(Actor& a, const std::string& texName, bool& outAlpha);
     ogremesh::SubMatInfo resolveMaterial(Actor& a, const std::string& matName,

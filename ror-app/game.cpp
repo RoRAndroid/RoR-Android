@@ -1030,9 +1030,9 @@ void Game::resize(int w, int h)
     cursorY_ = std::min(std::max(cursorY_, 0.0f), (float)H_);
 }
 
-void Game::clearActorAssets(Actor& a)
+void Game::clearActorAssets(Actor& a, bool keepAudio)
 {
-    if (a.audioId >= 0) { sound_.unregisterActor(a.audioId); a.audioId = -1; }
+    if (!keepAudio && a.audioId >= 0) { sound_.unregisterActor(a.audioId); a.audioId = -1; }
     if (gfxReady_)
     {
         auto delBuf = [](unsigned& b) { if (b) { glDeleteBuffers(1, &b); b = 0; } };
@@ -1261,7 +1261,7 @@ ogremesh::SubMatInfo Game::resolveMaterial(Actor& a, const std::string& matName,
 
 void Game::loadActorAssets(Actor& a)
 {
-    clearActorAssets(a);
+    clearActorAssets(a, true);
     if (!gfxReady_) { a.assetsDirty = true; return; }
 
     std::vector<std::string> scripts;
