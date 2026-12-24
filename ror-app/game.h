@@ -150,7 +150,7 @@ private:
         B_SET_STEER_RET_M, B_SET_STEER_RET_P, B_SET_STEER_SENS_M, B_SET_STEER_SENS_P,
         B_SET_BTN_STYLE, B_SET_BTN_ICON, B_SET_BTN_BOX, B_SET_BTN_LABELS,
         B_SET_SW_M, B_SET_SW_P, B_SET_SH_M, B_SET_SH_P, B_SET_SWH_RST,
-        B_SET_SMOOTH_SCROLL, B_SET_SPLIT_SET,
+        B_SET_SMOOTH_SCROLL, B_SET_SPLIT_SET, B_TIME_SPD_M, B_TIME_SPD_P, B_TIME_IN_MENU,
         B_SET_CAT_BASE = 1380,
         B_COL_ST_BASE = 1450,
         B_COL_HEX_BASE = 1460,
@@ -180,6 +180,7 @@ private:
         int fpsLimit = 60;
         int timeOfDay = 0;
         float timeOfDayHours = 12.0f, timeSpeed = 0.0f;
+        bool timeInMenu = false;
         int gfxPreset = 2;
         bool timeHoursLoaded = false;
         bool camInvertX = false;

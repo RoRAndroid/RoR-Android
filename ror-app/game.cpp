@@ -585,6 +585,7 @@ void Game::loadSettings()
             else if (k == "timeOfDay") { cfg_.timeOfDay = std::min(2, std::max(0, std::atoi(v.c_str()))); if (!cfg_.timeHoursLoaded) cfg_.timeOfDayHours = (cfg_.timeOfDay==0)?13.f:(cfg_.timeOfDay==1?19.25f:23.f); }
             else if (k == "timeHours") { cfg_.timeOfDayHours = std::fmod(std::max(0.f, (float)std::atof(v.c_str())), 24.f); cfg_.timeHoursLoaded = true; }
             else if (k == "timeSpeed") cfg_.timeSpeed = std::max(0.f, std::min(3600.f, (float)std::atof(v.c_str())));
+            else if (k == "timeInMenu") cfg_.timeInMenu = (std::atoi(v.c_str()) != 0);
             else if (k == "gfxPreset") cfg_.gfxPreset = std::max(0, std::min(4, std::atoi(v.c_str())));
             else if (k == "classicAutoGear") cfg_.classicAutoGear = (v == "1");
             else if (k == "showHudDebug") cfg_.hudFpsMode = (v == "1") ? 1 : 0;
@@ -703,6 +704,7 @@ void Game::saveSettings() const
           << "timeOfDay=" << cfg_.timeOfDay << "\n"
           << "timeHours=" << cfg_.timeOfDayHours << "\n"
           << "timeSpeed=" << cfg_.timeSpeed << "\n"
+          << "timeInMenu=" << (cfg_.timeInMenu ? 1 : 0) << "\n"
           << "gfxPreset=" << cfg_.gfxPreset << "\n"
           << "classicAutoGear=" << (cfg_.classicAutoGear ? 1 : 0) << "\n"
           << "hudFpsMode=" << cfg_.hudFpsMode << "\n"
@@ -4472,6 +4474,49 @@ static const char* SettingsCatName(int c, bool ru)
     return ru ? kRu[i] : kEn[i];
 }
 
+static const float kTimeSpeeds[] = {0.f, 1.f, 5.f, 10.f, 30.f, 60.f, 120.f, 300.f, 600.f, 1200.f, 3600.f};
+static const int kNumTimeSpeeds = (int)(sizeof(kTimeSpeeds) / sizeof(kTimeSpeeds[0]));
+
+static int timeSpeedIdxNearest(float s)
+{
+    int best = 0;
+    float bd = 1e9f;
+    for (int i = 0; i < kNumTimeSpeeds; i++)
+    {
+        float d = std::fabs(s - kTimeSpeeds[i]);
+        if (d < bd) { bd = d; best = i; }
+    }
+    return best;
+}
+
+static std::string formatTimeSpeedDesc(float s, bool ru)
+{
+    if (s <= 0.1f) return ru ? "0x (Стоп)" : "0x (Paused)";
+    if (std::fabs(s - 1.f) < 0.1f) return ru ? "1x (Реальн.)" : "1x (Real)";
+    char buf[48];
+    if (s < 60.f)
+    {
+        float dayMin = 1440.f / s;
+        if (dayMin >= 120.f)
+            std::snprintf(buf, sizeof(buf), ru ? "%.0fx (%.1fч/сут)" : "%.0fx (%.1fh/day)", s, dayMin / 60.f);
+        else
+            std::snprintf(buf, sizeof(buf), ru ? "%.0fx (%.0fм/сут)" : "%.0fx (%.0fm/day)", s, dayMin);
+    }
+    else if (s < 3600.f)
+    {
+        float mps = s / 60.f;
+        if (std::fabs(mps - std::round(mps)) < 0.05f)
+            std::snprintf(buf, sizeof(buf), ru ? "%.0fx (1с = %.0fм)" : "%.0fx (1s = %.0fm)", s, mps);
+        else
+            std::snprintf(buf, sizeof(buf), ru ? "%.0fx (1с = %.1fм)" : "%.0fx (1s = %.1fm)", s, mps);
+    }
+    else
+    {
+        std::snprintf(buf, sizeof(buf), ru ? "%.0fx (1с = %.0fч)" : "%.0fx (1s = %.0fh)", s, s / 3600.f);
+    }
+    return buf;
+}
+
 static std::vector<int> buildSettingsOrder(bool split, int cat)
 {
     static const std::vector<int> kCats[6] = {
@@ -5052,7 +5097,7 @@ void Game::layout()
             else if (showGfxMenu_)
             {
                 btns_.push_back({{m, listTop, 110*sc_, 32*sc_}, TrStr(ru,"< BACK","< НАЗАД"), B_GFX_BACK, ST_DEFAULT});
-                float gTop = listTop + 38*sc_, maxScroll = std::max(0.f, 16.f*rowH - std::max(1.f, listBottom - gTop));
+                float gTop = listTop + 38*sc_, maxScroll = std::max(0.f, 17.f*rowH - std::max(1.f, listBottom - gTop));
                 scrollMax_ = maxScroll; scroll_ = std::min(std::max(scroll_, 0.f), maxScroll);
                 float bw = 44*sc_, bh2 = 25*sc_, rx = W_ - m - bw*2 - 12*sc_;
                 auto addGP = [&](int i, int idM, int idP) { float y=gTop+i*rowH-scroll_; if (y<gTop-1 || y+(rowH-4*sc_)>listBottom+1) return; btns_.push_back({{rx,y+2.5f*sc_,bw,bh2},"-",idM,ST_DEFAULT}); btns_.push_back({{rx+bw+8*sc_,y+2.5f*sc_,bw,bh2},"+",idP,ST_DEFAULT}); };
@@ -5070,7 +5115,8 @@ void Game::layout()
                 addGT(9, B_GFX_SHADOW, cfg_.gfxShadows?(ru?"ВКЛ":"ON"):(ru?"ВЫКЛ":"OFF"));
                 addGP(10, B_SET_FOV_M, B_SET_FOV_P);
                 addGT(11, B_SET_TOD, cfg_.timeOfDay==0?(ru?"ДЕНЬ":"DAY"):(cfg_.timeOfDay==1?(ru?"ЗАКАТ":"DUSK"):(ru?"НОЧЬ":"NIGHT")));
-                char spb[16]; std::snprintf(spb,sizeof(spb),"%.0fx",cfg_.timeSpeed); addGT(12, B_TIME_SPD, spb);
+                addGP(12, B_TIME_SPD_M, B_TIME_SPD_P);
+                addGT(16, B_TIME_IN_MENU, cfg_.timeInMenu ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
                 int slIdx = std::max(0, std::min(5, cfg_.gfxSkidLimitIdx));
                 addGT(13, B_GFX_SKID, slIdx == 0 ? (ru ? "ВЫКЛ" : "OFF") : kSkidLimLbl[slIdx]);
                 addGT(14, B_GFX_SKID_CLR, ru ? "ОЧИСТИТЬ" : "CLEAR");
@@ -5620,7 +5666,10 @@ void Game::buttonPressed(int id)
     case B_TIME_DAY: cfg_.timeOfDay=0; cfg_.timeOfDayHours=13.f; saveSettings(); break;
     case B_TIME_DUSK: cfg_.timeOfDay=1; cfg_.timeOfDayHours=19.25f; saveSettings(); break;
     case B_TIME_NIGHT: cfg_.timeOfDay=2; cfg_.timeOfDayHours=23.f; saveSettings(); break;
-    case B_TIME_SPD: cfg_.timeSpeed=(cfg_.timeSpeed<0.5f)?60.f:(cfg_.timeSpeed<100.f?300.f:(cfg_.timeSpeed<500.f?900.f:0.f)); saveSettings(); break;
+    case B_TIME_SPD: { int idx = timeSpeedIdxNearest(cfg_.timeSpeed); cfg_.timeSpeed = kTimeSpeeds[(idx + 1) % kNumTimeSpeeds]; saveSettings(); } break;
+    case B_TIME_SPD_M: { int idx = timeSpeedIdxNearest(cfg_.timeSpeed); cfg_.timeSpeed = kTimeSpeeds[std::max(0, idx - 1)]; saveSettings(); } break;
+    case B_TIME_SPD_P: { int idx = timeSpeedIdxNearest(cfg_.timeSpeed); cfg_.timeSpeed = kTimeSpeeds[std::min(kNumTimeSpeeds - 1, idx + 1)]; saveSettings(); } break;
+    case B_TIME_IN_MENU: cfg_.timeInMenu = !cfg_.timeInMenu; saveSettings(); break;
     case B_CAM_CTR:
         camYaw_ = 0.0f; camSmoothInit_ = false;
         camPitch_ = (camMode_ == CAM_CHASE) ? 0.35f : (camMode_ == CAM_CINE ? -0.18f : 0.0f);
@@ -7902,14 +7951,14 @@ void Game::drawSettingsTab(float listTop, float listBottom, float m)
     if (showGfxMenu_)
     {
         text(m + 120*sc_, listTop + 8*sc_, TrStr(ru,"Graphics & Performance Settings","Настройки графики и производительности"), 1.45f*sc_, 0.45f, 0.88f, 0.98f);
-        float gTop = listTop + 38*sc_, viewH = std::max(1.f, listBottom - gTop), contentH = 16.f*rowH, maxScroll = std::max(0.f, contentH - viewH);
+        float gTop = listTop + 38*sc_, viewH = std::max(1.f, listBottom - gTop), contentH = 17.f*rowH, maxScroll = std::max(0.f, contentH - viewH);
         scrollMax_ = maxScroll; scroll_ = std::min(std::max(scroll_, 0.f), maxScroll);
         char vSc[24], vFps[32], vFov[24], vTod[32], vSpd[24];
         std::snprintf(vSc,sizeof(vSc),"%d%%",cfg_.renderScalePct);
         if (cfg_.fpsLimit>0) std::snprintf(vFps,sizeof(vFps),"%d fps",cfg_.fpsLimit); else std::snprintf(vFps,sizeof(vFps),ru?"Без лимита":"Unlimited");
         std::snprintf(vFov,sizeof(vFov),"%.0f deg",cfg_.fov1stDeg);
         int hh=(int)std::floor(cfg_.timeOfDayHours)%24, mm=(int)std::floor((cfg_.timeOfDayHours-std::floor(cfg_.timeOfDayHours))*60.f)%60;
-        std::snprintf(vTod,sizeof(vTod),"%02d:%02d",hh,mm); std::snprintf(vSpd,sizeof(vSpd),"%.0fx",cfg_.timeSpeed);
+        std::snprintf(vTod,sizeof(vTod),"%02d:%02d",hh,mm); (void)vSpd; std::string sSpdDesc = formatTimeSpeedDesc(cfg_.timeSpeed, ru);
         static const char *pE[5]={"Low (FPS)","Medium","High","ULTRA","Custom"}, *pR[5]={"Низкие","Средние","Высокие","УЛЬТРА","Свои"};
         static const char *dE[5]={"Low (280m)","Med (650m)","High (1.4km)","Max (3km)","ULTRA (8km)"}, *dR[5]={"Низк. (280м)","Сред. (650м)","Выс. (1.4км)","Макс. (3км)","УЛЬТРА (8км)"};
         drawRow(gTop,0,ru?"Пресет графики":"Graphics Preset",ru?pR[std::min(4,std::max(0,cfg_.gfxPreset))]:pE[std::min(4,std::max(0,cfg_.gfxPreset))]);
@@ -7928,7 +7977,8 @@ void Game::drawSettingsTab(float listTop, float listBottom, float m)
           drawRow(gTop,14,ru?"Очистить следы на карте":"Clear Skidmarks",curCnt.c_str()); }
         drawRow(gTop,10,ru?"FOV от 1-го лица":"1st-Person FOV",vFov);
         drawRow(gTop,11,ru?"Время суток (24ч)":"Time of Day (24h)",vTod);
-        drawRow(gTop,12,ru?"Скорость времени":"Time Cycle Speed",vSpd);
+        drawRow(gTop,12,ru?"Скорость времени":"Time Cycle Speed",sSpdDesc.c_str());
+        drawRow(gTop,16,ru?"Ход времени в меню":"Advance Time in Menu",cfg_.timeInMenu?(ru?"Вкл":"On"):(ru?"Выкл":"Off"));
 
         if (maxScroll > 1.0f)
         {
@@ -10573,7 +10623,7 @@ void Game::frame(double dt)
         if (curUst == upd::AppUpdater::ST_AVAILABLE || curUst == upd::AppUpdater::ST_READY || menuTab_ == TAB_SETTINGS)
             status_ = updater_.msg();
     }
-    if (cfg_.timeSpeed > 0.01f) cfg_.timeOfDayHours = std::fmod(cfg_.timeOfDayHours + (float)dt*(cfg_.timeSpeed/3600.f), 24.f);
+    if (cfg_.timeSpeed > 0.01f && (state_ == DRIVE || cfg_.timeInMenu)) cfg_.timeOfDayHours = std::fmod(cfg_.timeOfDayHours + (float)dt*(cfg_.timeSpeed/3600.f), 24.f);
     if (pendingSpawnIdx_ >= 0 && !mapLoading_.load() && !mapUploading_) {
         if (pendingSpawnWait_ > 0) pendingSpawnWait_--;
         else {
